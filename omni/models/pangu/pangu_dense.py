@@ -302,7 +302,7 @@ class PanguEmbeddedDecoderLayer(nn.Module):
         if attn_metadata is not None and attn_metadata[next(iter(attn_metadata))].attn_state == AscendAttentionState.PrefillNoCache:
             is_prefill = True
         else:
-            is_prefill = False       
+            is_prefill = False
         if model_extra_config.operator_opt_config.use_prefetch and not is_prefill:
             mlp_layer = [self.mlp.gate_up_proj, self.mlp.down_proj]
             attn_layer = [next_layer.self_attn.qkv_proj, next_layer.self_attn.o_proj] if next_layer else None
@@ -453,10 +453,6 @@ class PanguEmbeddedModel(nn.Module):
         params_dict = dict(self.named_parameters())
         loaded_params: set[str] = set()
         for name, loaded_weight in weights:
-            if name.startswith("language_model."):
-                name = name[len("language_model."):]
-            if "visual." in name:
-                continue
             if "rotary_emb.inv_freq" in name:
                 continue
             if ("rotary_emb.cos_cached" in name
