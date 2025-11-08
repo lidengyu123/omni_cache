@@ -19,6 +19,12 @@ class aclrtMemcpyBatchAttr(ctypes.Structure):
     ]
 
 aclrtMemcpyBatch = libascendcl.aclrtMemcpyBatch
+
+try:
+    aclrtMemcpyBatchAsync = libascendcl.aclrtMemcpyBatchAsync
+except AttributeError:
+    logging.warning("aclrtMemcpyBatchAsync not found in libascendcl.so, please check your AscendCL version.")
+
 aclrtMemcpyBatch.argtypes = [
     ctypes.POINTER(ctypes.c_void_p),
     ctypes.POINTER(ctypes.c_size_t),
@@ -107,19 +113,19 @@ class AscendCLStream:
             raise RuntimeError(f"aclrtMemcpyBatch failed with error code: {rc}")
         return rc
 
-    # def memcpy_batch_async(self, dst, dst_max, src, count, batch_count, attrs, attrsIndex, kind, fails):
-    #     rc = aclrtMemcpyBatchAsync(dst,
-    #                             dst_max,
-    #                             src,
-    #                             count,
-    #                             batch_count,
-    #                             attrs,
-    #                             attrsIndex,
-    #                             kind, fails,
-    #                             self._stream)
-    #     if rc != 0:
-    #         raise RuntimeError(f"aclrtMemcpyBatch failed with error code: {rc}")
-    #     return rc
+    def memcpy_batch_async(self, dst, dst_max, src, count, batch_count, attrs, attrsIndex, kind, fails):
+        rc = aclrtMemcpyBatchAsync(dst,
+                                dst_max,
+                                src,
+                                count,
+                                batch_count,
+                                attrs,
+                                attrsIndex,
+                                kind, fails,
+                                self._stream)
+        if rc != 0:
+            raise RuntimeError(f"aclrtMemcpyBatch failed with error code: {rc}")
+        return rc
     
     def __del__(self):
         aclrtDestroyStream(self._stream)
