@@ -1,4 +1,5 @@
 import ctypes
+import logging
 
 libascendcl = ctypes.CDLL('libascendcl.so')
 
