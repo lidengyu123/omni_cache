@@ -41,8 +41,9 @@ TORCH_DTYPE_TO_NPU_DTYPE = {
 
 SCHEDULER_LINK_BATCH_SIZE = 32
 SCHEDULER_LINK_INTERVAL = 0.5
-KV_CACHE_RETRY_TIMES = 3
-KV_CACHE_RETRY_WAIT_SECOND = 2
+KV_CACHE_RETRY_TIMES = int(os.environ.get("KV_CACHE_RETRY_TIMES", 3))
+KV_CACHE_RETRY_WAIT_SECOND = int(os.environ.get("KV_CACHE_RETRY_WAIT_SECOND", 2))
+SYNC_KV_TIMEOUT = int(os.environ.get("SYNC_KV_TIMEOUT", 31000))
 
 RETRYABLE_CODES = [
     LLMStatusCode.LLM_REPEAT_REQUEST,
@@ -138,7 +139,7 @@ class LLMDataDistManager:
         llm_config.enable_cache_manager = True
 
         # RoCE timeout is 31s， prevent pull kv timeout
-        llm_config.sync_kv_timeout = 31000
+        llm_config.sync_kv_timeout = SYNC_KV_TIMEOUT
 
         llm_config.enable_remote_cache_accessible = True
         options = llm_config.generate_options()
