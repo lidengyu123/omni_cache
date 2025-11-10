@@ -1365,6 +1365,11 @@ class NPUModelRunner(GPUModelRunner):
                                                                                            self.device,
                                                                                            self.model_config,
                                                                                            self.enable_torchair_graph_mode)
+                    hf_config = self.vllm_config.model_config.hf_config
+                    v_channels = getattr(hf_config, "v_channels", None)
+                    if v_channels is not None:
+                        kv_caches[layer_name] = (kv_caches[layer_name][0], kv_caches[layer_name][1][...,:v_channels].contiguous())
+                        
                     if preemption_mode and preemption_mode == "swap":
                         cpu_num_blocks = int(self.vllm_config.cache_config.swap_space_bytes //
                                           kv_cache_spec.page_size_bytes // len(kv_cache_config.tensors))
