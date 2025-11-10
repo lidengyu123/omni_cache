@@ -36,8 +36,21 @@ index 4edf3ee07..92483ef5d 100644
                  launch_done
              )
          else:
+diff --git a/python/sglang/srt/layers/logits_processor.py b/python/sglang/srt/layers/logits_processor.py
+index 238621c2b..5a4405349 100644
+--- a/python/sglang/srt/layers/logits_processor.py
++++ b/python/sglang/srt/layers/logits_processor.py
+@@ -79,6 +79,8 @@ class LogitsProcessorOutput:
+     # The logprobs and ids of the requested token ids in input positions. shape: [#seq, n] (n is the number of requested token ids)
+     input_token_ids_logprobs_val: Optional[List] = None
+     input_token_ids_logprobs_idx: Optional[List] = None
++    
++    bonus_ids: Optional[List[int]] = None
+ 
+ 
+ @dataclasses.dataclass
 diff --git a/python/sglang/srt/managers/schedule_batch.py b/python/sglang/srt/managers/schedule_batch.py
-index 05eb2f74a..b338ce840 100644
+index 05eb2f74a..5af463dd9 100644
 --- a/python/sglang/srt/managers/schedule_batch.py
 +++ b/python/sglang/srt/managers/schedule_batch.py
 @@ -907,6 +907,8 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
@@ -76,6 +89,14 @@ index 05eb2f74a..b338ce840 100644
  
      def merge_batch(self, other: "ScheduleBatch"):
          # Penalizer orchestrator must be merged before Batch.reqs is merged. This is because
+@@ -1937,6 +1950,7 @@ class ModelWorkerBatch:
+ 
+     # Overlap event
+     launch_done: Optional[threading.Event] = None
++    keep_indices_device: Optional[torch.Tensor] = None
+ 
+ 
+ @triton.jit
 diff --git a/python/sglang/srt/managers/scheduler.py b/python/sglang/srt/managers/scheduler.py
 index 56ac4d1a1..161cd11b9 100644
 --- a/python/sglang/srt/managers/scheduler.py
@@ -258,7 +279,7 @@ index 24b5b374d..701c162ae 100644
  
              if skip_sample:
 diff --git a/python/sglang/srt/managers/tp_worker_overlap_thread.py b/python/sglang/srt/managers/tp_worker_overlap_thread.py
-index 3b6a7ed33..4841799ae 100644
+index 3b6a7ed33..8d7b918db 100644
 --- a/python/sglang/srt/managers/tp_worker_overlap_thread.py
 +++ b/python/sglang/srt/managers/tp_worker_overlap_thread.py
 @@ -18,7 +18,7 @@ import logging
@@ -324,7 +345,7 @@ index 3b6a7ed33..4841799ae 100644
  
          # Launch threads
          self.input_queue = Queue()
-@@ -169,22 +193,44 @@ class TpModelWorkerClient:
+@@ -169,22 +193,45 @@ class TpModelWorkerClient:
  
              # Resolve future tokens in the input
              input_ids = model_worker_batch.input_ids
@@ -367,16 +388,17 @@ index 3b6a7ed33..4841799ae 100644
              self.future_token_ids_map[
                  future_token_ids_ct + 1 : future_token_ids_ct + bs + 1
              ] = next_token_ids
-+            self.future_spec_token_ids_map[
-+                future_token_ids_ct + 1 : future_token_ids_ct + bs + 1
-+            ] = model_worker_batch.spec_info.topk_index.reshape(-1)
++            if model_worker_batch.spec_info is not None:
++                self.future_spec_token_ids_map[
++                    future_token_ids_ct + 1 : future_token_ids_ct + bs + 1
++                ] = model_worker_batch.spec_info.topk_index.reshape(-1)
 +            if accept_length is not None:
 +                self.rollback_lens_map[:bs] = accept_length - 1
 +                self.rollback_lens_map[bs:] = 0
  
              # Copy results to the CPU
              if model_worker_batch.return_logprob:
-@@ -203,7 +249,7 @@ class TpModelWorkerClient:
+@@ -203,7 +250,7 @@ class TpModelWorkerClient:
              copy_done.record()
  
              self.output_queue.put(
@@ -385,7 +407,7 @@ index 3b6a7ed33..4841799ae 100644
              )
  
      def resolve_last_batch_result(self, launch_done: Optional[threading.Event] = None):
-@@ -211,7 +257,7 @@ class TpModelWorkerClient:
+@@ -211,7 +258,7 @@ class TpModelWorkerClient:
          This function is called to resolve the last batch result and
          wait for the current batch to be launched. Used in overlap mode.
          """
@@ -394,7 +416,7 @@ index 3b6a7ed33..4841799ae 100644
              self.output_queue.get()
          )
  
-@@ -227,8 +273,10 @@ class TpModelWorkerClient:
+@@ -227,8 +274,10 @@ class TpModelWorkerClient:
                  logits_output.input_token_logprobs = tuple(
                      logits_output.input_token_logprobs.tolist()
                  )
@@ -406,7 +428,7 @@ index 3b6a7ed33..4841799ae 100644
  
      def forward_batch_generation(
          self, model_worker_batch: ModelWorkerBatch
-@@ -250,7 +298,7 @@ class TpModelWorkerClient:
+@@ -250,7 +299,7 @@ class TpModelWorkerClient:
          self.input_queue.put((model_worker_batch, self.future_token_ids_ct, sync_event))
  
          # Allocate output future objects
@@ -415,7 +437,7 @@ index 3b6a7ed33..4841799ae 100644
          future_next_token_ids = torch.arange(
              -(self.future_token_ids_ct + 1),
              -(self.future_token_ids_ct + 1 + bs),
-@@ -261,7 +309,11 @@ class TpModelWorkerClient:
+@@ -261,7 +310,11 @@ class TpModelWorkerClient:
          self.future_token_ids_ct = (
              self.future_token_ids_ct + bs
          ) % self.future_token_ids_limit
