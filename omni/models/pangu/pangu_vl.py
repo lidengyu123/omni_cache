@@ -415,7 +415,7 @@ class OpenPanguVisionTransformer(nn.Module):
                 self.tp_size = self.world_size // self.num_merger
                 self.tp_rank = self.rank % self.tp_size
             self.local_merger = None
-            
+
             self.take_indices = self.select_index
 
             self.final_layernorm = RMSNorm(self.hidden_size, eps=norm_eps)
