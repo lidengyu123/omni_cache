@@ -70,6 +70,7 @@ from vllm.model_executor.sampling_metadata import SamplingMetadata
 from vllm.model_executor.utils import set_weight_attrs
 from vllm.sequence import IntermediateTensors
 
+from omni.layers.attention.backend.attention import AscendAttentionState
 from .fused_moe import patch_fused_moe_ops
 
 enable_graph_mode = False
@@ -852,6 +853,7 @@ class PanguProMoEDecoderLayer(nn.Module):
 
         # `mlp_only_layers` in the config.
         layer_idx = extract_layer_index(prefix)
+        self.layer_name = f"{prefix}.self_attn.attn"
         self.layer_number = layer_idx + 1
         mlp_only_layers = [] if not hasattr(config, "mlp_only_layers") else config.mlp_only_layers
         if (layer_idx not in mlp_only_layers) and (config.num_experts > 0):
@@ -980,14 +982,13 @@ class PanguProMoEDecoderLayer(nn.Module):
         return hidden_states, residual
 
 
-@support_torch_compile
 class PanguProMoEModel(nn.Module):
 
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = ""):
         super().__init__()
         global enable_graph_mode
         from vllm.config import CompilationLevel
-        enable_graph_mode = (vllm_config.npu_compilation_config.level != CompilationLevel.NO_COMPILATION)
+        # enable_graph_mode = (vllm_config.npu_compilation_config.level != CompilationLevel.NO_COMPILATION)
         config = vllm_config.model_config.hf_config
         cache_config = vllm_config.cache_config
         quant_config = vllm_config.quant_config
@@ -1092,7 +1093,7 @@ class PanguProMoEModel(nn.Module):
                 hidden_states = hidden_states.index_select(dim=0, index=h2p_unpad_idx)
         return hidden_states
 
-
+@support_torch_compile
 class PanguProMoEV2ForCausalLM(nn.Module, SupportsPP):
 
     fall_back_to_pt_during_load = False
@@ -1265,6 +1266,19 @@ class PanguProMoEV2ForCausalLM(nn.Module, SupportsPP):
             loaded_params.add(name)
         return loaded_params
 
+    def should_use_eager_mode(self, *args, **kwargs):
+        """Return if a layer should use eager mode. This function is
+        to fit the attention backend of Omni infer.
+ 
+        Returns:
+            bool: True for eager mode, False for graph mode
+        """
+        attn_metadata = kwargs.get("attn_metadata", None)
+        if not attn_metadata:
+            return True
+        if isinstance(attn_metadata, dict):
+            attn_metadata = attn_metadata[self.model.layers[self.model.start_layer].layer_name]
+        return attn_metadata.attn_state != AscendAttentionState.DecodeOnly
 
 def valid_name(name: str) -> bool:
     if "rotary_emb.inv_freq" in name or "module" in name or name.endswith("kv_cache_offset"):
