@@ -5,6 +5,7 @@
 #include <omni_metrics.h>
 #include <omni_proxy.h>
 #include <time.h>
+#include <stdlib.h>
 #define DECODE_INSTANCE_GROUP_SIZE 16
 
 // Label definitions
@@ -513,10 +514,22 @@ ngx_str_t omni_health_status_export_json(omni_global_state_t *gs, ngx_pool_t *po
         }
     }
 
-    ngx_uint_t x = healthy_prefill_count;
     ngx_uint_t m = 1;
-    ngx_uint_t y = healthy_decode_count / gs->num_decode_endpoints;
-    ngx_uint_t n = gs->num_decode_endpoints / DECODE_INSTANCE_GROUP_SIZE;
+    char *m_str = getenv("PREFILL_POD_SIZE_PER_INSTANCE");
+    if (m_str) {
+        m = atoi(m_str);
+        if (m == 0) m = 1; // Prevent division by zero and handle non-integer values
+    }
+
+    ngx_uint_t n = 1;
+    char *n_str = getenv("DECODE_POD_SIZE_PER_INSTANCE");
+    if (n_str) {
+        n = atoi(n_str);
+        if (n == 0) n = 1; // Prevent division by zero and handle non-integer values
+    }
+
+    ngx_uint_t x = healthy_prefill_count / m;
+    ngx_uint_t y = healthy_decode_count / (DECODE_INSTANCE_GROUP_SIZE * n);
 
 
     ngx_uint_t code;
@@ -598,7 +611,7 @@ ngx_str_t omni_health_status_export_json(omni_global_state_t *gs, ngx_pool_t *po
         p = ngx_snprintf(p, end - p, "            \"role\": \"decode\",\n");
         p = ngx_snprintf(p, end - p, "            \"index\": %d,\n", index);
         p = ngx_snprintf(p, end - p, "            \"port\": %ui,\n", gs->decode_states[i].comm.address.port);
-        if (gs->prefill_states[i].healthy == 1){
+        if (gs->decode_states[i].healthy == 1){
             p = ngx_snprintf(p, end - p, "            \"fault_message\": \"healthy\",\n");
         } else {
             p = ngx_snprintf(p, end - p, "            \"fault_message\": \"unhealthy\",\n");
