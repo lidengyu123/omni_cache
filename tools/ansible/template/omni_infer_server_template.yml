@@ -44,10 +44,6 @@
     # Tensor Parallel Size
     DECODE_TENSOR_PARALLEL_SIZE: "1"
 
-    # Pod size per instance for proxy
-    PREFILL_POD_SIZE_PER_INSTANCE: "1"
-    DECODE_POD_SIZE_PER_INSTANCE: "1"
-
   vars:
     # Configure the storage path of the ranktable file.
     ranktable_save_path: "/tmp/ranktable_save_path"
@@ -56,8 +52,6 @@
         -e RANKTABLE_SAVE_PATH={{ ranktable_save_path }} \
         -e LOG_PATH=$LOG_PATH \
         -e PYTHONHASHSEED=123 \
-        -e PREFILL_POD_SIZE_PER_INSTANCE=$PREFILL_POD_SIZE_PER_INSTANCE \
-        -e DECODE_POD_SIZE_PER_INSTANCE=$DECODE_POD_SIZE_PER_INSTANCE \
         --net=host \
         --privileged=true \
         -u root \
