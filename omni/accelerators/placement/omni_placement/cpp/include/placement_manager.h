@@ -141,6 +141,7 @@ class Placement {
     bool is_mergeful_and_merged(std::vector<std::vector<int>> &rank_used,
                                 int layer_1, int layer_2);
     std::atomic<bool> buf_ready_flag_{false};
+    void hccl_resume();
 };
 
 #endif // PLACEMENT_H
