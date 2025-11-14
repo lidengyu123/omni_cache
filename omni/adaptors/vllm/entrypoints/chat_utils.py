@@ -45,7 +45,7 @@ from vllm.transformers_utils.tokenizer import AnyTokenizer, MistralTokenizer
 from vllm.utils import deprecate_kwargs, random_uuid
 
 
-def _placeholder_str(self, modality: ModalityStr,
+def _placeholder_str_add_pangu(self, modality: ModalityStr,
                          current_count: int) -> Optional[str]:
         # TODO: Let user specify how to insert image tokens into prompt
         # (similar to chat template)
