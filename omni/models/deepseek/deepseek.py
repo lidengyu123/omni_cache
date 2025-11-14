@@ -50,7 +50,10 @@ from vllm.model_executor.model_loader.weight_utils import default_weight_loader
 from vllm.model_executor.sampling_metadata import SamplingMetadata
 from vllm.sequence import IntermediateTensors
 
+<<<<<<< HEAD
 from vllm.forward_context import get_forward_context
+=======
+>>>>>>> ee4016bd (support DeepSeek-OCR (infer engine: vLLM))
 from vllm.model_executor.model_loader.weight_utils import (
     default_weight_loader, maybe_remap_kv_scale_name)
 
@@ -174,7 +177,10 @@ class DeepseekMoE(nn.Module):
             shared_output = self.shared_experts(hidden_states)
         # router_logits: (num_tokens, n_experts)
         router_logits, _ = self.gate(hidden_states)
+<<<<<<< HEAD
         attn_metadata = get_forward_context().attn_metadata
+=======
+>>>>>>> ee4016bd (support DeepSeek-OCR (infer engine: vLLM))
 
         topk_weights, topk_ids, _ = FusedMoE.select_experts(hidden_states, router_logits,
                                                                     self.experts.top_k, self.experts.use_grouped_topk, self.experts.renormalize,
