@@ -2,7 +2,7 @@ import torch
 import torch_npu
 import mmap
 import os
-from typing import List, Tuple, Union
+from typing import List, Optional, Union
 import ctypes
 import time
 from omni.accelerators.cache.ascend_acl import *
@@ -21,7 +21,7 @@ class KVCacheMemoryPool:
     Simulates vLLM's KV cache block pool with BF16 data type.
     Uses mmap for shared memory access between processes.
     """
-    
+
     def __init__(self,
                 hugepage_path: str,
                 mmap_size: int,
@@ -29,7 +29,7 @@ class KVCacheMemoryPool:
                 device: Union[str, torch.device] = None):
         """
         Initialize KV cache memory pool with mmap'd hugepage shared memory.
-        
+
         Args:
             hugepage_path: Path to hugepage shared memory file (e.g., '/dev/hugepages/huge_shm')
             mmap_size: Size of memory mapping in bytes
@@ -71,27 +71,27 @@ class KVCacheMemoryPool:
 
         if len(shape) != 3:
             raise ValueError("Unsupported shape for ram cache")
-        
+
         # KV cache tensor shapes per layer: [block_num, block_size, dimension]
         if model_extra_config.operator_opt_config.enable_dsa:
             self.shapes = [
                 (*shape[:-1], shape[-1] * self.head_size_ratio[0] // self.head_total_slices),  # Nope tensor: [block, block_size, nope_dim]
-                (*shape[:-1], shape[-1] * self.head_size_ratio[1] // self.head_total_slices),  # PE tensor: [block, block_size, pe_dim]  
+                (*shape[:-1], shape[-1] * self.head_size_ratio[1] // self.head_total_slices),  # PE tensor: [block, block_size, pe_dim]
                 (*shape[:-1], shape[-1] * self.head_size_ratio[2] // self.head_total_slices)   # Indexer tensor: [block, block_size, indexer_dim]
             ]
         else:
             self.shapes = [
                 (*shape[:-1], shape[-1] * self.head_size_ratio[0] // self.head_total_slices),  # Nope tensor: [block, block_size, nope_dim]
-                (*shape[:-1], shape[-1] * self.head_size_ratio[1] // self.head_total_slices)  # PE tensor: [block, block_size, pe_dim]  
+                (*shape[:-1], shape[-1] * self.head_size_ratio[1] // self.head_total_slices)  # PE tensor: [block, block_size, pe_dim]
             ]
-        
+
         # Calculate sizes and offsets
         self.sizes = []  # Number of elements per tensor
         self.offsets = []  # Byte offsets within block
         self.layer_sizes = []
         self.block_size_byte_list = []
         current_offset = 0
-        
+
         # (nope shape, pe shape, indexer shape)
         for shape in self.shapes:
             # (block, block_size, dim)
@@ -99,13 +99,13 @@ class KVCacheMemoryPool:
             block_elements = shape[1] * shape[2] # block_size * dim
             num_elements = shape[0] * block_elements # block * block_size * dim, one layer
             layer_elements = num_elements
-            
+
             self.block_size_byte_list.append(num_elements)
             self.layer_sizes.append(layer_elements)
             self.sizes.append(num_elements) # Note: same as layer_sizes
             self.offsets.append(current_offset)
             current_offset += num_elements * self.element_size
-        
+
         # self.block_size_bytes = current_offset
         self.layer_size_bytes = current_offset
         self.block_size_bytes = self.layer_size_bytes // self.num_blocks * self.num_layers
@@ -114,23 +114,23 @@ class KVCacheMemoryPool:
 
         if self.num_blocks == 0:
             raise ValueError(f"mmap_size {mmap_size} too small for block size {self.block_size_bytes}")
-        
+
         # Map hugepage shared memory using mmap
         self._map_hugepage_memory(hugepage_path, mmap_size, rank)
 
         self.ascend_cl_stream = AscendCLStream()
-        
+
         print(f"KV Cache Pool: {self.num_blocks} blocks, {self.block_size_bytes} bytes/block")
-    
+
     def _map_hugepage_memory(self, hugepage_path: str, mmap_size: int, rank: int = 0) -> None:
         """Map hugepage shared memory file using mmap for shared access"""
         if not os.path.exists(hugepage_path):
             raise FileNotFoundError(f"Hugepage file not found: {hugepage_path}")
-        
+
         # Open hugepage file and create memory mapping
         self.fd = os.open(hugepage_path, os.O_RDWR)
         self.mmap_obj = mmap.mmap(self.fd, mmap_size, access=mmap.ACCESS_WRITE)
-        
+
         offset_bytes = rank * self.size_total
         buf_view = memoryview(self.mmap_obj)[offset_bytes:]
 
@@ -142,14 +142,14 @@ class KVCacheMemoryPool:
 
         if self.num_ranks == 1:
             self.shared_tensor = torch.frombuffer(
-                self.mmap_obj, 
-                dtype=self.dtype, 
+                self.mmap_obj,
+                dtype=self.dtype,
                 count=self.size_total // self.element_size
             )
         else:
             self.shared_tensor = torch.frombuffer(
-                buf_view, 
-                dtype=self.dtype, 
+                buf_view,
+                dtype=self.dtype,
                 count=self.size_total // self.element_size
             )
 
@@ -196,7 +196,7 @@ class KVCacheMemoryPool:
         }
         tensor_swap = torch_npu._C._construct_npu_tensor_from_meta_data(metadata)
         return tensor_swap
-        
+
     def get_block(self, block_idx: int) -> List[torch.Tensor]:
         """Return all-layer tensors for the specified block index."""
         if block_idx >= self.num_blocks:
@@ -213,13 +213,12 @@ class KVCacheMemoryPool:
 
         return block_tensors
 
-    def batch_layer_copy_to_npu(self, block_ids: list, npu_blocks, layer_num: int, device_id: int):
+    def batch_layer_copy_to_npu(self, block_ids: list, npu_blocks, device_id: int, layer_indices: Optional[List[int]] = None):
         """Batch copy specific layers of multiple blocks from CPU shared memory to NPU, merging consecutive blocks with continuous addresses (for batch copy)."""
 
         start_time = time.time()
         cpu_blocks = [self.get_block(block_id) for block_id in block_ids]
         layers = len(npu_blocks[0]) # npu_blocks layout: [block][layer][kvi_tensor]
-
 
         batch_device_mem = []
         batch_device_max = []
@@ -229,7 +228,8 @@ class KVCacheMemoryPool:
         for kvi_idx in range(len(cpu_blocks[0])): # cpu_blocks layout: [block][kvi_tensor][layer]
             tensor_size = cpu_blocks[0][kvi_idx][0].nbytes
             for layer_idx in range(layers):
-                cpu_addrs = [cpu_blocks[i][kvi_idx][layer_idx].unsqueeze(-2).data_ptr() for i in range(len(block_ids))]
+                cpu_layer_idx = layer_idx if layer_indices is None else layer_indices[layer_idx]
+                cpu_addrs = [cpu_blocks[i][kvi_idx][cpu_layer_idx].unsqueeze(-2).data_ptr() for i in range(len(block_ids))]
                 npu_addrs = [npu_blocks[i][layer_idx][kvi_idx].data_ptr() for i in range(len(block_ids))]
                 batch_start = 0
                 while batch_start < len(block_ids):
@@ -450,10 +450,10 @@ class KVCacheMemoryPool:
     #     mb_copied = (self.block_size_bytes * num_blocks) >> 20
     #     logger.warning(f"Batch {batch_count} copy {mb_copied} MB took {duration * 1000:.2f} ms")
 
-    
+
     #     duration = time.time() - start_time
     #     logger.warning(f"Batch {batch_count} copy {(self.block_size_bytes * len(block_ids)) >> 20} MB takes {duration * 1000}ms")
-    
+
     def set_block(self, block_idx: int, tensors: List[torch.Tensor]) -> None:
         """Set key, value, metadata tensors for the specified block index."""
         expected_len = 3 if model_extra_config.operator_opt_config.enable_dsa else 2
@@ -475,26 +475,26 @@ class KVCacheMemoryPool:
             if block_idx >= kvi_tensor.shape[1]:
                 raise IndexError(f"Block {block_idx} out of range for tensor {i}")
             kvi_tensor[:, block_idx, ...].copy_(tensor, non_blocking=True)
-    
+
     def __getitem__(self, block_idx: int) -> List[torch.Tensor]:
         """pool[block_idx] returns [key, value, metadata] tensors"""
         return self.get_block(block_idx)
-    
+
     def __setitem__(self, block_idx: int, tensors: List[torch.Tensor]) -> None:
         """pool[block_idx] = [key_tensor, value_tensor, metadata_tensor]"""
         self.set_block(block_idx, tensors)
-    
+
     def close(self) -> None:
         """Close mmap and file descriptor"""
         if hasattr(self, 'mmap_obj'):
             self.mmap_obj.close()
         if hasattr(self, 'fd'):
             os.close(self.fd)
-    
+
     def __del__(self):
         """Ensure resources are cleaned up"""
         self.close()
-    
+
     def info(self) -> None:
         """Print memory pool configuration"""
         print(f"\n=== KV Cache Memory Pool ===")

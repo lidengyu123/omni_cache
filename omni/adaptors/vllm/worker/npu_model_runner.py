@@ -138,7 +138,7 @@ class NPUModelRunner(GPUModelRunner):
         if self.use_spec_decode:
             from omni.adaptors.vllm.sample.sampler import AscendSamplerV1 as NewAscendSamplerV1
             from omni.adaptors.vllm.sample.validator import SimpleValidator, SparseRejectionSamplerValidator
-            
+
             self.sampler = NewAscendSamplerV1(self)
             self.rejection_sampler = SimpleValidator(self) if not self.use_rejection_sampler else SparseRejectionSamplerValidator(self.sampler, self.topk, self.decode_max_num_tokens)
             self.drafter = PostDrafter(vllm_config, device, self)
@@ -168,7 +168,7 @@ class NPUModelRunner(GPUModelRunner):
                                         device="cpu",
                                         pin_memory=is_pin_memory_available())
         self.seq_lens_np = self.seq_lens_cpu.numpy()
-        
+
         self.chunk_next_tokens = torch.zeros(
             self.max_num_reqs * num_tokens_per_reqs_decode, dtype= torch.int64, device=self.device
         )
@@ -221,7 +221,7 @@ class NPUModelRunner(GPUModelRunner):
         self.arange_npu_int32 = torch.arange(max(self.max_num_reqs + 1, self.max_model_len, self.max_num_tokens),
                                              dtype=torch.int32,
                                              device=self.device)
-        
+
         self.omni_cache = None
         rank = get_tensor_model_parallel_rank()
         self.training_data_save_path = os.environ.get('TRAINING_DATA_SAVE_PATH', "")
@@ -376,7 +376,7 @@ class NPUModelRunner(GPUModelRunner):
             logits_indices=logits_indices,
         )
         return metadata
-    
+
     def _prepare_inputs(
         self,
         scheduler_output: "SchedulerOutput",
@@ -660,7 +660,7 @@ class NPUModelRunner(GPUModelRunner):
                 inputs_embeds = self.model.get_input_embeddings(input_ids, mm_embeds)
             else:
                 inputs_embeds = self.model.get_input_embeddings(input_ids)
-                
+
             self.inputs_embeds[:num_input_tokens].copy_(inputs_embeds)
             inputs_embeds = self.inputs_embeds[:num_input_tokens]
 
@@ -672,7 +672,7 @@ class NPUModelRunner(GPUModelRunner):
                     padding_embeds = torch.randint(1, vocab_size, (graph_pad_size, inputs_embeds.size(-1)), dtype=input_ids.dtype, device=input_ids.device)
 
                 inputs_embeds = torch.cat([inputs_embeds, padding_embeds])
-            
+
             input_ids = None
         else:
             if graph_pad_size >= 0:
@@ -682,9 +682,9 @@ class NPUModelRunner(GPUModelRunner):
                     vocab_size = self.model_config.get_vocab_size()
                     padding = torch.randint(1, vocab_size, (graph_pad_size,), dtype=input_ids.dtype, device=input_ids.device)
                 input_ids = torch.cat([input_ids, padding])
-                
+
             inputs_embeds = None
-            
+
         model_kwargs["selected_indices"] = sample_indices if attn_state != AscendAttentionState.DecodeOnly else None
 
         start_fc = time.time()
@@ -820,7 +820,7 @@ class NPUModelRunner(GPUModelRunner):
             }
             filename = os.path.join(self.training_data_save_path, f"token-ids-{time.time_ns()}.pt")
             torch.save(to_save, filename)
-            
+
 
     @torch.inference_mode()
     def execute_model(
@@ -893,7 +893,7 @@ class NPUModelRunner(GPUModelRunner):
             if tmp_loading_kv_failure is not None:
                 loading_kv_failure.update(tmp_loading_kv_failure)
             start_2 = time.time()
-            
+
             if isinstance(sample_indices, int):
                 logits = self.model.compute_logits(hidden_states[:sample_indices], None)
                 if self.use_spec_decode:
@@ -1284,8 +1284,8 @@ class NPUModelRunner(GPUModelRunner):
         from omni.accelerators.cache.omni_cache import create_omni_cache
         if self.vllm_config.kv_transfer_config is None:
             raise NotImplementedError("Currently only support PD disaggregation, but KV transfer config is None.")
-        if len(kv_cache_config.kv_cache_groups) > 1:
-            raise RuntimeError(f"Only support single KV cache group, but got {len(kv_cache_config.kv_cache_groups)}.")
+        if len(kv_cache_config.kv_cache_groups) > 1 and self.vllm_config.kv_transfer_config.kv_role != "kv_consumer":
+            raise RuntimeError(f"Only support single KV cache group in Prefill nodes, but got {len(kv_cache_config.kv_cache_groups)}.")
 
         self.kv_cache_config = kv_cache_config
         self.input_batch = InputBatch(
@@ -1350,7 +1350,7 @@ class NPUModelRunner(GPUModelRunner):
             logger.warning(
                 "Skipping NPU graph capture. Please add "
                 "-O %s to use NPU graphs.", CompilationLevel.PIECEWISE)
-        
+
         if model_extra_config.task_config.enable_omni_placement:
             self.planner.start_dynamic_optimize_expert_load_balance()
 
@@ -1361,6 +1361,10 @@ class NPUModelRunner(GPUModelRunner):
         raise ValueError(f"decode input batch size {max_num_token} exceeds maximum gear {max(self.decode_gear_list)}.")
 
     def get_kv_cache_spec(self) -> dict[str, KVCacheSpec]:
+        from omni.accelerators.cache import get_omni_hybrid_kv_cache_spec, check_omni_attn_cmd_arg
+        kv_transfer_config = self.vllm_config.kv_transfer_config
+        is_kv_consumer = kv_transfer_config is None or kv_transfer_config.kv_role == "kv_consumer"
+        enable_omni_attn = check_omni_attn_cmd_arg(self.vllm_config.additional_config)
         if int(os.getenv("NO_NPU_MOCK", "0")):
             kv_cache_spec: dict[str, KVCacheSpec] = {}
             block_size = self.vllm_config.cache_config.block_size
@@ -1373,6 +1377,8 @@ class NPUModelRunner(GPUModelRunner):
                 use_mla=use_mla
             )
             return kv_cache_spec
+        elif enable_omni_attn and is_kv_consumer:
+            return get_omni_hybrid_kv_cache_spec(self)
         return self._get_kv_cache_spec_dsa()
 
     def _get_kv_cache_spec_dsa(self):
@@ -1383,17 +1389,17 @@ class NPUModelRunner(GPUModelRunner):
         kv_cache_spec: dict[str, KVCacheSpec] = {}
         for layer_name, attn_module in layers.items():
             # if use omni_cache, set head_size being k_indexer size, to get more blocks
-            if model_extra_config.operator_opt_config.enable_dsa:
-                if model_extra_config.operator_opt_config.use_omni_cache:
-                    if self.vllm_config.kv_transfer_config.kv_role == "kv_consumer":
-                        head_size = sum([512, 64, 128])
-                        self.vllm_config.cache_config.num_gpu_blocks_override = \
-                            DecodeOmniCache.calc_cache_shape_for_decode(
-                                num_layers=len(layers),
-                                block_size=block_size,
-                                head_size=head_size,
-                                dtype=self.kv_cache_dtype)[1]
-                        attn_module.head_size = 128 + 2 # indexer and scale
+            if (model_extra_config.operator_opt_config.enable_dsa and
+                    model_extra_config.operator_opt_config.use_omni_cache and
+                    self.vllm_config.kv_transfer_config.kv_role == "kv_consumer"):
+                head_size = sum([512, 64, 128])
+                self.vllm_config.cache_config.num_gpu_blocks_override = \
+                    DecodeOmniCache.calc_cache_shape_for_decode(
+                        num_layers=len(layers),
+                        block_size=block_size,
+                        head_size=head_size,
+                        dtype=self.kv_cache_dtype)[1]
+                attn_module.head_size = 128 + 2 # indexer and scale
             # TODO: Support other attention modules, e.g., cross-attention
             if attn_module.attn_type == AttentionType.DECODER:
                 if attn_module.sliding_window is not None:

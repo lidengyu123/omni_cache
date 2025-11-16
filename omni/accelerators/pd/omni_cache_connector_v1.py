@@ -251,9 +251,9 @@ class PendingReq:
     remote_request_id: Optional[str]
     remote_host_ip: str
     dp_rank: int
-    t_submit: float = field(default_factory=time.time)  
-    t_sent: float = 0.0                                 
-    t_resp: float = 0.0                                
+    t_submit: float = field(default_factory=time.time)
+    t_sent: float = 0.0
+    t_resp: float = 0.0
 
 
 class _ZMQSendProxy:
@@ -917,7 +917,7 @@ class DecodeConnectorWorker:
             request_id=request_id,
             cluster_id=dst_cluster_id,
             src_id_list=remote_block_ids,
-            dst_id_list=local_block_ids[1],
+            dst_id_list=local_block_ids[0],
             rank_id=self.omni_cache.dp_local_rank,
         )
 
@@ -1053,7 +1053,7 @@ class DecodeConnectorWorker:
         cost_send_to_resp = (t_resp - t_sent) * 1000.0
         cost_submit_to_resp = (t_resp - t_submit) * 1000.0
 
-        num_blocks = len(ctx.local_block_ids[1]) if ctx.local_block_ids and len(ctx.local_block_ids) > 1 else 0
+        num_blocks = len(ctx.local_block_ids[0]) if ctx.local_block_ids else 0
         logger.warning(
             " ***** Pull kv timing (network only): req_id:%s, num_blocks:%d, "
             "submit->send: %.3f ms, send->resp: %.3f ms, submit->resp: %.3f ms",
@@ -1212,7 +1212,7 @@ def stdout_printer(q: queue.Queue,
                 # f'ox_log_{datetime.now():%Y%m%d_%H%M%S}.log'
             )
 
-            file_obj = open(log_file, 'w', buffering=1) 
+            file_obj = open(log_file, 'w', buffering=1)
 
         while True:
             try:

@@ -93,7 +93,7 @@ class BaseOmniCache(ABC):
         self.device = runner.device
 
         attn_spec: AttentionSpec = kv_cache_config.kv_cache_groups[0].kv_cache_spec
-        self.num_layers = len(kv_cache_config.kv_cache_groups[0].layer_names)
+        self.num_layers = sum([len(kv_cache_group.layer_names) for kv_cache_group in kv_cache_config.kv_cache_groups])
         self.block_size = attn_spec.block_size
         if model_extra_config.operator_opt_config.enable_dsa:
             head_sizes = [512, 64, 128]
@@ -194,7 +194,7 @@ class PrefillOmniCache(BaseOmniCache):
         # layout: TND, where T is max possible total KV tokens for a batch
         self.prefix_buffer_npu = torch.empty(
             max_num_seqs * max_model_len,
-            1, # num of heads is 1 
+            1, # num of heads is 1
             self.head_size,
             dtype=self.dtype,
             device=self.device,
@@ -440,7 +440,7 @@ class PrefillOmniCache(BaseOmniCache):
         for i, tensor in enumerate(self.host_cache.kvi_tensors):
             host_data.append([])
             kvi_tensors.append(tensor.view(self.num_layers, -1, tensor.shape[-1]))
-        
+
         for index, block_id in enumerate(block_ids_of_this_rank[:-1]):
             if block_ids_of_this_rank[index+1] == block_id + 1:
                 num_copying_heads = min(remain_heads, self.node_block_size)
@@ -454,15 +454,15 @@ class PrefillOmniCache(BaseOmniCache):
                 head_offset = block_id * self.node_block_size
                 num_copyed_heads = min(remain_heads, self.node_block_size)
                 remain_heads -= num_copyed_heads
-        
+
         for idx, tensor in enumerate(kvi_tensors):
             host_data[idx].append(tensor[layer_idx, head_offset:head_offset+num_copyed_heads])
             host_data[idx] = torch.concat(host_data[idx])
-        
+
         host_data = torch.concat(host_data, dim=-1)
 
         return host_data
-    
+
     def update_device_cache(self, prefix_meta, global_device_data):
         src_start = 0
         for req_id, block_ranges in enumerate(prefix_meta.consecutive_blocks):
@@ -506,7 +506,7 @@ class PrefillOmniCache(BaseOmniCache):
                 length = tensor.shape[-1]
                 device_kvi_tensor.append(global_device_data[..., start_index : start_index + length].contiguous().view(-1, self.block_size, 1, length))
                 start_index += length
-            
+
             #  Step6: Device To Device Copy
             self.update_device_cache(prefix_meta, device_kvi_tensor)
 
@@ -570,6 +570,10 @@ class DecodeOmniCache(BaseOmniCache):
             layer_name: extract_layer_index(layer_name)
             for layer_name in self.device_cache.keys()
         }
+        self.sorted_layer_names = list(sorted(
+            self.device_cache.keys(),
+            key=lambda k: self.layer_indices[k],
+        ))
         if self.device_cache:
             first_key_name = next(iter(self.device_cache))
             self.device = self.device_cache[first_key_name][0].device
@@ -582,6 +586,12 @@ class DecodeOmniCache(BaseOmniCache):
 
         self.block_table = torch.arange(blocks_per_rank, dtype=torch.long, device=self.device)
         self._copy_stream = getattr(self, "_copy_stream", torch.npu.Stream())
+
+        if len(kv_cache_config.kv_cache_groups) > 1:
+            from omni.accelerators.cache import kv_cache_interface as itfc
+            self.sink_blocks, self.recent_blocks = itfc.SINK, itfc.RECENT
+            self.omni_attn_pattern: List[int] = itfc.PATTERN.copy()
+            self.grouped_layer_indices = [[j for j in range(self.num_layers) if self.omni_attn_pattern[j] == i] for i in [0, 1]]
 
     def calc_cache_shape(self) -> Tuple[Tuple[int, ...], int]:
         return DecodeOmniCache.calc_cache_shape_for_decode(
@@ -722,6 +732,10 @@ class DecodeOmniCache(BaseOmniCache):
         return kv_caches
 
     def synchronize_h2d(self, local_block_ids: List[List[int]], tp_nnodes: int = 1) -> None:
+        if len(local_block_ids) > 1:
+            self.synchronize_h2d_omni_attn(local_block_ids)
+            return
+
         layer_indices = self.device_cache.keys()
         npu_blocks = []
         device_id = None
@@ -745,19 +759,45 @@ class DecodeOmniCache(BaseOmniCache):
                         )
                     )
             npu_blocks.append(layers)
-        self.host_cache.batch_layer_copy_to_npu(local_block_ids[1], npu_blocks, len(layers), device_id)
-        # if model_extra_config.operator_opt_config.enable_dsa:
-        #     blc_num_batch = 30
-        # else:
-        #     blc_num_batch = 10
-        # for idx_blc in range((len(local_block_ids[1]) + blc_num_batch - 1) // blc_num_batch):
-        #     if (idx_blc + 1) * blc_num_batch > len(local_block_ids[1]):
-        #         end_idx = len(local_block_ids[1])
-        #     else:
-        #         end_idx = (idx_blc + 1) * blc_num_batch
-        #     self.host_cache.batch_layer_copy_to_npu(local_block_ids[1][idx_blc*blc_num_batch:end_idx],
-        #                                             npu_blocks[idx_blc*blc_num_batch:end_idx], len(layers), device_id)
+        self.host_cache.batch_layer_copy_to_npu(local_block_ids[0], npu_blocks, device_id)
 
+    def synchronize_h2d_omni_attn(self, local_block_ids: List[List[int]]) -> None:
+        if model_extra_config.operator_opt_config.enable_dsa:
+            raise RuntimeError("Omni attention does not support DSV3.2 model yet.")
+        if len(local_block_ids) != 2:
+            raise RuntimeError(f"Omni attention needs two block tables, but got {len(local_block_ids)}: {local_block_ids}.")
+        if len(local_block_ids[1]) != self.sink_blocks + self.recent_blocks:
+            raise RuntimeError(f"Omni layer block table should have length {self.sink_blocks + self.recent_blocks},"
+                               f" but got {len(local_block_ids[1])}. {local_block_ids=}.")
+
+        host_omni_blocks = local_block_ids[0].copy()
+        if len(host_omni_blocks) > self.sink_blocks + self.recent_blocks:
+            host_omni_blocks = host_omni_blocks[:self.sink_blocks] + host_omni_blocks[-self.recent_blocks:]
+        elif len(host_omni_blocks) < self.sink_blocks + self.recent_blocks:
+            local_block_ids[1] = local_block_ids[1][:len(host_omni_blocks)]
+
+        src_blocks = [local_block_ids[0], host_omni_blocks]
+        tgt_blocks = local_block_ids
+        device_id = None
+
+        for i, (src, tgt) in enumerate(zip(src_blocks, tgt_blocks)):
+            npu_blocks = []
+            for block_id in tgt:
+                layers = []
+                for layer_name in self.sorted_layer_names:
+                    if device_id is None:
+                        device_id = self.device_cache[layer_name][0].device.index
+                    layer_idx = self.layer_indices[layer_name]
+                    if self.omni_attn_pattern[layer_idx] != i:
+                        continue
+                    layers.append(
+                        (
+                            self.device_cache[layer_name][0][block_id],
+                            self.device_cache[layer_name][1][block_id]
+                        )
+                    )
+                npu_blocks.append(layers)
+            self.host_cache.batch_layer_copy_to_npu(src, npu_blocks, device_id, layer_indices=self.grouped_layer_indices[i])
 
     def synchronize_d2h(self, key_states: torch.Tensor, value_states: torch.Tensor, slot_mapping: torch.Tensor, layer_idx: int, kv_event: torch.npu.Event) -> None:
         raise NotImplementedError
