@@ -305,6 +305,11 @@ def patch_pangu():
     def use_eagle(self) -> bool:
         return self.method in ("eagle", "eagle3", "deepseek_mtp", "ernie_mtp","pangu_ultra_moe_mtp","qwen3_mtp")
 
+    def patch_chat_utils():
+        from vllm.entrypoints.chat_utils import BaseMultiModalItemTracker
+        from omni.adaptors.vllm.entrypoints.chat_utils import _placeholder_str_add_pangu
+        BaseMultiModalItemTracker._placeholder_str = _placeholder_str_add_pangu
+
     ModelConfig.is_deepseek_mla = is_deepseek_mla
     ModelConfig._verify_with_expert_parallelism = _verify_with_expert_parallelism
     ModelConfig.get_head_size = get_head_size
