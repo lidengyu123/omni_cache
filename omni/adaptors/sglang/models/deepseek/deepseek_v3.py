@@ -122,7 +122,6 @@ class ParallelDeepseekMLP(nn.Module):
     def forward(
         self,
         hidden_states: torch.Tensor,
-        residual: torch.Tensor,
         use_reduce_scatter: bool = False,
         **kwargs):
         x = hidden_states
@@ -133,7 +132,7 @@ class ParallelDeepseekMLP(nn.Module):
         x, _ = self.down_proj(x, skip_all_reduce=use_reduce_scatter)
 
         x = get_mlp_tp_group().reduce_scatter_(x)
-        return x, residual
+        return x
 
 
 class DeepseekDecoderLayer(nn.Module):
@@ -244,9 +243,8 @@ class DeepseekDecoderLayer(nn.Module):
                 hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
         else:
             hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
-        hidden_states, residual = self.mlp(
+        hidden_states = self.mlp(
             hidden_states=hidden_states,
-            residual=residual,
             forward_batch=forward_batch,
             **kwargs)
 
