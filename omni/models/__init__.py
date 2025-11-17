@@ -128,7 +128,7 @@ def register_model():
     
     ModelRegistry.register_model(
         "OpenPanguVLForConditionalGeneration",
-        "omni.models.pangu.pangu_vl:OpenPanguVLForConditionalGeneration",
+        "omni.models.pangu.modeling_openpangu_vl:OpenPanguVLForConditionalGeneration",
     )
 
     ModelRegistry.register_model(
