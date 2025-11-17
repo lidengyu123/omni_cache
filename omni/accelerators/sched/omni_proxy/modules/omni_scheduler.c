@@ -536,7 +536,6 @@ static void update_prefill_weights(omni_req_group_t *group)
         struct timeval tv;
         omni_get_current_time(&tv);
         ngx_msec_t waited = TIMEVAL_TO_MSEC(tv) - TIMEVAL_TO_MSEC(req->metrics.time_received);
-        ngx_msec_t waited =
         if (max_wait_time < waited)
         {
             max_wait_time = waited;
@@ -556,6 +555,7 @@ static void update_prefill_weights(omni_req_group_t *group)
             continue;
         }
         omni_req_t *req = omni_info_to_req(info);
+        struct timeval tv;
         omni_get_current_time(&tv);
         ngx_msec_t waited = TIMEVAL_TO_MSEC(tv) - TIMEVAL_TO_MSEC(req->metrics.time_received);
         double token_weight = (double)(max_prompt_tokens - req->metrics.prompt_num_tokens) / max_prompt_tokens;
