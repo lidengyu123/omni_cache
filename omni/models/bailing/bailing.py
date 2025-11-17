@@ -76,9 +76,6 @@ from omni.layers.moe.fused_moe.layer import FusedMoE
 from omni.layers.moe.deepseek_moe import DeepseekMoE
 from omni.models.config_loader.loader import model_extra_config
 
-if model_extra_config.operator_opt_config.unquant_bmm_nz:
-    # if use weight nz, this config must be True
-    torch.npu.config.allow_internal_format = True
 
 """MLP module activation split length, split by 64G VRAM, need to confirm the optimal split length based on sequence length and performance"""
 SEQ_SPLIT_LENGTH_BEFORE_ALL_GATHER = 64
@@ -336,7 +333,7 @@ class BaiLingDecoderLayer(nn.Module):
 
         # Perform full hidden splitting to avoid OOM
         if get_dp_group().world_size > 1 and is_prefill \
-            and not model_extra_config.parall_config.enable_attn_ffn_disaggregation:
+            and not model_extra_config.task_config.enable_attn_ffn_disaggregation:
             # During prefill, chunk is only triggered when an extremely large number of identical tokens is detected — to prevent GMM from OOM. 
             # Prefill performance may degrade slightly as a trade-off. 
             # For longer sequences (e.g., >256K or 512K tokens), consider adjusting SEQ_SPLIT_LENGTH_BEFORE_ALL_GATHER to optimize memory usage or avoid OOM.
