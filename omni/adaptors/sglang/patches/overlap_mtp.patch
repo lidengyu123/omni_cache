@@ -164,7 +164,7 @@ index 56ac4d1a1..161cd11b9 100644
              if self.pp_group.is_last_rank:
                  batch.output_ids = next_token_ids
 diff --git a/python/sglang/srt/managers/scheduler_output_processor_mixin.py b/python/sglang/srt/managers/scheduler_output_processor_mixin.py
-index 9b6e7ec7c..879a84ec5 100644
+index 9b6e7ec7c..9fc3e461d 100644
 --- a/python/sglang/srt/managers/scheduler_output_processor_mixin.py
 +++ b/python/sglang/srt/managers/scheduler_output_processor_mixin.py
 @@ -4,6 +4,7 @@ import logging
@@ -226,7 +226,7 @@ index 9b6e7ec7c..879a84ec5 100644
          elif batch.spec_algorithm.is_none() or batch.spec_algorithm.is_mtp():
              # spec decoding handles output logprobs inside verify process.
              next_token_ids = next_token_ids.tolist()
-@@ -230,13 +254,32 @@ class SchedulerOutputProcessorMixin:
+@@ -230,13 +254,30 @@ class SchedulerOutputProcessorMixin:
                      self.token_to_kv_pool_allocator.free(batch.out_cache_loc[i : i + 1])
                  else:
                      # Only free when the extra token is in a new page
@@ -246,13 +246,11 @@ index 9b6e7ec7c..879a84ec5 100644
 +                            )
 +                        continue
 +                    elif batch.spec_algorithm.is_mtp():
-+                        need_free_loc = self.unfree_kv_indices_dict.pop(req.rid, None)
-+                        if need_free_loc is not None and len(need_free_loc) > 0:
-+                            self.token_to_kv_pool_allocator.is_not_in_free_group = True
-+                            self.token_to_kv_pool_allocator.free(
-+                                need_free_loc
-+                            )
-+                            self.token_to_kv_pool_allocator.is_not_in_free_group = False
++                        unfree_locs = self.unfree_kv_indices_dict.pop(req.rid, None)
++                        if unfree_locs is not None and len(unfree_locs) > 0:
++                            mask = ~torch.isin(unfree_locs, need_free_loc)
++                            unfree_locs = unfree_locs[mask]
++                            self.token_to_kv_pool_allocator.free(unfree_locs)
 +                        continue
 +
 +            if batch.spec_algorithm.is_mtp():
@@ -266,7 +264,7 @@ index 9b6e7ec7c..879a84ec5 100644
  
              if batch.spec_algorithm.is_none() or batch.spec_algorithm.is_mtp():
                  # speculative worker will solve the output_ids in speculative decoding
-@@ -244,7 +287,20 @@ class SchedulerOutputProcessorMixin:
+@@ -244,7 +285,20 @@ class SchedulerOutputProcessorMixin:
  
              req.check_finished()
              if req.finished():
@@ -779,7 +777,7 @@ index 9e4cf2dc2..bfe8d6f9f 100644
          return (
              logits_output,
 diff --git a/python/sglang/srt/speculative/mtp_worker.py b/python/sglang/srt/speculative/mtp_worker.py
-index 9228c0f77..fd16204df 100644
+index 9228c0f77..ec50946ac 100644
 --- a/python/sglang/srt/speculative/mtp_worker.py
 +++ b/python/sglang/srt/speculative/mtp_worker.py
 @@ -1,8 +1,9 @@
@@ -810,7 +808,7 @@ index 9228c0f77..fd16204df 100644
              self.draft_model_runner.device_graph_runner = NpuGraphRunner(self.draft_model_runner)
          after_mem = get_available_gpu_memory(self.device, self.gpu_id)
          self.graph_mem_usage = before_mem - after_mem
-@@ -80,8 +82,107 @@ class MTPWorker(EAGLEWorker):
+@@ -80,8 +82,105 @@ class MTPWorker(EAGLEWorker):
              f"mem usage={self.graph_mem_usage:.2f} GB. avail mem={after_mem:.2f} GB."
          )
  
@@ -833,9 +831,7 @@ index 9228c0f77..fd16204df 100644
 +        req_pool_indices = model_worker_batch.req_pool_indices
 +        rollback_out_cache_loc = self.req_to_token_pool.req_to_token[(req_pool_indices, locs)]
 +        model_worker_batch.out_cache_loc = rollback_out_cache_loc
-+        
-+        # if len(need_free_loc) > 0:
-+        #     self.token_to_kv_pool_allocator.free(need_free_loc)
++
 +
 +    def prepare_for_decode_target(
 +        self,
@@ -919,7 +915,7 @@ index 9228c0f77..fd16204df 100644
      ) -> Tuple[LogitsProcessorOutput, torch.Tensor, int, int, bool]:
          """Run speculative decoding forward.
  
-@@ -94,80 +195,31 @@ class MTPWorker(EAGLEWorker):
+@@ -94,94 +193,45 @@ class MTPWorker(EAGLEWorker):
              A tuple of the final logit output of the target model, next tokens accepted,
              the batch id (used for overlap schedule), and number of accepted tokens.
          """
@@ -1008,8 +1004,9 @@ index 9228c0f77..fd16204df 100644
                  )
              bid = model_worker_batch.bid
  
-@@ -175,13 +227,13 @@ class MTPWorker(EAGLEWorker):
-             verified_id, accept_length, last_accepted_index, bouns_ids, evict_mask = (
+             ## Verify
+-            verified_id, accept_length, last_accepted_index, bouns_ids, evict_mask = (
++            verified_id, accept_length, last_accepted_index, bouns_ids = (
                  self.verify(model_worker_batch.input_ids,
                              next_token_ids,
 -                            num_reqs, batch)
@@ -1024,7 +1021,7 @@ index 9228c0f77..fd16204df 100644
                  draft_input = EagleDraftInput.create_idle_input(
                      device=self.device,
                      hidden_size=self.model_config.hidden_size,
-@@ -195,8 +247,8 @@ class MTPWorker(EAGLEWorker):
+@@ -195,8 +245,8 @@ class MTPWorker(EAGLEWorker):
                                  verified_id=verified_id,
                                  accept_length=accept_length,
                                  accept_length_cpu=[],
@@ -1035,7 +1032,7 @@ index 9228c0f77..fd16204df 100644
                                  capture_hidden_mode=CaptureHiddenMode.LAST
                                  )
  
-@@ -209,21 +261,24 @@ class MTPWorker(EAGLEWorker):
+@@ -209,21 +259,24 @@ class MTPWorker(EAGLEWorker):
                  logits_output, _ = self.draft_model_runner.forward(
                      forward_batch, skip_attn_backend_init=True
                  )
@@ -1055,19 +1052,29 @@ index 9228c0f77..fd16204df 100644
 -            batch.seq_lens += accept_length
 -            if not batch.forward_mode.is_idle():
 -                self.free_unaccepted_slot(batch, bouns_ids, evict_mask)
+-            accept_length_per_req_cpu = accept_length.tolist()
+-            self.restore_sampling_info(batch.sampling_info)
 +            model_worker_batch.spec_info = forward_batch.spec_info
 +            model_worker_batch.spec_info.accept_length = accept_length
 +            if not model_worker_batch.forward_mode.is_idle():
 +                logits_output.bonus_ids = bouns_ids
 +            else:
 +                logits_output.bonus_ids = None
-             accept_length_per_req_cpu = accept_length.tolist()
--            self.restore_sampling_info(batch.sampling_info)
++            # accept_length_per_req_cpu = accept_length.tolist()
 +            self.restore_sampling_info(model_worker_batch.sampling_info)
  
              # if not process, EagleDraftInput merge batch will error
              forward_batch.spec_info.topk_p = torch.ones_like(forward_batch.spec_info.topk_index, device=self.device, dtype=self.model_config.dtype)
-@@ -258,45 +313,35 @@ class MTPWorker(EAGLEWorker):
+@@ -232,7 +285,7 @@ class MTPWorker(EAGLEWorker):
+                 logits_output,
+                 verified_id,
+                 model_worker_batch.bid,
+-                sum(accept_length_per_req_cpu),
++                None,
+                 can_run_cuda_graph,
+             )
+ 
+@@ -258,78 +311,46 @@ class MTPWorker(EAGLEWorker):
              sampling_info.min_ps = self.raw_min_ps
  
      def _target_preprocess_decode(self, batch: ScheduleBatch):
@@ -1132,35 +1139,28 @@ index 9228c0f77..fd16204df 100644
          )
 +        return verify_spec_info
  
-     def free_unaccepted_slot(self, batch, bouns_ids, evict_mask):
- 
-@@ -304,32 +349,34 @@ class MTPWorker(EAGLEWorker):
-         # should be checked BEFORE free kv cache slots
-         bouns_ids_cpu = bouns_ids.tolist()
-         for i, (req, bonus_ids_per_reqs) in enumerate(zip(batch.reqs, bouns_ids_cpu)):
-+            bak_finished_reason = req.finished_reason
-             for token_id in bonus_ids_per_reqs:
-                 if token_id == -1:
-                     break
-                 req.output_ids.append(token_id)
-                 req.check_finished()
-                 if req.finished():
-+                    req.finished_reason = bak_finished_reason
-                     # has_finished = True
-                     break
- 
-         # Free the KV cache for unaccepted tokens in new pages
+-    def free_unaccepted_slot(self, batch, bouns_ids, evict_mask):
+-
+-        # Iterate every accepted token and check if req has finished after append the token
+-        # should be checked BEFORE free kv cache slots
+-        bouns_ids_cpu = bouns_ids.tolist()
+-        for i, (req, bonus_ids_per_reqs) in enumerate(zip(batch.reqs, bouns_ids_cpu)):
+-            for token_id in bonus_ids_per_reqs:
+-                if token_id == -1:
+-                    break
+-                req.output_ids.append(token_id)
+-                req.check_finished()
+-                if req.finished():
+-                    # has_finished = True
+-                    break
+-
+-        # Free the KV cache for unaccepted tokens in new pages
 -        if self.page_size == 1:
 -            # TODO: boolean array index leads to a device sync. Remove it.
 -            batch.token_to_kv_pool_allocator.free(batch.out_cache_loc[evict_mask])
 -        else:
 -            batch.token_to_kv_pool_allocator.free(batch.out_cache_loc[evict_mask.view(-1)])
-+        # if self.page_size == 1:
-+        #     # TODO: boolean array index leads to a device sync. Remove it.
-+        #     batch.token_to_kv_pool_allocator.free(batch.out_cache_loc[evict_mask])
-+        # else:
-+        #     batch.token_to_kv_pool_allocator.free(batch.out_cache_loc[evict_mask.view(-1)])
- 
+-
 -    def verify(self, input_ids, forward_token_ids, num_reqs, batch):
 +    def verify(self, input_ids, forward_token_ids, num_reqs, model_worker_batch):
  
@@ -1177,13 +1177,16 @@ index 9228c0f77..fd16204df 100644
              accepted_num = torch.zeros(num_reqs, device=input_ids.device, dtype=torch.int32)  # (b,)
              last_accepted_index = torch.arange(num_reqs, device=input_ids.device, dtype=torch.int32) * num_sampling_tokens_per_req + accepted_num
              output_token_ids = forward_token_ids[::num_sampling_tokens_per_req]
-@@ -353,7 +400,7 @@ class MTPWorker(EAGLEWorker):
+@@ -351,9 +372,4 @@ class MTPWorker(EAGLEWorker):
+             bouns_mask = offset[None, :] <= accepted_num[:, None] - 1
+             bouns_ids = torch.where(bouns_mask, forward_token_ids.view(num_reqs, -1), self.minus_one)
  
-             # Calculate evict mask for unaccepted tokens in new pages
-             evict_mask = offset[None, :] > accepted_num[:, None]  # [B, num_tokens], evict unaccpeted tokens
+-            # Calculate evict mask for unaccepted tokens in new pages
+-            evict_mask = offset[None, :] > accepted_num[:, None]  # [B, num_tokens], evict unaccpeted tokens
 -            page_first_slot_mask = (batch.seq_lens[:, None] + offset[None, :]) % self.page_size == 1 # [num_tokens]
-+            page_first_slot_mask = (model_worker_batch.raw_seq_lens[:, None] + offset[None, :]) % self.page_size == 1 # [num_tokens]
-             evict_mask = evict_mask & page_first_slot_mask
- 
-         return output_token_ids, accepted_num, last_accepted_index, bouns_ids, evict_mask
+-            evict_mask = evict_mask & page_first_slot_mask
+-
+-        return output_token_ids, accepted_num, last_accepted_index, bouns_ids, evict_mask
+\ No newline at end of file
++        return output_token_ids, accepted_num, last_accepted_index, bouns_ids
 \ No newline at end of file
