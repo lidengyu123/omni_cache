@@ -1554,27 +1554,43 @@ class AscendAttentionBackendImpl(AttentionImpl):
         else:
             # use chunked prefill for head size 192 scenario, like deepseek
             # paged_attention_splitfuse maybe crash at such scenario
-            all_key = self.key_cache.view(-1, self.num_kv_heads, self.head_size)[attn_metadata.kv_index].contiguous()
-            all_value = self.value_cache.view(-1, self.num_kv_heads, self.head_size)[attn_metadata.kv_index].contiguous()
-            actual_seq_qlen = np.array(attn_metadata.query_lens).cumsum().tolist()
-            actual_seq_kvlen = np.array(attn_metadata.seq_lens).cumsum().tolist()
-            attn_output = torch_npu.npu_fusion_attention(
-                query,
-                all_key,
-                all_value,
-                head_num=self.num_heads,
+
+            block_size = self.value_cache.shape[1]
+            num_batch = attn_metadata.query_lens.shape[0]
+            # sink stored in block 0
+            block_tables = F.pad(attn_metadata.block_tables, (1, 0, 0, 0), value=0)
+            # PA模式actual_seq_lengths累加，actual_seq_lengths_kv不累加；非PA模式都是累加
+            cu_seqlen_q = [0] + attn_metadata.query_lens.tolist()
+            cu_seqlen_q = torch.tensor(cu_seqlen_q, device="npu")
+            cu_seqlen_q = torch.cumsum(cu_seqlen_q, dim=0)
+            if sink_key is not None:
+                seq_lens_with_sink = attn_metadata.seq_lens + sink_key.shape[0]
+            cu_seqlen = [0] + (attn_metadata.seq_lens.tolist() if sink_key is None else \
+                seq_lens_with_sink.tolist())
+            cu_seqlen = torch.tensor(cu_seqlen, device="npu")
+            cu_seqlen = torch.cumsum(cu_seqlen, dim=0)[1:]
+            atten_mask = ~torch.tril(
+                    torch.ones((2048, 2048), device='npu', dtype=torch.bool)
+                )
+            attn_output = torch_npu.npu_fused_infer_attention_score(
+                query[:cu_seqlen_q[-1],:,:],
+                self.key_cache.view(-1, block_size, self.num_kv_heads * self.head_size),
+                self.value_cache.view(-1, block_size, self.num_kv_heads * v_head_size),
+                num_heads=self.num_heads,
+                num_key_value_heads=self.num_kv_heads,
                 input_layout="TND",
                 scale=self.scale,
-                atten_mask=AscendAttentionBackendImpl.SHARE_MASK_TRIL_SPARSE,
                 sparse_mode=3,
-                actual_seq_qlen=actual_seq_qlen,
-                actual_seq_kvlen=actual_seq_kvlen,
+                pre_tokens=2147483647,
+                next_tokens=0,
+                atten_mask=atten_mask,
+                inner_precise=0,
+                block_table=block_tables[:num_batch],
+                block_size=block_size,
+                actual_seq_lengths=cu_seqlen_q[1:],
+                actual_seq_lengths_kv=attn_metadata.seq_lens + sink_key.shape[0],
             )[0]
-
-            output = output.view_as(attn_output)
-            output.copy_(attn_output)
-
-        return output.view(num_tokens, -1)
+            output[:cu_seqlen_q[-1], :].copy_(attn_output)
 
 class AscendAttentionBackend(AttentionBackend):
     accept_output_buffer: bool = True
@@ -1656,3 +1672,24 @@ class AscendAttentionBackend(AttentionBackend):
         if not int(os.getenv("NO_NPU_MOCK", "0")) and device != "cpu":
             torch_npu.npu_format_cast(layer_kv_caches, 2)
         return (layer_kv_caches[0], layer_kv_caches[1])
+    
+    @staticmethod
+    def init_kv_cache_each_layer_sink_attetion(kv_cache_shape, dtype, device, model_config: "ModelConfig", enable_graph_mode, v_channel) -> \
+    tuple[torch.Tensor, ...]:
+        # KVCache needs to store the shape of the reduced dimension [num_blocks, block_size, 1, kv_lora_rank] [num_blocks, block_size, 1, rope_dim]
+        # The shape of the augmented dimension is [num_blocks, block_size, head_num, head_dim]
+        k_cache_shape = kv_cache_shape[1:]
+        v_cache_shape = kv_cache_shape[1:]
+        *rest, last = v_cache_shape
+        v_cache_shape = (*rest, v_channel)
+
+        layer_k_cache = torch.zeros(k_cache_shape,
+                                    dtype=dtype if not model_extra_config.operator_opt_config.fa_quant else torch.int8,
+                                    device=device)
+        layer_v_cache = torch.zeros(v_cache_shape,
+                                    dtype=dtype if not model_extra_config.operator_opt_config.fa_quant else torch.int8,
+                                    device=device)
+        if not int(os.getenv("NO_NPU_MOCK", "0")) and device != "cpu":
+            torch_npu.npu_format_cast(layer_k_cache, 2)
+            torch_npu.npu_format_cast(layer_v_cache, 2)
+        return (layer_k_cache, layer_v_cache)
