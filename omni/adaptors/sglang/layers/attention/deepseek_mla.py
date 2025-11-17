@@ -24,14 +24,10 @@ from sglang.srt.layers.linear import (
 )
 
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
-from sglang.srt.layers.radix_attention import RadixAttention
-from sglang.srt.managers.schedule_batch import global_server_args_dict
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.utils import (
     BumpAllocator,
-    add_prefix,
-    get_bool_env_var,
-    get_int_env_var,
+    add_prefix
 )
 
 from omni.adaptors.sglang.layers.rotary_embedding import get_rope
@@ -89,7 +85,6 @@ class DeepseekMLA(nn.Module):
         rope_scaling: Optional[Dict[str, Any]] = None,
         max_position_embeddings: int = 8192,
         quant_config: Optional[QuantizationConfig] = None,
-        reduce_results: bool = True,
         layer_id: int = None,
         prefix: str = "",
         layer_scatter_modes: LayerScatterModes = None,
@@ -192,7 +187,6 @@ class DeepseekMLA(nn.Module):
             tp_rank=attn_tp_rank,
             tp_size=attn_tp_size,
             quant_config=quant_config,
-            reduce_results=True,
             prefix=add_prefix("o_proj", prefix)
         )
         self.kv_a_layernorm = RMSNorm(self.kv_lora_rank, eps=config.rms_norm_eps)

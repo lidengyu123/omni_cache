@@ -14,26 +14,22 @@
 
 import concurrent.futures
 import logging
-from typing import Any, Dict, Iterable, Optional, Tuple
+from typing import Iterable, Optional, Tuple
 import os
 import torch
 from torch import nn
 from transformers import PretrainedConfig
 import torchair as tng
 
-from sglang.srt.distributed import get_tensor_model_parallel_world_size, tensor_model_parallel_all_gather
-from sglang.srt.eplb.expert_distribution import get_global_expert_distribution_recorder
+from sglang.srt.distributed import (
+    get_tensor_model_parallel_world_size, 
+    tensor_model_parallel_all_gather,
+    get_attention_dp_size
+)
 from sglang.srt.eplb.expert_location import ModelConfigForExpertLocation
 from sglang.srt.layers.communicator import enable_moe_dense_fully_dp
 from sglang.srt.layers.logits_processor import LogitsProcessor, LogitsProcessorOutput
-from sglang.srt.layers.quantization import deep_gemm_wrapper
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
-from sglang.srt.layers.quantization.fp8_utils import (
-    block_quant_to_tensor_quant,
-    channel_quant_to_tensor_quant,
-    requant_weight_ue8m0_inplace,
-)
-from sglang.srt.layers.quantization.int8_utils import block_dequant as int8_block_dequant
 from sglang.srt.managers.schedule_batch import global_server_args_dict
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch, PPProxyTensors
 from sglang.srt.model_loader.weight_utils import default_weight_loader
@@ -41,7 +37,6 @@ from sglang.srt.utils import (
     BumpAllocator,
     LazyValue,
     add_prefix,
-    bind_or_assign,
     log_info_on_rank0,
 )
 
@@ -123,14 +118,13 @@ class ParallelDeepseekMLP(nn.Module):
         self,
         hidden_states: torch.Tensor,
         residual: torch.Tensor,
-        use_reduce_scatter: bool = False,
         **kwargs):
         x = hidden_states
         x = get_mlp_tp_group().all_gather(x, dim=0)
 
         gate_up, _ = self.gate_up_proj(x)
         x = self.act_fn(gate_up, self.quant_symbol)
-        x, _ = self.down_proj(x, skip_all_reduce=use_reduce_scatter)
+        x, _ = self.down_proj(x)
 
         x = get_mlp_tp_group().reduce_scatter_(x)
         return x, residual
@@ -170,16 +164,13 @@ class DeepseekDecoderLayer(nn.Module):
             qk_nope_head_dim=config.qk_nope_head_dim,
             qk_rope_head_dim=config.qk_rope_head_dim,
             v_head_dim=config.v_head_dim,
-            q_lora_rank=(
-                config.q_lora_rank if hasattr(config, "q_lora_rank") else None
-            ),
+            q_lora_rank=config.q_lora_rank if hasattr(config, "q_lora_rank") else None,
             kv_lora_rank=config.kv_lora_rank,
             rope_theta=getattr(config, "rope_theta", 10000),
             rope_scaling=getattr(config, "rope_scaling", None),
             max_position_embeddings=getattr(config, "max_position_embeddings", 8192),
             quant_config=quant_config,
             layer_id=layer_id,
-            reduce_results=False,
             prefix=add_prefix("self_attn", prefix),
         )
 
@@ -270,7 +261,6 @@ class DeepseekV3Model(nn.Module):
         self.embed_tokens = VocabParallelEmbedding(
             config.vocab_size,
             config.hidden_size,
-            enable_tp=not global_server_args_dict["enable_dp_attention"],
         )
         self.layers = nn.ModuleList(
             [
@@ -381,7 +371,7 @@ class DeepseekV3ForCausalLM(nn.Module):
             config.hidden_size,
             quant_config=quant_config,
             prefix=add_prefix("lm_head", prefix),
-            use_attn_tp_group=global_server_args_dict["enable_dp_lm_head"],
+            parallel_lmhead= (get_attention_dp_size() > 1),
         )
         self.logits_processor = LogitsProcessor(config)
 

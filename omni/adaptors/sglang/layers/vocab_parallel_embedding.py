@@ -3,11 +3,13 @@ from dataclasses import dataclass
 from typing import List, Optional, Sequence, Tuple
 
 import torch
-from sglang.srt.distributed import divide, tensor_model_parallel_all_gather
-from sglang.srt.distributed.device_communicators.pynccl_allocator import (
-    use_symmetric_memory,
+from sglang.srt.distributed import (
+    divide, 
+    get_tp_group,
+    tensor_model_parallel_all_gather,
+    get_tensor_model_parallel_rank,
+    get_tensor_model_parallel_world_size,
 )
-from sglang.srt.layers.dp_attention import get_attention_tp_rank, get_attention_tp_size, get_attention_dp_size
 from sglang.srt.layers.quantization.base_config import (
     QuantizationConfig,
     QuantizeMethodBase,
@@ -22,20 +24,43 @@ from sglang.srt.layers.vocab_parallel_embedding import (
     pad_vocab_size,
 )
 from sglang.srt.utils import set_weight_attrs
-from torch.nn.parameter import Parameter, UninitializedParameter
+from torch.nn.parameter import Parameter
 
 from omni.adaptors.sglang.distributed import (
     get_local_world_group,
     get_local_world_rank,
     get_local_world_size,
-    tensor_model_local_world_parallel_all_reduce,
 )
 
 DEFAULT_VOCAB_PADDING_SIZE = 64
-
-
 logger = logging.getLogger(__name__)
 
+def get_masked_input_and_mask(
+        input_: torch.Tensor, org_vocab_start_index: int,
+        org_vocab_end_index: int, num_org_vocab_padding: int,
+        added_vocab_start_index: int,
+        added_vocab_end_index: int) -> Tuple[torch.Tensor, torch.Tensor]:
+    # torch.jit.script will fuse all of the pointwise ops below
+    # into a single kernel, making it very fast
+    org_vocab_mask = (input_ >= org_vocab_start_index) & (input_ <
+                                                          org_vocab_end_index)
+    # Adapt: avoid create added_vocab_mask when added_vocab_start_index == added_vocab_end_index.
+    if added_vocab_start_index == added_vocab_end_index:
+        valid_offset = (org_vocab_start_index *
+                        org_vocab_mask)
+        vocab_mask = org_vocab_mask
+    else:
+        added_vocab_mask = (input_ >= added_vocab_start_index) & (
+            input_ < added_vocab_end_index)
+        added_offset = added_vocab_start_index - (
+            org_vocab_end_index - org_vocab_start_index) - num_org_vocab_padding
+        valid_offset = (org_vocab_start_index *
+                        org_vocab_mask) + (added_offset * added_vocab_mask)
+        vocab_mask = org_vocab_mask | added_vocab_mask
+    # Adapt end.
+    input_ = vocab_mask * (input_ - valid_offset)
+    return input_, ~vocab_mask
+ 
 
 class VocabParallelEmbedding(VocabParallelEmbeddingGPU):
 
@@ -49,25 +74,21 @@ class VocabParallelEmbedding(VocabParallelEmbeddingGPU):
         padding_size: int = DEFAULT_VOCAB_PADDING_SIZE,
         quant_config: Optional[QuantizationConfig] = None,
         prefix: str = "",
-        enable_tp: bool = True,
-        use_attn_tp_group: bool = False,
+        parallel_lmhead: bool = False,
         use_presharded_weights: bool = False,
     ):
         torch.nn.Module.__init__(self)
         self.quant_config = quant_config
 
-        self.enable_tp = enable_tp
-        if self.enable_tp:
-            if use_attn_tp_group:
-                tp_rank = get_attention_tp_rank()
-                self.tp_size = get_attention_tp_size()
-            else:
-                tp_rank = get_local_world_rank()
-                self.tp_size = get_local_world_size()
+        # Keep the input dimensions.
+        # adapt: lm_head use local tp
+        self.parallel_lmhead = parallel_lmhead
+        if parallel_lmhead:
+            tp_rank = get_local_world_rank()
+            self.tp_size = get_local_world_size()
         else:
-            assert use_attn_tp_group is False
-            tp_rank = 0
-            self.tp_size = 1
+            tp_rank = get_tensor_model_parallel_rank()
+            self.tp_size = get_tensor_model_parallel_world_size()
 
         self.num_embeddings = num_embeddings
         self.org_vocab_size = org_num_embeddings or num_embeddings
@@ -90,7 +111,8 @@ class VocabParallelEmbedding(VocabParallelEmbeddingGPU):
         self.num_embeddings_padded = pad_vocab_size(
             self.org_vocab_size_padded + num_added_embeddings, self.padding_size
         )
-        assert self.org_vocab_size_padded <= self.num_embeddings_padded
+        if self.org_vocab_size_padded > self.num_embeddings_padded:
+            raise RuntimeError("self.org_vocab_size_padded > self.num_embeddings_padded")
 
         self.shard_indices = self._get_indices(
             self.num_embeddings_padded,
@@ -130,9 +152,8 @@ class VocabParallelEmbedding(VocabParallelEmbeddingGPU):
         self.num_embeddings_per_partition = divide(
             self.num_embeddings_padded, self.tp_size
         )
-        assert (
-            self.shard_indices.num_elements_padded == self.num_embeddings_per_partition
-        )
+        if self.shard_indices.num_elements_padded != self.num_embeddings_per_partition:
+            raise RuntimeError("self.shard_indices.num_elements_padded != self.num_embeddings_per_partition")
         self.num_org_embeddings_per_partition = (
             self.shard_indices.org_vocab_end_index
             - self.shard_indices.org_vocab_start_index
@@ -152,7 +173,7 @@ class VocabParallelEmbedding(VocabParallelEmbeddingGPU):
             weight_loader=self.weight_loader,
         )
 
-    def forward(self, input_):
+    def forward(self, input_, reduce = 0):
         if self.tp_size > 1:
             # Build the mask.
             masked_input, input_mask = get_masked_input_and_mask(
@@ -165,15 +186,31 @@ class VocabParallelEmbedding(VocabParallelEmbeddingGPU):
             )
         else:
             masked_input = input_
+
+        if masked_input.dtype != torch.long:
+            masked_input = masked_input.long()
         # Get the embeddings.
-        with use_symmetric_memory(get_local_world_group()) as sm:
-            output_parallel = self.quant_method.embedding(self, masked_input.long())
-            sm.tag(output_parallel)
+        output_parallel = self.quant_method.embedding(self, masked_input)
+
+        if self.tp_size > 1:
+            # adapter for faster
+            output_parallel *= ~input_mask.unsqueeze(-1)
+
+        if reduce == 0:
+            output = get_tp_group().all_reduce(output_parallel)
+        # TODO: A2
+        # elif self.parallel_lmhead:
+        #     output = reduce_scatter_local(output_parallel, idx=0)
+        else:
+            # Reduce across all the model parallel GPUs.
+            output = get_tp_group().reduce_scatter(output_parallel)
+
         # Mask the output embedding.
         if self.tp_size > 1:
-            output_parallel.masked_fill_(input_mask.unsqueeze(-1), 0)
+            # adapter for faster
+            output_parallel *= ~input_mask.unsqueeze(-1)
             # Reduce across all the model parallel GPUs.
-            output = get_local_world_group().reduce_scatter_(output_parallel)
+            output = get_tp_group().reduce_scatter_(output_parallel)
         else:
             output = output_parallel
         return output
@@ -206,7 +243,7 @@ class ParallelLMHead(VocabParallelEmbedding):
         padding_size: int = DEFAULT_VOCAB_PADDING_SIZE,
         quant_config: Optional[QuantizationConfig] = None,
         prefix: str = "",
-        use_attn_tp_group: bool = False,
+        parallel_lmhead: bool = True,
         use_presharded_weights: bool = False,
     ):
         super().__init__(
@@ -217,11 +254,10 @@ class ParallelLMHead(VocabParallelEmbedding):
             padding_size=padding_size,
             quant_config=quant_config,
             prefix=prefix,
-            use_attn_tp_group=use_attn_tp_group,
+            parallel_lmhead=parallel_lmhead,
             use_presharded_weights=use_presharded_weights,
         )
         self.quant_config = quant_config
-        self.attn_dp_size = get_attention_dp_size()
         if bias:
             self.bias = Parameter(
                 torch.empty(self.num_embeddings_per_partition, dtype=params_dtype)
@@ -246,14 +282,14 @@ class ParallelLMHead(VocabParallelEmbedding):
             return self
 
     def forward(self, hidden_states, embedding_bias):
-        if self.attn_dp_size > 1:
+        if self.parallel_lmhead:
             hidden_states = get_local_world_group().all_gather(hidden_states, dim=0)
 
         logits = self.quant_method.apply(self,
                                          hidden_states,
                                          bias=embedding_bias)
 
-        if self.attn_dp_size > 1:
+        if self.parallel_lmhead:
             logits = get_local_world_group().all_to_all(logits)
         else:
             logits = tensor_model_parallel_all_gather(logits)

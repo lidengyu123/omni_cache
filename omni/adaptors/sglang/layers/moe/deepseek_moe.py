@@ -13,14 +13,11 @@ from transformers import PretrainedConfig
 from sglang.srt.distributed import (
     get_moe_expert_parallel_world_size,
     get_tensor_model_parallel_world_size,
-    get_pp_group,
     get_world_group,
 )
-from sglang.srt.layers.linear import (
-    MergedColumnParallelLinear,
-    ReplicatedLinear,
-    RowParallelLinear
-)
+from sglang.srt.layers.linear import ReplicatedLinear
+
+
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.managers.schedule_batch import global_server_args_dict
 from sglang.srt.model_executor.forward_batch_info import ForwardBatch
@@ -30,7 +27,7 @@ from sglang.srt.eplb.expert_distribution import get_global_expert_distribution_r
 
 from omni.adaptors.sglang.layers.moe.fused_moe.layer import FusedMoE
 from omni.adaptors.sglang.layers.activation import SiluAndMul
-
+from omni.adaptors.sglang.layers.linear import MergedReplicatedLinear
 
 # TODO: not really "replicated" currently
 class ReplicatedDeepseekMLP(nn.Module):
@@ -49,29 +46,23 @@ class ReplicatedDeepseekMLP(nn.Module):
     ) -> None:
         super().__init__()
 
-        self.gate_up_proj = MergedColumnParallelLinear(
-            hidden_size,
+
+        self.gate_up_proj = MergedReplicatedLinear(
+            hidden_size, 
             [intermediate_size] * 2,
             bias=False,
             quant_config=quant_config,
-            prefix=add_prefix("gate_up_proj", prefix),
-            tp_rank=tp_rank,
-            tp_size=tp_size,
-        )
-
+            prefix=add_prefix("gate_up_proj", prefix))
+        
         self.gate_up_proj.throw_dequant = True
 
-        self.down_proj = RowParallelLinear(
+        self.down_proj = ReplicatedLinear(
             intermediate_size,
             hidden_size,
             bias=False,
             quant_config=quant_config,
-            reduce_results=reduce_results,
-            prefix=add_prefix("down_proj", prefix),
-            tp_rank=tp_rank,
-            tp_size=tp_size,
-        )
-
+            prefix=f"{prefix}.down_proj")
+        
         self.tp_size = tp_size
         self.act_fn_obj = SiluAndMul()
         self.quant_symbol = True if quant_config else False
@@ -106,7 +97,7 @@ class ReplicatedDeepseekMLP(nn.Module):
             if stage in ["full", "act_fn"]:
                 self._x = self.act_fn(self._x, self.quant_symbol)
             if stage in ["full", "down_proj"]:
-                self._x, bias = self.down_proj(self._x, skip_all_reduce=False)
+                self._x, bias = self.down_proj(self._x)
                 return self._x
 
     # ================ utils ==================

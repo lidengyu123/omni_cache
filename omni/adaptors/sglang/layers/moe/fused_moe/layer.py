@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, Callable, List, Optional, Tuple
-
+import os
 import torch
 import torch_npu
 import torchair as tng
@@ -13,16 +13,66 @@ from sglang.srt.distributed import (
     get_pp_group,
     get_world_group,
 )
+from sglang.srt.layers.quantization.unquant import UnquantizedFusedMoEMethod as GPUUnquantizedFusedMoEMethod
 from sglang.srt.managers.schedule_batch import global_server_args_dict
+from sglang.srt.model_executor.forward_batch_info import ForwardBatch
 from sglang.srt.layers.moe.fused_moe_triton.layer import FusedMoE as BaseFusedMoE
 from sglang.srt.layers.quantization.base_config import QuantizationConfig
 from sglang.srt.eplb.expert_distribution import get_global_expert_distribution_recorder
 from sglang.srt.eplb.expert_location import get_global_expert_location_metadata
 from sglang.srt.eplb.expert_location_dispatch import topk_ids_logical_to_physical
-
+from sglang.srt.layers.quantization.base_config import (
+        QuantizationConfig,
+        QuantizeMethodBase,
+    )
 
 logger = logging.getLogger(__name__)
 
+UNQUANT_MODE = 0
+STATIC_QUANT_MODE = 1
+DYNAMIC_QUANT_MODE = 2
+
+class UnquantizedFusedMoEMethod(GPUUnquantizedFusedMoEMethod):
+    LAST_SEQ_LEN = None
+    BEST_EXPERT_TOKENS = None
+
+    def __init__(self):
+        super().__init__(None)
+
+    def apply(
+            self,
+            layer: torch.nn.Module,
+            x: torch.Tensor,
+            topk_ids: torch.Tensor,
+            scale: torch.Tensor,
+            forward_batch: ForwardBatch,
+            comm_group = None,
+    ) -> torch.Tensor:
+      
+        output = moe_infer_fusion(
+            layer,
+            x,
+            topk_ids,
+            scale,
+            forward_batch,
+            comm_group)
+
+        return output
+
+    def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
+        layer.w13_weight = torch.nn.Parameter(layer.w13_weight.transpose(1, 2).contiguous(), requires_grad=False)
+        layer.w2_weight = torch.nn.Parameter(layer.w2_weight.transpose(1, 2).contiguous(), requires_grad=False)
+        if os.getenv("GMM_NZ", 'False') == 'True':
+            layer.w13_weight.data = torch_npu.npu_format_cast(layer.w13_weight.data, 29)
+            layer.w2_weight.data = torch_npu.npu_format_cast(layer.w2_weight.data, 29)
+        self.n_routed_experts = len(layer.w13_weight)
+        self.local_expert_indices_offset = (
+                get_moe_ep_group().rank_in_group * self.n_routed_experts
+        )
+        self.local_expert_indices = [
+            self.local_expert_indices_offset + i for i in range(self.n_routed_experts)
+        ]
+        self.initialized = True
 
 class FusedMoE(BaseFusedMoE):
 
@@ -60,7 +110,14 @@ class FusedMoE(BaseFusedMoE):
             with_bias=None,
         )
 
-        assert self.quant_method is not None
+        if quant_config is None:
+            self.quant_method: Optional[QuantizeMethodBase] = UnquantizedFusedMoEMethod()
+            self.quant_mode = UNQUANT_MODE
+        else:
+            self.quant_method = quant_config.get_quant_method(self, prefix)
+            self.quant_mode = DYNAMIC_QUANT_MODE  # static_quant_mode is not supported now
+        if self.quant_method is None:
+            raise RuntimeError("self.quant_method must not be None")
 
         self.planner = kwargs.get("planner", None)
         self.moe_layer_idx = kwargs.get("moe_layer_idx", None)
