@@ -52,11 +52,6 @@ def patch_linear():
     from omni.layers.linear import AscendUnquantizedLinearMethod
     linear.UnquantizedLinearMethod = AscendUnquantizedLinearMethod
 
-def patch_chat_utils():
-    from vllm.entrypoints.chat_utils import BaseMultiModalItemTracker
-    from omni.adaptors.vllm.entrypoints.chat_utils import _placeholder_str_add_pangu
-    BaseMultiModalItemTracker._placeholder_str = _placeholder_str_add_pangu
-
 def patch_update_xgrammar_graph():
     exit_code = os.system(f"bash {os.path.join(os.path.dirname(os.path.abspath(__file__)), 'update_xgrammar_graph.sh')}")
     if exit_code == 0:
@@ -80,7 +75,6 @@ def patch_all():
     patch_shm_to_zmq()
     patch_thinking_bug_fix()
     patch_update_xgrammar_graph()
-    patch_chat_utils()
     _patch_done = True
 
 patch_all() 
