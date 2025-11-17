@@ -31,7 +31,7 @@ import torch_npu
 from einops import rearrange
 
 from vllm.config import VllmConfig
-from vllm.distributed import parallel_state, tensor_model_parallel_all_gather, tensor_model_parallel_all_reduce
+from vllm.distributed import parallel_state, tensor_model_parallel_all_gather
 from vllm.distributed import utils as dist_utils
 from vllm.model_executor.models.interfaces import (MultiModalEmbeddings, SupportsLoRA,
                          SupportsMultiModal, SupportsPP)
@@ -74,7 +74,7 @@ from omni.layers.attention.backend.attention import AscendAttentionState
 from vllm.attention import Attention, AttentionType, AttentionMetadata
 from vllm.compilation.decorators import support_torch_compile
 from omni.layers.layernorm import RMSNorm
-
+from functools import lru_cache
 
 
 
@@ -121,11 +121,9 @@ class OpenPanguVisionAttention(nn.Module):
         cos: torch.Tensor,
         sin: torch.Tensor,
     ) -> torch.Tensor:
-        x = x.view(-1, x.shape[-1])
         x, bias = self.qkv(x)
         if bias is not None:
             x = x + bias
-        x = x.unsqueeze(1)
         q, k, v = x.chunk(3, dim=2)
         batch_size = q.shape[1]
 
@@ -139,23 +137,25 @@ class OpenPanguVisionAttention(nn.Module):
             for x in (q, k, v)
         ]
 
-        attn_out = torch.torch.empty_like(q)
+        head_num = q.shape[1]
+        actual_seq_len = tuple(cu_seqlens[1:].cpu().numpy().tolist())
+        attn_out = torch_npu.npu_fusion_attention(
+            q, k, v, head_num,
+            scale=1.0 / math.sqrt(q.shape[-1]),
+            keep_prob=1,
+            input_layout="TND",
+            actual_seq_qlen=actual_seq_len,
+            actual_seq_kvlen=actual_seq_len,
+            pre_tockens=2147483647,
+            next_tockens=2147483647,
+            sparse_mode=0)[0]
 
-        torch_npu._npu_flash_attention_unpad(
-            query=q,
-            key=k,
-            value=v,
-            seq_len=cu_seqlens,
-            scale_value=self.scale_value,
-            num_heads=self.num_attention_heads_per_partition,
-            num_kv_heads=self.num_attention_heads_per_partition,
-            out=attn_out)
+        attn_out = rearrange(attn_out, "(b s) h d -> s b (h d)", b=batch_size).contiguous()
 
-        attn_out = rearrange(attn_out, "(b s) h d -> (s b) (h d)", b=batch_size).contiguous()
         output, bias = self.proj(attn_out)
         if bias is not None:
             output = output + bias
-        return output.unsqueeze(1)
+        return output
 
 
 class OpenPanguVisionMLP(nn.Module):
@@ -195,7 +195,6 @@ class OpenPanguVisionMLP(nn.Module):
         self.act_fn = act_fn
 
     def forward(self, x: torch.Tensor):
-        x = x.view(-1, x.shape[-1])
         if self.hidden_act == "silu":
             x, _ = self.gate_up_proj(x)
             x = torch_npu.npu_swiglu(x)
@@ -203,7 +202,7 @@ class OpenPanguVisionMLP(nn.Module):
             x, _ = self.up_proj(x)
             x = self.act_fn(x)
         x, _ = self.down_proj(x)
-        return x.unsqueeze(1)
+        return x
 
 
 class OpenPanguVisionBlock(nn.Module):
@@ -238,11 +237,19 @@ class OpenPanguVisionBlock(nn.Module):
                                      quant_config=quant_config,
                                      prefix=f"{prefix}.mlp")
         
-    def forward(self, hidden_states: torch.Tensor, cu_seqlens: torch.Tensor,
+    def forward(self, hidden_states: torch.Tensor, residual: Optional[torch.Tensor], cu_seqlens: torch.Tensor,
                 cos: torch.Tensor, sin: torch.Tensor) -> torch.Tensor:
-        hidden_states = hidden_states + self.attn(self.norm1(hidden_states), cu_seqlens=cu_seqlens, cos=cos, sin=sin)
-        hidden_states = hidden_states + self.mlp(self.norm2(hidden_states))
-        return hidden_states
+        if residual is None:
+            residual = hidden_states
+            hidden_states = self.norm1(hidden_states)
+        else:
+            hidden_states, residual = self.norm1(hidden_states, residual)
+        hidden_states = self.attn(hidden_states, cu_seqlens=cu_seqlens, cos=cos, sin=sin)
+
+        # Fully Connected
+        hidden_states, residual = self.norm2(hidden_states, residual)
+        hidden_states = self.mlp(hidden_states) 
+        return hidden_states, residual
 
 
 class OpenPanguVisionRotaryEmbedding(nn.Module):
@@ -305,47 +312,31 @@ class OpenPanguVisionPatchMerger(nn.Module):
         norm_layer: Optional[Callable[[int], nn.Module]] = None,
         spatial_merge_size: int = 2,
         quant_config: Optional[QuantizationConfig] = None,
-        tp_size: int = 1,
-        tp_rank: int = 0,
-        merge_parallel: bool = False,
         prefix: str = "",
     ) -> None:
         super().__init__()
         if norm_layer is None:
             norm_layer = partial(nn.LayerNorm, eps=1e-6)
-        self.merge_parallel = merge_parallel
         self.hidden_size = context_dim * (spatial_merge_size**2)
         self.ln_q = norm_layer(context_dim)
-        self.mlp = nn.ModuleList(
-            [ColumnParallelFlashCommLinear(self.hidden_size,
-                                        self.hidden_size,
-                                        tp_size=tp_size,
-                                        tp_rank=tp_rank,
-                                        bias=True,
-                                        quant_config=quant_config,
-                                        prefix=f"{prefix}.mlp.0"),
+        self.mlp = nn.Sequential(
+            ColumnParallelLinear(self.hidden_size,
+                                 self.hidden_size,
+                                 bias=True,
+                                 quant_config=quant_config,
+                                 prefix=f"{prefix}.mlp.0",
+                                 return_bias=False),
             nn.GELU(),
-            RowParallelFlashCommLinear(self.hidden_size,
-                            d_model,
-                            tp_size=tp_size,
-                            tp_rank=tp_rank,
-                            bias=True,
-                            quant_config=quant_config,
-                            prefix=f"{prefix}.mlp.2")]
+            RowParallelLinear(self.hidden_size,
+                              d_model,
+                              bias=True,
+                              quant_config=quant_config,
+                              prefix=f"{prefix}.mlp.2",
+                              return_bias=False),
         )
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x = self.ln_q(x)
-        x = x.view(-1, self.hidden_size)
-
-        mlp_fc1, mlp_act, mlp_fc2 = self.mlp
-        x, _ = mlp_fc1(x)
-        x = mlp_act(x)
-        if self.merge_parallel:
-            out, _ = mlp_fc2(x, reduce_type=None)
-        else:
-            out, _ = mlp_fc2(x)
-        return out
+        return self.mlp(self.ln_q(x).view(-1, self.hidden_size))
 
 
 class OpenPanguVisionTransformer(nn.Module):
@@ -406,16 +397,7 @@ class OpenPanguVisionTransformer(nn.Module):
             self.select_index = [vision_config.depth + i for i in self.select_layer]
             self.select_index = self.select_index[::-1]
             self.select_layer = [-1 * (i + 1) for i in range(len(self.select_index))]
-            self.num_merger = len(self.select_layer)
-            self.rank = torch.distributed.get_rank()
-            self.world_size = torch.distributed.get_world_size()
-            merge_parallel = False
-            if self.world_size % self.num_merger == 0:
-                merge_parallel = True
-                self.tp_size = self.world_size // self.num_merger
-                self.tp_rank = self.rank % self.tp_size
-            self.local_merger = None
-
+            
             self.take_indices = self.select_index
 
             self.final_layernorm = RMSNorm(self.hidden_size, eps=norm_eps)
@@ -427,17 +409,11 @@ class OpenPanguVisionTransformer(nn.Module):
                         norm_layer=norm_layer,
                         spatial_merge_size=self.spatial_merge_size,
                         quant_config=quant_config,
-                        tp_size = self.tp_size,
-                        tp_rank = self.tp_rank,
-                        merge_parallel = merge_parallel,
                         prefix=f"{prefix}.merger",
                     )
                     for i in range(len(self.select_layer))
                 ]
             )
-            if merge_parallel:
-                self.merger_idx = self.rank // self.tp_size
-                self.local_merger = self.merger[self.merger_idx]
     @property
     def dtype(self) -> torch.dtype:
         return self.patch_embed.proj.weight.dtype
@@ -496,6 +472,7 @@ class OpenPanguVisionTransformer(nn.Module):
         rotary_pos_emb = rotary_pos_emb_full[pos_ids].flatten(1)
         return rotary_pos_emb
 
+
     def get_window_index(self, grid_thw):
         """
         see https://github.com/huggingface/transformers/blob/main/src/transformers/models/qwen2_5_vl/modular_qwen2_5_vl.py#L238 # noqa: E501
@@ -543,65 +520,150 @@ class OpenPanguVisionTransformer(nn.Module):
         x: torch.Tensor,
         grid_thw: torch.Tensor,
     ) -> torch.Tensor:
-        # compute cu_seqlens
-        cu_seqlens = torch.repeat_interleave(grid_thw[:, 1] * grid_thw[:, 2], grid_thw[:, 0]).cpu().to(torch.int32)
-
-        x = self.patch_embed(x)
-
         rotary_pos_emb = self.rot_pos_emb(grid_thw)
 
-        window_index, cu_window_seqlens = self.get_window_index(grid_thw)
-        cu_window_seqlens = torch.tensor(
-            cu_window_seqlens,
-            device=x.device,
-            dtype=grid_thw.dtype if torch.jit.is_tracing() else torch.int32,
-        )
-        cu_window_seqlens = torch.unique_consecutive(cu_window_seqlens)
-        cu_window_seqlens = torch.diff(cu_window_seqlens).cpu().to(torch.int32)
         seq_len, _ = x.size()
-        x = x.reshape(seq_len // self.spatial_merge_unit, self.spatial_merge_unit, -1)
-        x = x[window_index, :, :]
-        x = x.reshape(seq_len, -1)
-        rotary_pos_emb = rotary_pos_emb.reshape(seq_len // self.spatial_merge_unit, self.spatial_merge_unit, -1)
-        rotary_pos_emb = rotary_pos_emb[window_index, :, :]
-        rotary_pos_emb = rotary_pos_emb.reshape(seq_len, -1)
+        rotary_pos_emb = []
+        window_index: list = []
+        cu_window_seqlens: list = [torch.tensor([0], dtype=torch.int32)]
+        cu_seqlens: list = []
 
+        hidden_states = x.to(device=self.device, dtype=self.dtype)
+        hidden_states = self.patch_embed(hidden_states)
+
+        window_index_id = 0
+        cu_window_seqlens_last = 0
+        for t, h, w in grid_thw:
+            t, h, w = int(t), int(h), int(w)
+            llm_h = h // self.spatial_merge_size
+            llm_w = w // self.spatial_merge_size
+
+            (
+                rotary_pos_emb_thw,
+                window_index_thw,
+                cu_seqlens_window_thw,
+                cu_seqlens_thw,
+            ) = self.get_rope_by_thw(t, h, w)
+
+            window_index.append(window_index_thw + window_index_id)
+            window_index_id += (t * llm_h * llm_w)
+
+            cu_seqlens_window_thw = (cu_seqlens_window_thw +
+                                     cu_window_seqlens_last)
+            cu_window_seqlens_last = cu_seqlens_window_thw[-1]
+            cu_window_seqlens.append(cu_seqlens_window_thw)
+
+            rotary_pos_emb.append(rotary_pos_emb_thw)
+
+            cu_seqlens.append(cu_seqlens_thw)
+
+        rotary_pos_emb = torch.cat(rotary_pos_emb)
+        window_index = torch.cat(window_index)
+        cu_window_seqlens = torch.cat(cu_window_seqlens)
+        cu_window_seqlens = torch.unique_consecutive(cu_window_seqlens)
+        cu_seqlens = torch.cat(cu_seqlens)
+        cu_seqlens = torch.cumsum(cu_seqlens, dim=0, dtype=torch.int32)
+        cu_seqlens = F.pad(cu_seqlens, (1, 0), "constant", 0)
+
+        cu_seqlens = cu_seqlens.to(device=self.device, non_blocking=True)
+        cu_window_seqlens = cu_window_seqlens.to(device=self.device,
+                                                 non_blocking=True)
+        window_index = window_index.to(device=hidden_states.device,
+                                       non_blocking=True)
+
+        hidden_states = hidden_states.reshape(
+            seq_len // self.spatial_merge_unit, self.spatial_merge_unit, -1)
+        hidden_states = hidden_states[window_index, :, :]
+        hidden_states = hidden_states.reshape(seq_len, -1)
+
+        hidden_states = hidden_states.unsqueeze(1)
         cos, sin = self.cal_cos_sin(rotary_pos_emb)
+        intermediates = []
+        res = None
+        for layer_num, blk in enumerate(self.blocks):
+            if layer_num in self.fullatt_block_indexes:
+                cu_seqlens_now = cu_seqlens
+            else:
+                cu_seqlens_now = cu_window_seqlens
+            hidden_states, res = blk(hidden_states, res, cu_seqlens=cu_seqlens_now, cos=cos, sin=sin)
+            if layer_num in self.take_indices:
+                ln_hs, _ = self.final_layernorm(hidden_states, res)
+                intermediates.append(ln_hs)
 
-        x = x.unsqueeze(1)
-        if self.local_merger:
-            #enable merger parallel
-            for layer_num, blk in enumerate(self.blocks):
-                if layer_num in self.fullatt_block_indexes:
-                    cu_seqlens_now = cu_seqlens
-                else:
-                    cu_seqlens_now = cu_window_seqlens
-                x = blk(x, cu_seqlens=cu_seqlens_now, cos=cos, sin=sin)
-                if layer_num == self.take_indices[self.select_layer[self.merger_idx]]:
-                    local_feather = self.final_layernorm(x)
-            x = self.local_merger(local_feather)
-            if self.world_size > 1:
-                x = tensor_model_parallel_all_reduce(x)
-        else:
-            intermediates = []
-            for layer_num, blk in enumerate(self.blocks):
-                if layer_num in self.fullatt_block_indexes:
-                    cu_seqlens_now = cu_seqlens
-                else:
-                    cu_seqlens_now = cu_window_seqlens
-                x = blk(x, cu_seqlens=cu_seqlens_now, cos=cos, sin=sin)
-                if layer_num in self.take_indices:
-                    ln_hs = self.final_layernorm(x)
-                    intermediates.append(ln_hs)
-
-            image_embeddings_list = []
-            for idx, sl in enumerate(self.select_layer):
-                image_embeddings_list.append(self.merger[idx](intermediates[sl]))
-            x = sum(image_embeddings_list)
+        image_embeddings_list = []
+        for idx, sl in enumerate(self.select_layer):
+            image_embeddings_list.append(self.merger[idx](intermediates[sl]))
+        hidden_states = sum(image_embeddings_list)
 
         reverse_indices = torch.argsort(window_index)
-        x = x[reverse_indices, :]
-        return x
+        hidden_states = hidden_states[reverse_indices, :]
+        return hidden_states
+
+    def rotary_pos_emb_thw(self, t, h, w):
+        hpos_ids = torch.arange(h).unsqueeze(1).expand(-1, w)
+        wpos_ids = torch.arange(w).unsqueeze(0).expand(h, -1)
+        hpos_ids = hpos_ids.reshape(
+            h // self.spatial_merge_size,
+            self.spatial_merge_size,
+            w // self.spatial_merge_size,
+            self.spatial_merge_size,
+        ).permute(0, 2, 1, 3).flatten()
+        wpos_ids = wpos_ids.reshape(
+            h // self.spatial_merge_size,
+            self.spatial_merge_size,
+            w // self.spatial_merge_size,
+            self.spatial_merge_size,
+        ).permute(0, 2, 1, 3).flatten()
+        pos_ids = torch.stack([hpos_ids, wpos_ids], dim=-1).repeat(t, 1)
+        max_size = max(h, w)
+        rotary_pos_emb_full = self.rotary_pos_emb(max_size)
+        rotary_pos_emb = rotary_pos_emb_full[pos_ids].flatten(1)
+        rotary_pos_emb = rotary_pos_emb.reshape(
+            rotary_pos_emb.shape[0] // self.spatial_merge_unit,
+            self.spatial_merge_unit, -1)
+
+        return rotary_pos_emb
+
+    def get_window_index_thw(self, grid_t, grid_h, grid_w):
+        vit_merger_window_size = (self.window_size //
+                                  self.spatial_merge_size // self.patch_size)
+
+        llm_grid_h = grid_h // self.spatial_merge_size
+        llm_grid_w = grid_w // self.spatial_merge_size
+        index = torch.arange(grid_t * llm_grid_h * llm_grid_w).reshape(
+            grid_t, llm_grid_h, llm_grid_w)
+        pad_h = vit_merger_window_size - llm_grid_h % vit_merger_window_size
+        pad_w = vit_merger_window_size - llm_grid_w % vit_merger_window_size
+        num_windows_h = (llm_grid_h + pad_h) // vit_merger_window_size
+        num_windows_w = (llm_grid_w + pad_w) // vit_merger_window_size
+        index_padded = F.pad(index, (0, pad_w, 0, pad_h), 'constant', -100)
+        index_padded = index_padded.reshape(grid_t, num_windows_h,
+                                            vit_merger_window_size,
+                                            num_windows_w,
+                                            vit_merger_window_size)
+        index_padded = index_padded.permute(0, 1, 3, 2, 4).reshape(
+            grid_t, num_windows_h * num_windows_w, vit_merger_window_size,
+            vit_merger_window_size)
+        seqlens = (index_padded != -100).sum([2, 3]).reshape(-1)
+        index_padded = index_padded.reshape(-1)
+        index_new = index_padded[index_padded != -100]
+        cu_seqlens_tmp = seqlens.cumsum(0) * self.spatial_merge_unit
+        cu_seqlens_tmp = cu_seqlens_tmp.to(dtype=torch.int32)
+        cu_seqlens_tmp = torch.unique_consecutive(cu_seqlens_tmp)
+
+        return index_new, cu_seqlens_tmp
+
+    @lru_cache(maxsize=1024)  # noqa: B019
+    def get_rope_by_thw(self, t, h, w):
+        window_index_thw, cu_seqlens_window_thw = self.get_window_index_thw(
+            t, h, w)
+        rotary_pos_emb_thw = self.rotary_pos_emb_thw(t, h, w)
+        rotary_pos_emb_thw = rotary_pos_emb_thw[window_index_thw, :, :]
+        rotary_pos_emb_thw = rotary_pos_emb_thw.flatten(start_dim=0, end_dim=1)
+        cu_seqlens_thw = torch.repeat_interleave(
+            torch.tensor([h * w], dtype=torch.int32), t)
+        return (rotary_pos_emb_thw, window_index_thw, cu_seqlens_window_thw,
+                cu_seqlens_thw)
 
     def load_weights(self, weights) -> set[str]:
         def _padding_weight(name: str, w: torch.Tensor) -> torch.Tensor:
@@ -645,8 +707,6 @@ class OpenPanguVisionTransformer(nn.Module):
                     weight_loader(param, loaded_weight, shard_id)
                     break
                 else:
-                    if name not in params_dict:
-                        continue
                     param = params_dict[name]
                     weight_loader = getattr(param, "weight_loader", default_weight_loader)
                     weight_loader(param, loaded_weight)
