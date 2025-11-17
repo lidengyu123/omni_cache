@@ -7,7 +7,7 @@ class Device:
         self.device_ip = device_info["device_ip"]
         self.rank_id = int(device_info["rank_id"])
         self.cluster_id = int(device_info.get("cluster_id", "0"))
-        self.device_port = device_info.get("device_port", "16666")
+        self.device_port = device_info.get("device_port", None)
 
     def __repr__(self) -> str:
         return ("Device("

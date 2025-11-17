@@ -80,23 +80,25 @@ def prepare_ranktables(prefill_group: ServerGroup, decode_group: ServerGroup, p_
                 {
                     "device_id": str(p_device.device_id),
                     "device_ip": p_device.device_ip,
-                    "rank_id": "0",
-                    "device_port": p_device.device_port
+                    "rank_id": "0"
                 }
             ],
             "server_id": prefill_server_ip
         }
+        if p_device.device_port is not None:
+            p_devices["device"][0]["device_port"] = str(p_device.device_port)
         d_devices = {
             "device": [
                 {
                     "device_id": str(d_device.device_id),
                     "device_ip": d_device.device_ip,
-                    "rank_id": "1",
-                    "device_port": d_device.device_port
+                    "rank_id": "1"
                 }
             ],
             "server_id": decode_server_ip
         }
+        if d_device.device_port is not None:
+            d_devices["device"][0]["device_port"] = str(d_device.device_port)
         rank_table_dict["server_list"].append(p_devices)
         rank_table_dict["server_list"].append(d_devices)
         rank_table_dict["server_count"] = "2"  # used to be 2
@@ -107,18 +109,20 @@ def prepare_ranktables(prefill_group: ServerGroup, decode_group: ServerGroup, p_
                 {
                     "device_id": str(p_device.device_id),
                     "device_ip": p_device.device_ip,
-                    "rank_id": "0",
-                    "device_port": p_device.device_port
+                    "rank_id": "0"
                 },
                 {
                     "device_id": str(d_device.device_id),
                     "device_ip": d_device.device_ip,
-                    "rank_id": "1",  # used to be 1
-                    "device_port": d_device.device_port
+                    "rank_id": "1"
                 }
             ],
             "server_id": prefill_server_ip
         }
+        if p_device.device_port is not None:
+            pd_devices["device"][0]["device_port"] = str(p_device.device_port)
+        if d_device.device_port is not None:
+            pd_devices["device"][1]["device_port"] = str(d_device.device_port)
         rank_table_dict["server_list"].append(pd_devices)
         rank_table_dict["server_count"] = "1"
 

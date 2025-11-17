@@ -305,8 +305,8 @@ def get_device(device_list, args):
     device_info = []
     for rank_id, device_id in enumerate(device_list):
         device_ip = get_device_ip(device_id)
-        replace_device_list = args.replace_device_list[0]
-        if device_ip not in replace_device_list:
+        replace_device_list = args.replace_device_list
+        if len(replace_device_list) == 0 or device_ip not in replace_device_list[0]:
             device = {
                 "device_id": str(device_id),
                 "device_ip": get_device_ip(device_id),
@@ -318,7 +318,7 @@ def get_device(device_list, args):
                 new_device_ip = get_device_ip(str(device_id_int + 1))
             else:
                 new_device_ip = get_device_ip(str(device_id_int - 1))
-            if new_device_ip in replace_device_list:
+            if new_device_ip in replace_device_list[0]:
                 raise ValueError("The new device ip is already in replace device.")
             else:
                 device_port = get_free_ports(count=1, port_range=args.device_port_range)
