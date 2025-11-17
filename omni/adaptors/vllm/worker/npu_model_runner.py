@@ -880,6 +880,12 @@ class NPUModelRunner(GPUModelRunner):
             else:
                 attn_metadata, positions = self._simple_prepare_inputs(attn_metadata, positions,
                         sampled_tokens, spec_tokens_tensor, accepted_num)
+            # put MemCpy's sync here to overlap compute and data transfer
+            if int(os.environ.get("BATCH_COPY_ASYNC", "0")) == 1:
+                if self.omni_cache is not None:
+                    self.omni_cache.ascend_cl_stream.sync()
+                else:
+                    logger.warning("==== omni_cache is None, cannot sync ascend_cl_stream ====")
             hidden_states, raw_hidden_states, input_ids, temp_finished_sending, temp_finished_recving = self._execute_model(scheduler_output,
                                                    attn_metadata, graph_pad_size, sample_indices, positions, intermediate_tensors)
             sampling_metadata = self.input_batch.sampling_metadata

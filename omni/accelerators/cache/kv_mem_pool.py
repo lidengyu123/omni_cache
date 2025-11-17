@@ -271,20 +271,33 @@ class KVCacheMemoryPool:
         attrs[0].srcLoc.type = ACL_MEM_LOCATION_TYPE_HOST
         attrsIndex[0] = 0
 
-        rc = self.ascend_cl_stream.memcpy_batch_async(
-            device_mem,
-            device_max,
-            host_mem,
-            host_sizes,
-            batch_count,
-            attrs,
-            attrsIndex,
-            1,
-            fails
-        )
+        if int(os.environ.get("BATCH_COPY_ASYNC", "0")) == 1:
+            rc = self.ascend_cl_stream.memcpy_batch_async(
+                device_mem,
+                device_max,
+                host_mem,
+                host_sizes,
+                batch_count,
+                attrs,
+                attrsIndex,
+                1,
+                fails
+            )
+        else:
+            rc = self.ascend_cl_stream.memcpy_batch(
+                device_mem,
+                device_max,
+                host_mem,
+                host_sizes,
+                batch_count,
+                attrs,
+                attrsIndex,
+                1,
+                fails
+            )
         if rc != 0:
             raise ValueError(f"Batch copy failed with return code {rc}")
-        self.ascend_cl_stream.sync()
+        # self.ascend_cl_stream.sync() # do sync outside this function to overlap with other computations
 
         duration = time.time() - start_time
         mb_copied = (self.block_size_bytes * len(block_ids)) >> 20
