@@ -244,3 +244,26 @@ EOF
 - 用户可通过Jaeger UI（http://localhost:16686）实时搜索、查看、分析vLLM的全链路追踪信息。
 - **优点**：支持实时监控和分析，适合生产环境，便于自动化运维与报警。
 - **缺点**：需额外维护Collector与Jaeger实例，会影响推理性能。
+
+#### 使用Jaeger的API进行span duration分析 
+Jaeger提供了一套完整的 HTTP API，Jaeger UI 本身就是通过调用这些 API 来获取和展示数据的。这里可以通一个python的脚本``analyze_jaeger_all_spans_to_csv.py``模拟 Jaeger UI 的行为，批量地把 Trace 数据拉取下来，然后自己计算平均值。脚本使用方法：
+```bash
+Usage:
+  python analyze_jaeger_all_spans_to_csv.py \
+    --host http://collector-host:16686 \
+    --service <server_name> \
+    --lookback-minutes <time_window_in_minutes> \
+    --limit <max_traces_to_fetch> \
+    --output <yourfile.csv> \
+    --operation <operation_name>
+```
+例如。收集最近120min的Jaeger trace（最多限制2000条），并统计所有的span的count,avg_ms,min_ms,max_ms,p50_ms,p90_ms,p95_ms,p99_ms输出到``spans_summary.csv``文件，并打印出"Prefill done execute_model"这个span的最大最小duration对应的请求信息：
+```bash
+  python analyze_jaeger_all_spans_to_csv.py \
+    --host http://7.150.8.141:16686  \
+    --service transformers \
+    --lookback-minutes 120 \
+    --limit 2000 \
+    --output spans_summary.csv \
+    --operation "Prefill done execute_model"
+```
