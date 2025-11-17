@@ -318,6 +318,8 @@ def patch_pangu():
     SpeculativeConfig.hf_config_override = hf_config_override
     SpeculativeConfig.use_eagle = use_eagle
 
+    patch_chat_utils()
+
     from omni.adaptors.vllm.reasoning import register_reasoning
     from omni.adaptors.vllm.entrypoints.openai.tool_parsers import register_tool
     register_reasoning()
