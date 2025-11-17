@@ -327,10 +327,10 @@ class DeepseekMoE(nn.Module):
 
         self.tuning_config = None
         if not model_extra_config.operator_opt_config.gmm_nz:
-            self.tuning_config = model_extra_config.operator_opt_config.decode_gear_list[:1]
+            self.tuning_config = model_extra_config.task_config.decode_gear_list[:1]
         elif model_extra_config.operator_opt_config.new_w4_op:
-            self.tuning_config = [model_extra_config.operator_opt_config.decode_gear_list[0], 1]
-        elif model_extra_config.operator_opt_config.decode_gear_list[0] >= 32:
+            self.tuning_config = [model_extra_config.task_config.decode_gear_list[0], 1]
+        elif model_extra_config.task_config.decode_gear_list[0] >= 32:
             self.tuning_config = [256]
         
         self.experts_pruning = (model_extra_config.operator_opt_config.experts_pruning and 

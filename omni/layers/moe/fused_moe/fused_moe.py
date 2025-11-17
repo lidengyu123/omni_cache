@@ -652,7 +652,7 @@ def gmm_expert(layer, x, expert_tokens, dynamic_scale=None, avg_tokens_per_exper
     elif layer.weight_num_bits == 4:
         tuning_config = None
         if model_extra_config.operator_opt_config.new_w4_op:
-            tuning_config = [model_extra_config.operator_opt_config.decode_gear_list[0], 1]
+            tuning_config = [model_extra_config.task_config.decode_gear_list[0], 1]
         mm1_mm3 = torch_npu.npu_grouped_matmul([h], [layer.w13_weight], bias=[layer.w13_weight_bias], scale=[layer.w13_weight_int4_scale],
                                                offset=None, antiquant_scale=None, antiquant_offset=None,
                                                per_token_scale=[pertoken_scale],
@@ -879,10 +879,10 @@ def moe_expert_quant_forward(layer, sorted_tokens, expert_tokens, act_dtype, dyn
     elif layer.weight_num_bits == 4:
         tuning_config = None
         if not model_extra_config.operator_opt_config.gmm_nz:
-            tuning_config = model_extra_config.operator_opt_config.decode_gear_list[:1]
+            tuning_config = model_extra_config.task_config.decode_gear_list[:1]
         elif model_extra_config.operator_opt_config.new_w4_op:
-            tuning_config = [model_extra_config.operator_opt_config.decode_gear_list[0], 1]
-        elif model_extra_config.operator_opt_config.decode_gear_list[0] >= 32:
+            tuning_config = [model_extra_config.task_config.decode_gear_list[0], 1]
+        elif model_extra_config.task_config.decode_gear_list[0] >= 32:
             tuning_config = [256]
         gate_up_proj = torch_npu.npu_grouped_matmul([sorted_tokens], [layer.w13_weight], bias=[layer.w13_weight_bias], scale=[layer.w13_weight_int4_scale],
                                                     offset=None, antiquant_scale=None, antiquant_offset=None,
