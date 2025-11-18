@@ -229,6 +229,7 @@ class PrefillConnectorScheduler:
         self.cluster_id_start = cluster_id_start
         self.host_ip = host_ip
         self.host_port = host_port
+        self.trace_p_port=trace_p_port
         logger.info("Initializing LLMDataDist Scheduler %s %s %s", cluster_id_start, host_ip, host_port)
         # initialize the dict to save requests finish time
         self.requests_finish_time = dict()
