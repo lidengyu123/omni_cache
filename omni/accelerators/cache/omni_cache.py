@@ -112,7 +112,7 @@ class BaseOmniCache(ABC):
         self.host_cache = self.initialize_shared_memory()
 
         # pass the ascend_cl_stream from KVMemoryPool to host_cache in OmniCache, so that other processes can call it
-        self.ascend_cl_stream = self.host_cache.ascend_cl_stream``
+        self.ascend_cl_stream = self.host_cache.ascend_cl_stream
 
         self.host_swap_tensor = self.host_cache.shared_tensor_npu
         # block_len_dtype: how many elements of `dtype` in one block
