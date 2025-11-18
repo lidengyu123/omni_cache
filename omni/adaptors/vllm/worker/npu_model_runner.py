@@ -571,7 +571,7 @@ class NPUModelRunner(GPUModelRunner):
 
         return attn_metadata, graph_pad_size, sample_indices, positions, spec_decode_metadata
 
-    def advance_step_spec(
+    def advance_step_spec(self,
             input_tokens, sampled_tokens, spec_tokens, input_positions,
             seq_lens, slot_mapping, block_table, accepted_num,
             num_reqs, num_queries, block_size):
