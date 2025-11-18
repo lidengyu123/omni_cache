@@ -643,7 +643,7 @@ class NPUModelRunner(GPUModelRunner):
                 positions.copy_(backup_positions)
 
             if accepted_num is None:
-                advance_step_spec(self.input_ids[:total_num_scheduled_tokens], cached_token,
+                self.advance_step_spec(self.input_ids[:total_num_scheduled_tokens], cached_token,
                     cached_spec, positions[:total_num_scheduled_tokens],
                     seq_lens[:total_num_scheduled_tokens],
                     slot_mapping[:total_num_scheduled_tokens],
