@@ -93,7 +93,7 @@ static ngx_int_t update_traceparent_header(ngx_http_request_t *r, const u_char *
     }
 
     if (target) {
-        // update trace header 
+        // update trace header
         if (target->value.len == trace_value_len) {
             ngx_memcpy(target->value.data, trace_value, trace_value_len);
         } else {
@@ -103,7 +103,7 @@ static ngx_int_t update_traceparent_header(ngx_http_request_t *r, const u_char *
             target->value.data = p;
             target->value.len = trace_value_len;
         }
-    } 
+    }
     return NGX_OK;
 }
 
@@ -377,13 +377,13 @@ static inline void omni_proxy_cleanup_req(omni_req_t *req)
                           ds->num_tokens);
         }
         if (phase == PHASE_PREFILL_WAITING_SCHEDULE) {
-            if (req->is_prefill_sched) {
+            if (req->has_prefill_sched) {
                 omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[PHASE_PREFILL_SCHEDULED]);
             } else {
                 omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[PHASE_PREFILL_WAITING_SCHEDULE]);
             }
         } else if (phase == PHASE_DECODE_WAITING_SCHEDULE) {
-            if (req->is_decode_sched) {
+            if (req->has_decode_sched) {
                 omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[PHASE_DECODE_SCHEDULED]);
             } else {
                 omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[PHASE_DECODE_WAITING_SCHEDULE]);
@@ -533,7 +533,7 @@ static ngx_int_t ngx_http_prefill_post_subrequest(ngx_http_request_t *subr, void
             /*update Traceparent from P node*/
             if (header[i].key.len == sizeof(x_trace_headers)-1 &&
             ngx_strncasecmp(header[i].key.data, x_trace_headers, sizeof(x_trace_headers)-1) == 0){
-                ngx_log_error(NGX_LOG_NOTICE, r->connection->log, 0, "****Find Traceparent return from P****; Traceparent:%s", header[i].value.data);
+                ngx_log_error(NGX_LOG_INFO, r->connection->log, 0, "****Find Traceparent return from P****; Traceparent:%s", header[i].value.data);
                 u_char *trace_value = header[i].value.data;
                 size_t trace_value_len = header[i].value.len;
                 u_char *saved = ngx_pnalloc(r->pool, trace_value_len);
@@ -543,7 +543,7 @@ static ngx_int_t ngx_http_prefill_post_subrequest(ngx_http_request_t *subr, void
             /*update Start_time_ns from P node*/
             if (header[i].key.len == sizeof(x_start_time_ns)-1 &&
             ngx_strncasecmp(header[i].key.data, x_start_time_ns, sizeof(x_start_time_ns)-1) == 0){
-                ngx_log_error(NGX_LOG_NOTICE, r->connection->log, 0, "****Find Start_time_ns return from P****; Start_time_ns:%s", header[i].value.data);
+                ngx_log_error(NGX_LOG_INFO, r->connection->log, 0, "****Find Start_time_ns return from P****; Start_time_ns:%s", header[i].value.data);
                 u_char *trace_value = header[i].value.data;
                 size_t trace_value_len = header[i].value.len;
                 u_char *saved = ngx_pnalloc(r->pool, trace_value_len);
@@ -1601,11 +1601,11 @@ static void omni_update_local_waiting(omni_worker_local_state_t *local_state,
     {
         omni_req_info_t *info = &group->requests[i];
         omni_req_t *req = omni_info_to_req(info);
-        if (omni_req_is_in_phase(req, PHASE_PREFILL_WAITING_SCHEDULE) && req->is_prefill_sched) {
+        if (omni_req_is_in_phase(req, PHASE_PREFILL_WAITING_SCHEDULE) && req->has_prefill_sched) {
             omni_req_leave_phase(req, PHASE_PREFILL_WAITING_SCHEDULE);
             omni_req_enter_phase(req, PHASE_PREFILL_SCHEDULED);
         }
-        if (omni_req_is_in_phase(req, PHASE_DECODE_WAITING_SCHEDULE) && req->is_decode_sched) {
+        if (omni_req_is_in_phase(req, PHASE_DECODE_WAITING_SCHEDULE) && req->has_decode_sched) {
             omni_req_leave_phase(req, PHASE_DECODE_WAITING_SCHEDULE);
             omni_req_enter_phase(req, PHASE_DECODE_SCHEDULED);
         }

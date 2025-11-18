@@ -4,6 +4,14 @@
 #include <omni_pd_body_rewrite.h>
 #include <jsmn.h>
 
+#define KV_HOST_STR "\"bootstrap_host\":"
+#define KV_PORT_STR ",\"bootstrap_port\":"
+#define KV_ROOM_STR ",\"bootstrap_room\":"
+
+/* 7 contains one comma, 4 double quotation mark, one '}' and '\0' */
+#define SGLANG_EXTRA_BODY_LEN   (strlen(KV_HOST_STR) + strlen(KV_PORT_STR) + NGX_SOCKADDR_STRLEN \
+    + strlen(KV_ROOM_STR) + strlen("\"7FFFFFFFFFFFFFFF\"") + 7)
+
 static char *prefill_response_json_keys[] = {
     "kv_transfer_params",
 };
@@ -443,8 +451,7 @@ void omni_proxy_prepare_decode_request_body(ngx_http_request_t *r, omni_req_cont
         }
 
         u_int pos = 0;
-        size_t buf_len = strlen(",\"bootstrap_host\":") + strlen(",\"bootstrap_port\":") + 4 + NGX_SOCKADDR_STRLEN
-            + strlen(",\"bootstrap_room\":") + strlen("\"7FFFFFFFFFFFFFFF\"") + 2;
+        size_t buf_len = SGLANG_EXTRA_BODY_LEN;
         b_new = ngx_create_temp_buf(r->pool, buf_len);
         if (b_new == NULL)
         {
@@ -457,17 +464,17 @@ void omni_proxy_prepare_decode_request_body(ngx_http_request_t *r, omni_req_cont
             ngx_http_finalize_request(r, NGX_ERROR);
             return;
         }
-        pos += ngx_snprintf(b_new->pos + pos, buf_len - pos, ",\"bootstrap_host\":\"%V\"", &ctx->bootstrap_host)
+        pos += ngx_snprintf(b_new->pos + pos, buf_len - pos, ","KV_HOST_STR"\"%V\"", &ctx->bootstrap_host)
                - (b_new->pos + pos);
 
         if (ctx->bootstrap_port.len > 0) {
-            pos += ngx_snprintf(b_new->pos + pos, buf_len - pos, ",\"bootstrap_port\":\"%V\"", &ctx->bootstrap_port)
+            pos += ngx_snprintf(b_new->pos + pos, buf_len - pos, KV_PORT_STR"\"%V\"", &ctx->bootstrap_port)
                    - (b_new->pos + pos);
         } else {
-            pos += ngx_snprintf(b_new->pos + pos, buf_len - pos, ",\"bootstrap_port\":null") - (b_new->pos + pos);
+            pos += ngx_snprintf(b_new->pos + pos, buf_len - pos, KV_PORT_STR"null") - (b_new->pos + pos);
         }
 
-        pos += ngx_snprintf(b_new->pos + pos, buf_len - pos, ",\"bootstrap_room\":\"%V\"", &ctx->bootstrap_room)
+        pos += ngx_snprintf(b_new->pos + pos, buf_len - pos, KV_ROOM_STR"\"%V\"", &ctx->bootstrap_room)
                - (b_new->pos + pos);
 
         b_new->pos[pos++] = '}';
@@ -731,20 +738,20 @@ void gen_prefill_json_str_jsmn(
             newjson[pos++] = ',';
         }
 
-        pos += ngx_snprintf(newjson + pos, cap - pos, "\"bootstrap_host\":\"%V\"", &ctx->bootstrap_host)
+        pos += ngx_snprintf(newjson + pos, cap - pos, KV_HOST_STR"\"%V\"", &ctx->bootstrap_host)
                - (newjson + pos);
 
         if (ctx->bootstrap_port.len > 0)
         {
-            pos += ngx_snprintf(newjson + pos, cap - pos, ",\"bootstrap_port\":\"%V\"", &ctx->bootstrap_port)
+            pos += ngx_snprintf(newjson + pos, cap - pos, KV_PORT_STR"\"%V\"", &ctx->bootstrap_port)
                    - (newjson + pos);
         }
         else
         {
-            pos += ngx_snprintf(newjson + pos, cap - pos, ",\"bootstrap_port\":null") - (newjson + pos);
+            pos += ngx_snprintf(newjson + pos, cap - pos, KV_PORT_STR":null") - (newjson + pos);
         }
 
-        pos += ngx_snprintf(newjson + pos, cap - pos, ",\"bootstrap_room\":\"%V\"", &ctx->bootstrap_room)
+        pos += ngx_snprintf(newjson + pos, cap - pos, KV_ROOM_STR"\"%V\"", &ctx->bootstrap_room)
                - (newjson + pos);
     }
 
