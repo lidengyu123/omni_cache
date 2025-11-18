@@ -335,7 +335,7 @@ class NPUPlatform(Platform):
 
     def __init__(self):
         """Initialize the NPU platform and configure environment."""
-        slef._check_required_env_vars()
+        self._check_required_env_vars()
         EnvironmentSetup.configure_visible_devices()
         update_utils_custom_op()
         super().__init__()
