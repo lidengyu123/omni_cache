@@ -373,7 +373,7 @@ static void omni_proxy_main_req_cleanup(void *data)
         omni_metrics_record_tpot(g_state, TIMEVAL_TO_MSEC(req->metrics.tpot));
     }
     if ((req->metrics.time_last_reponse.tv_sec > 0 || req->metrics.time_last_reponse.tv_usec > 0) && (req->metrics.time_received.tv_sec > 0 || req->metrics.time_received.tv_usec > 0) &&
-        req->metrics.time_last_reponse.tv_sec >= req->metrics.time_received.tv_sec)
+        TIMEVAL_TO_MSEC(req->metrics.time_last_reponse) >= TIMEVAL_TO_MSEC(req->metrics.time_received))
     {
         struct timeval time_diff;
         timersub(&req->metrics.time_last_reponse, &req->metrics.time_received, &time_diff);
