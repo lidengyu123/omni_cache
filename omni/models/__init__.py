@@ -107,6 +107,10 @@ def register_model():
         "omni.models.pangu.pangu_pro_moe_v2.pangu_moe_v2:PanguProMoEV2ForCausalLM")
 
     ModelRegistry.register_model(
+        "PanguProMoEMTPModel",
+        "omni.models.pangu.pangu_pro_moe_v2.pangu_moe_v2_mtp:PanguProMoEMTP")
+
+    ModelRegistry.register_model(
         "PanguEmbeddedForCausalLM",
         "omni.models.pangu.pangu_dense:PanguEmbeddedForCausalLM")
 
