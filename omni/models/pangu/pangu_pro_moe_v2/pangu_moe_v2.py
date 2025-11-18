@@ -767,7 +767,7 @@ class PanguProMoEV2Attention(nn.Module):
         self,
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
-        kv_cache: Optional[torch.Tensor] = None,
+        kv_caches: Optional[torch.Tensor] = None,
         attn_metadata: Optional[AttentionMetadata] = None,
     ) -> torch.Tensor:
         qkv, _ = self.qkv_proj(hidden_states)
@@ -791,7 +791,7 @@ class PanguProMoEV2Attention(nn.Module):
             attn_output = torch.empty(output_shape, dtype=q.dtype, device=q.device)
             forward_kwargs["output"] = attn_output
             attn_output = self.attn.impl.forward(
-                self.attn, q, k, v, kv_cache, attn_metadata,
+                self.attn, q, k, v, kv_caches, attn_metadata,
                 **(dict(
                     sink_query=self.param_sink_query,
                     sink_key=param_sink_key,
@@ -884,7 +884,7 @@ class PanguProMoEDecoderLayer(nn.Module):
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
         residual: Optional[torch.Tensor],
-        kv_cache: Optional[torch.Tensor] = None,
+        kv_caches: Optional[torch.Tensor] = None,
         attn_metadata: Optional[AttentionMetadata] = None,
         h2p_unpad_idx: Optional[torch.Tensor] = None,
         h2p_pad_idx: Optional[torch.Tensor] = None,
@@ -920,7 +920,7 @@ class PanguProMoEDecoderLayer(nn.Module):
         hidden_states = self.self_attn(
             positions=positions,
             hidden_states=hidden_states,
-            kv_cache=kv_cache,
+            kv_caches=kv_caches,
             attn_metadata=attn_metadata,
         )
         debug_data(hidden_states, f"layer{self.layer_number} attn output")
