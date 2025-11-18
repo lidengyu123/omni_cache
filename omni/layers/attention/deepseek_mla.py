@@ -100,7 +100,7 @@ class Indexer(nn.Module):
         self.wq_b = ReplicatedLinear(self.q_lora_rank,
                                         self.n_heads * self.head_dim,
                                         bias=False,
-                                        quant_config=None,
+                                        quant_config=quant_config,
                                         prefix=f"{prefix}.wq_b")  # [1536,64*128]
         self.wk = ReplicatedLinear(self.dim,
                                     self.head_dim,
@@ -472,10 +472,11 @@ class DeepseekMLA(nn.Module):
                 self.actual_seq_lengths[batch_size] = (1 + self.num_speculative_tokens) * \
                     torch.arange(1, batch_size * self.tp_size // (1 + self.num_speculative_tokens) + 1, dtype=torch.int64, device=current_platform.device_type)
         if self.quant_symbol and model_extra_config.operator_opt_config.use_mlaprolog:
-            self.q_a_proj.weight_scale.data = self.q_a_proj.weight_scale.data.to(torch.float)
+            if not model_extra_config.operator_opt_config.enable_dsa:
+                self.q_a_proj.weight_scale.data = self.q_a_proj.weight_scale.data.to(torch.float)
+                if self.kv_a_proj_with_mqa is not None:
+                    self.kv_a_proj_with_mqa.weight_scale.data = self.kv_a_proj_with_mqa.weight_scale.data.to(torch.float)
             self.q_b_proj.weight_scale.data = self.q_b_proj.weight_scale.data.to(torch.float)
-            if self.kv_a_proj_with_mqa is not None:
-                self.kv_a_proj_with_mqa.weight_scale.data = self.kv_a_proj_with_mqa.weight_scale.data.to(torch.float)
         if model_extra_config.operator_opt_config.c8_calib_path is not None:
             os.makedirs(model_extra_config.operator_opt_config.c8_calib_path, exist_ok=True)
 
@@ -956,7 +957,7 @@ class DeepseekMLA(nn.Module):
         if model_extra_config.operator_opt_config.use_mlaprolog:
             block_num, block_size, head_size, _ = key_cache.shape
             bsz, _ = hidden_states.view(-1, hidden_states.shape[-1]).shape
-            if self.quant_symbol:
+            if self.quant_symbol and not model_extra_config.operator_opt_config.enable_dsa:
                 hidden_states_mla_prolog, pertoken_scale = torch_npu.npu_dynamic_quant(hidden_states)
             else:
                 hidden_states_mla_prolog = hidden_states
@@ -965,7 +966,7 @@ class DeepseekMLA(nn.Module):
 
             if model_extra_config.operator_opt_config.enable_dsa:
                 cache_mode = "PA_BSND"
-                q_nope, q_pe, dequant_scale_q_nope, qr, dequant_scale_q_norm = torch.ops.custom.npu_mla_prolog_v3(
+                q_nope, q_pe, dequant_scale_q_nope, q_norm, dequant_scale_q_norm = torch.ops.custom.npu_mla_prolog_v3(
                     token_x=hidden_states_mla_prolog.view(bsz, 1, -1),
                     weight_dq=self.q_a_proj.weight,
                     weight_uq_qr=self.q_b_proj.weight,
@@ -978,15 +979,18 @@ class DeepseekMLA(nn.Module):
                     kv_cache=key_cache,
                     kr_cache=value_cache,
                     cache_index=cache_index,
-                    dequant_scale_x=pertoken_scale.view(-1, 1) if self.quant_symbol else None, # pertoken quant
-                    dequant_scale_w_dq=self.q_a_proj.weight_scale.view(1, -1) if self.quant_symbol else None,
+                    dequant_scale_x=None, # pertoken quant
+                    dequant_scale_w_dq=None,
                     dequant_scale_w_uq_qr=self.q_b_proj.weight_scale.view(1, -1) if self.quant_symbol else None,
-                    dequant_scale_w_dkv_kr=self.kv_a_proj_with_mqa.weight_scale.view(1, -1) if self.quant_symbol else None,
+                    dequant_scale_w_dkv_kr=None,
                     rmsnorm_epsilon_cq=self.q_a_layernorm.variance_epsilon,
                     rmsnorm_epsilon_ckv=self.kv_a_layernorm.variance_epsilon,
                     cache_mode=cache_mode,
                     query_norm_flag=True,
-                    weight_quant_mode=2 if self.quant_symbol else 0)
+                    weight_quant_mode=1)
+                qr_int = q_norm.view(-1, q_norm.size(-1))
+                qr_scale = dequant_scale_q_norm.view(-1)
+                qr = {'x_int8':qr_int, 'pertoken_scale':qr_scale}
             else:
                 cache_mode = "PA_NZ"
                 q_nope, q_pe, k_nope, k_rope, dequant_scale_q_nope = torch.ops.npu.npu_mla_prolog_v2(
@@ -1016,22 +1020,17 @@ class DeepseekMLA(nn.Module):
             q_nope = q_nope.view(bsz, self.num_local_heads, self.kv_lora_rank)
             q_pe = q_pe.view(bsz, self.num_local_heads, -1)
         else:
-            if self.quant_symbol and model_extra_config.operator_opt_config.enable_dsa:
-                hidden_states_quant, pertoken_scale = torch_npu.npu_dynamic_quant(hidden_states)
-                hidden_states_quant = {"x_int8": hidden_states_quant, "pertoken_scale": pertoken_scale}
-            else:
-                hidden_states_quant = hidden_states
             with ConditionalTNGScope(multi_stream=model_extra_config.operator_opt_config.moe_multi_stream_tune,
                                         core_num=model_extra_config.operator_opt_config.mla_multistream_limit_core):
                 if self.q_lora_rank is not None:
-                    q_lowrank = self.q_a_proj(hidden_states_quant)[0]
+                    q_lowrank = self.q_a_proj(hidden_states)[0]
                 else:
-                    q_lowrank = self.q_proj(hidden_states_quant)[0]
+                    q_lowrank = self.q_proj(hidden_states)[0]
 
             with ConditionalTNGScope(multi_stream=model_extra_config.operator_opt_config.moe_multi_stream_tune,
                                         stream_id='11', 
                                         core_num=model_extra_config.operator_opt_config.mla_multistream_limit_core):
-                kv = self.kv_a_proj_with_mqa(hidden_states_quant)[0]
+                kv = self.kv_a_proj_with_mqa(hidden_states)[0]
             if model_extra_config.operator_opt_config.moe_multi_stream_tune:
                 tng.scope.npu_wait_tensor(q_lowrank, q_lowrank)
 
@@ -1165,7 +1164,7 @@ class DeepseekMLA(nn.Module):
         else:
             output, _ = self.o_proj.forward(attn_output)
         return output
-    
+
     def _forward_prefill_a2(
             self,
             positions: torch.Tensor,
