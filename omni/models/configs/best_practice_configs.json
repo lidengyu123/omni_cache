@@ -346,8 +346,8 @@
       "prefill_node_num": 1,
       "decode_node_num": 1,        
       "pd_disaggregation": true,
-      "prefill_config_file": "qwen3_235b_bf16_a3_2p1d_p.json",
-      "decode_config_file": "qwen3_235b_bf16_a3_2p1d_d.json"
+      "prefill_config_file": "qwen3_235b_w8a8c16_a3_2p1d_p.json",
+      "decode_config_file": "qwen3_235b_w8a8c16_a3_2p1d_p.json"
    },
    {
       "model": "qwen3-235B",
@@ -356,8 +356,8 @@
       "prefill_node_num": 2,
       "decode_node_num": 1,        
       "pd_disaggregation": true,
-      "prefill_config_file": "qwen3_235b_bf16_a3_2p1d_p.json",
-      "decode_config_file": "qwen3_235b_bf16_a3_2p1d_d.json"
+      "prefill_config_file": "qwen3_235b_w8a8c16_a3_2p1d_p.json",
+      "decode_config_file": "qwen3_235b_w8a8c16_a3_2p1d_p.json"
    },
    {
       "model": "qwen3-235B",
@@ -366,8 +366,8 @@
       "prefill_node_num": 8,
       "decode_node_num": 1,        
       "pd_disaggregation": true,
-      "prefill_config_file": "qwen3_235b_bf16_a3_2p1d_p.json",
-      "decode_config_file": "qwen3_235b_bf16_a3_2p1d_d.json"
+      "prefill_config_file": "qwen3_235b_w8a8c16_a3_2p1d_p.json",
+      "decode_config_file": "qwen3_235b_w8a8c16_a3_2p1d_p.json"
    },
    {
       "model": "qwen3_30b_a3b",
