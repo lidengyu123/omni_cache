@@ -376,8 +376,21 @@ static inline void omni_proxy_cleanup_req(omni_req_t *req)
                           ds->num_running,
                           ds->num_tokens);
         }
-        omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[phase]);
-
+        if (phase == PHASE_PREFILL_WAITING_SCHEDULE) {
+            if (req->is_prefill_sched) {
+                omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[PHASE_PREFILL_SCHEDULED]);
+            } else {
+                omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[PHASE_PREFILL_WAITING_SCHEDULE]);
+            }
+        } else if (phase == PHASE_DECODE_WAITING_SCHEDULE) {
+            if (req->is_decode_sched) {
+                omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[PHASE_DECODE_SCHEDULED]);
+            } else {
+                omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[PHASE_DECODE_WAITING_SCHEDULE]);
+            }
+        } else {
+            omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[phase]);
+        }
         ngx_shmtx_unlock(&g_state->shmtx);
 
         omni_remove_req_from_group_by_req_index(req->slot_index, &local_state.groups[phase]);
@@ -1588,6 +1601,14 @@ static void omni_update_local_waiting(omni_worker_local_state_t *local_state,
     {
         omni_req_info_t *info = &group->requests[i];
         omni_req_t *req = omni_info_to_req(info);
+        if (omni_req_is_in_phase(req, PHASE_PREFILL_WAITING_SCHEDULE) && req->is_prefill_sched) {
+            omni_req_leave_phase(req, PHASE_PREFILL_WAITING_SCHEDULE);
+            omni_req_enter_phase(req, PHASE_PREFILL_SCHEDULED);
+        }
+        if (omni_req_is_in_phase(req, PHASE_DECODE_WAITING_SCHEDULE) && req->is_decode_sched) {
+            omni_req_leave_phase(req, PHASE_DECODE_WAITING_SCHEDULE);
+            omni_req_enter_phase(req, PHASE_DECODE_SCHEDULED);
+        }
         if (req->in_use && omni_req_is_in_phase(req, to))
         {
             omni_remove_from_group_by_req_info(info, group);
@@ -2837,7 +2858,7 @@ static ngx_command_t omni_proxy_commands[] = {
      NGX_HTTP_LOC_CONF_OFFSET,
      offsetof(ngx_http_omni_loc_conf_t, decode_max_num_seqs),
      NULL},
-    
+
     {ngx_string("omni_proxy_max_tokens_weight"),
      NGX_HTTP_LOC_CONF | NGX_CONF_TAKE1,
      ngx_conf_set_num_slot,

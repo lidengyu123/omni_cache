@@ -775,11 +775,9 @@ void omni_proxy_schedule_prefill(omni_global_state_t *gs, ngx_http_omni_loc_conf
         ngx_atomic_fetch_add(&selected_prefill->comm.ref, 1);
 
         omni_global_phase_change_to(req, PHASE_PREFILL_WAITING_SCHEDULE, PHASE_PREFILL_SCHEDULED);
-        omni_req_leave_phase(req, PHASE_PREFILL_WAITING_SCHEDULE);
-        omni_req_enter_phase(req, PHASE_PREFILL_SCHEDULED);
+        req->is_prefill_sched = true;
 
         req->metrics.time_prefill_scheduled = ngx_current_msec;
-
         struct timeval tv;
         gettimeofday(&tv, NULL);
         ngx_log_error(NGX_LOG_INFO, ngx_cycle->log, 0,
@@ -843,11 +841,9 @@ void omni_proxy_schedule_decode(omni_global_state_t *gs, ngx_http_omni_loc_conf_
         ngx_atomic_fetch_add(&gs->decode_states[selected].comm.ref, 1);
 
         omni_global_phase_change_to(req, PHASE_DECODE_WAITING_SCHEDULE, PHASE_DECODE_SCHEDULED);
-        omni_req_leave_phase(req, PHASE_DECODE_WAITING_SCHEDULE);
-        omni_req_enter_phase(req, PHASE_DECODE_SCHEDULED);
+        req->is_decode_sched = true;
 
         req->metrics.time_decode_scheduled = ngx_current_msec;
-
         struct timeval tv;
         gettimeofday(&tv, NULL);
         ngx_log_error(NGX_LOG_INFO, ngx_cycle->log, 0,
