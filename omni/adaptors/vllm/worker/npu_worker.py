@@ -318,11 +318,6 @@ class NPUWorker(WorkerBase):
         scheduler_output: "SchedulerOutput",
     ) -> Optional[ModelRunnerOutput]:
         intermediate_tensors = None
-        if envs.VLLM_TORCH_PROFILER_DIR:
-            if not self.profile_already_start and scheduler_output.total_num_scheduled_tokens >= self.profiler_token_threshold:
-                self.profiler.start()
-                self.profile_already_start = True
-                self.profile_step = 0
 
         if not get_pp_group().is_first_rank:
             intermediate_tensors = IntermediateTensors(
@@ -339,12 +334,7 @@ class NPUWorker(WorkerBase):
             return None
 
         assert isinstance(output, ModelRunnerOutput)
-        if envs.VLLM_TORCH_PROFILER_DIR:
-            if self.profile_already_start and not self.profile_finished:
-                self.profile_step += 1
-            if not self.profile_finished and self.profile_step > self.profiler_stop_step:
-                self.profiler.stop()
-                self.profile_finished = True
+
         return output if self.is_driver_worker else None
 
     def load_model(self) -> None:
