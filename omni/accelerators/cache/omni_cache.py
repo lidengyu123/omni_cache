@@ -112,7 +112,7 @@ class BaseOmniCache(ABC):
         self.host_cache = self.initialize_shared_memory()
 
         # pass the ascend_cl_stream from KVMemoryPool to host_cache in OmniCache, so that other processes can call it
-        self.ascend_cl_stream = self.host_cache.ascend_cl_stream
+        self.ascend_cl_stream = self.host_cache.ascend_cl_stream``
 
         self.host_swap_tensor = self.host_cache.shared_tensor_npu
         # block_len_dtype: how many elements of `dtype` in one block
@@ -762,7 +762,19 @@ class DecodeOmniCache(BaseOmniCache):
                         )
                     )
             npu_blocks.append(layers)
-        self.host_cache.batch_layer_copy_to_npu(local_block_ids[0], npu_blocks, device_id)
+        # self.host_cache.batch_layer_copy_to_npu(local_block_ids[0], npu_blocks, device_id)
+        # change copy back to with max batch size to avoid out-of-range error in ACL
+        if model_extra_config.operator_opt_config.enable_dsa:
+            blc_num_batch = 50
+        else:
+            blc_num_batch = 20
+        for idx_blc in range((len(local_block_ids[0]) + blc_num_batch - 1) // blc_num_batch):
+            if (idx_blc + 1) * blc_num_batch > len(local_block_ids[0]):
+                end_idx = len(local_block_ids[0])
+            else:
+                end_idx = (idx_blc + 1) * blc_num_batch
+            self.host_cache.batch_layer_copy_to_npu(local_block_ids[0][idx_blc*blc_num_batch:end_idx],
+                                                    npu_blocks[idx_blc*blc_num_batch:end_idx], device_id)
 
     def synchronize_h2d_omni_attn(self, local_block_ids: List[List[int]]) -> None:
         if model_extra_config.operator_opt_config.enable_dsa:
@@ -806,13 +818,14 @@ class DecodeOmniCache(BaseOmniCache):
                 blc_num_batch = 50
             else:
                 blc_num_batch = 20
-            for idx_blc in range((len(local_block_ids[1]) + blc_num_batch - 1) // blc_num_batch):
-                if (idx_blc + 1) * blc_num_batch > len(local_block_ids[1]):
-                    end_idx = len(local_block_ids[1])
+            for idx_blc in range((len(src) + blc_num_batch - 1) // blc_num_batch):
+                if (idx_blc + 1) * blc_num_batch > len(src):
+                    end_idx = len(src)
                 else:
                     end_idx = (idx_blc + 1) * blc_num_batch
-                self.host_cache.batch_layer_copy_to_npu(local_block_ids[1][idx_blc*blc_num_batch:end_idx],
-                                                        npu_blocks[idx_blc*blc_num_batch:end_idx], len(layers), device_id)
+                self.host_cache.batch_layer_copy_to_npu(src[idx_blc*blc_num_batch:end_idx],
+                                                        npu_blocks[idx_blc*blc_num_batch:end_idx],
+                                                        device_id, layer_indices=self.grouped_layer_indices[i])
 
     def synchronize_d2h(self, key_states: torch.Tensor, value_states: torch.Tensor, slot_mapping: torch.Tensor, layer_idx: int, kv_event: torch.npu.Event) -> None:
         raise NotImplementedError
