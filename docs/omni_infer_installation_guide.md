@@ -398,5 +398,12 @@ profiling采集代码位于`omni\adaptors\vllm\worker\npu_worker.py`文件。
 
 用法：
 ```bash
+#首先在pd_run设置保存地址，默认为/tmp/profiling
 export VLLM_TORCH_PROFILER_DIR=./profiling
+```
+直接发起请求控制开启和关闭,与vllm官方接口一致
+```bash
+#暂时不支持curl proxy,直接 curl 想要开启profile的服务，端口为配置文件中api port，可以在日志中查看实际端口
+curl  -X POST ip:port/start_profile
+curl  -X POST ip:port/stop_profile
 ```
