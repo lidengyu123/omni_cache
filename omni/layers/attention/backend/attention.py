@@ -1483,7 +1483,7 @@ class AscendAttentionBackendImpl(AttentionImpl):
                 cu_seqlen = torch.tensor(cu_seqlen, device="npu")
                 cu_seqlen = torch.cumsum(cu_seqlen, dim=0)[1:]
                 attn_output = torch_npu.npu_fused_infer_attention_score(
-                    query,
+                    query[:cu_seqlen_q[-1],:,:],
                     key,
                     value,
                     num_heads=self.num_heads,
@@ -1497,7 +1497,7 @@ class AscendAttentionBackendImpl(AttentionImpl):
                     inner_precise=0,
                     actual_seq_lengths=cu_seqlen_q[1:],
                     actual_seq_lengths_kv=cu_seqlen)[0]
-                output.copy_(attn_output)
+                output[:cu_seqlen_q[-1], :].copy_(attn_output)
                 output = output.view(-1, self.num_heads * v_head_size)
                 
             if stream_for_reshape_and_cache != torch.npu.current_stream():
