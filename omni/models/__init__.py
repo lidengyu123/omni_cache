@@ -42,6 +42,14 @@ def register_model():
         "omni.models.deepseek.deepseek_mtp:DeepseekV3MTPTres")
 
     ModelRegistry.register_model(
+        "DeepseekForCausalLM",
+        "omni.models.deepseek.deepseek:DeepseekForCausalLM")
+    
+    ModelRegistry.register_model(
+        "DeepseekOCRForCausalLM",
+        "omni.models.deepseek.deepseek_ocr:DeepseekOCRForCausalLM")
+
+    ModelRegistry.register_model(
             "LongcatFlashForCausalLM",
             "omni.models.longcat.longcat_flash:LongcatFlashForCausalLM")
 
@@ -64,6 +72,10 @@ def register_model():
     ModelRegistry.register_model(
         "Qwen3MoeForCausalLM",
         "omni.models.qwen.qwen3_moe:Qwen3MoeForCausalLM"
+    )
+    ModelRegistry.register_model(
+        "Qwen3MTPModel",
+        "omni.models.qwen.qwen3_mtp:Qwen3MTP"
     )
 
     ModelRegistry.register_model(
@@ -122,6 +134,10 @@ def register_model():
         "OpenPanguVLForConditionalGeneration",
         "omni.models.pangu.modeling_openpangu_vl:OpenPanguVLForConditionalGeneration",
     )
+
+    ModelRegistry.register_model(
+        "GptOssForCausalLM",
+        "omni.models.openai.gpt_oss:GptOssForCausalLM")
 
     if (
         int(os.getenv("RANDOM_MODE", default='0')) or
