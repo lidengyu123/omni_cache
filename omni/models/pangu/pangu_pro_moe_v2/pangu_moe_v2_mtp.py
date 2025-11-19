@@ -55,7 +55,6 @@ from vllm.model_executor.layers.fused_moe import FusedMoE
 
 from vllm.model_executor.model_loader.weight_utils import default_weight_loader, sharded_weight_loader
 
-logger = init_logger(name)
 
 
 def use_h2p():
@@ -272,7 +271,7 @@ class PanguProMoEMTP(nn.Module):
         self.model = PanguProMoeMultiTokenPredictor(vllm_config=vllm_config,
                                                     prefix=maybe_prefix(prefix, "model"))
 
-    self.sampler = get_sampler()
+        self.sampler = get_sampler()
 
     def set_share_weight(self, target_model):
         self.model.set_share_weight(target_model)
