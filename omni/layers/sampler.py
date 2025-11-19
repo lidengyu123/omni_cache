@@ -700,7 +700,6 @@ def apply_top_k_only(
     logits.masked_fill_(logits < top_k_mask, -float("inf"))
     return logits
 
-
 def random_sample(
     probs: torch.Tensor,
     idx: Optional[torch.Tensor],

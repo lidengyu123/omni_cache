@@ -161,7 +161,6 @@ def apply_kv_cache_patch():
     kv_cache_utils.hash_block_tokens = patched
     patched.is_patched = True
 
-
 def register() -> str:
     """Register the NPU platform for vLLM.
 

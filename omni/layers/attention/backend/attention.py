@@ -45,6 +45,8 @@ from omni.models.config_loader.loader import model_extra_config
 
 NZ_DIM = 16
 
+import vllm.logger as logger
+
 class AscendAttentionState(Enum):
     PrefillNoCache = 0
     PrefillCacheHit = 1
@@ -590,6 +592,8 @@ class AscendAttentionBackendImpl(AttentionImpl):
         Returns:
             shape = [batch_size * seq_len, num_heads, head_size]
         """
+        # logger.warning(f"<<<key: {key}, key's shape:{key.shape}")
+        # logger.warning(f"<<<value: {value}, value's shape:{value.shape}")
         num_tokens = query.shape[0]
         if output is None:
             output = torch.empty(num_tokens,
@@ -753,9 +757,16 @@ class AscendAttentionBackendImpl(AttentionImpl):
         else:
             # use chunked prefill for head size 192 scenario, like deepseek
             # paged_attention_splitfuse maybe crash at such scenario
-
-            all_key = self.key_cache.view(-1, self.num_kv_heads, self.head_size)[attn_metadata.kv_index].contiguous()
-            all_value = self.value_cache.view(-1, self.num_kv_heads, self.head_size)[attn_metadata.kv_index].contiguous()
+            #logger.warning(f"<<<kv_index's devices: {attn_metadata.kv_index.device}")
+            #logger.warning(f"<<<key_cache's devices: {self.key_cache.device}")
+            if self.key_cache.device.type == "npu":
+                all_key = self.key_cache.view(-1, self.num_kv_heads, self.head_size)[attn_metadata.kv_index].contiguous()
+                all_value = self.value_cache.view(-1, self.num_kv_heads, self.head_size)[attn_metadata.kv_index].contiguous()
+            elif self.key_cache.device.type == "cpu":
+                all_key = self.key_cache.view(-1, self.num_kv_heads, self.head_size)[attn_metadata.kv_index.cpu()].contiguous().npu()
+                all_value = self.value_cache.view(-1, self.num_kv_heads, self.head_size)[attn_metadata.kv_index.cpu()].contiguous().npu()
+            else: 
+                raise RuntimeError(f"Invalid Device {self.key_cache.device}, {type(self.key_cache.device)}")
             actual_seq_qlen = np.array(attn_metadata.query_lens).cumsum().tolist()
             actual_seq_kvlen = np.array(attn_metadata.seq_lens).cumsum().tolist()
             attn_output = torch_npu.npu_fusion_attention(

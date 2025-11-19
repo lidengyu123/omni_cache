@@ -341,7 +341,7 @@ export AUTO_USE_UC_MEMORY=1
 export TASK_QUEUE_ENABLE=2
 
 # enable to overwrite request IDs
-export ENABLE_OVERWRITE_REQ_IDS=1
+export ENABLE_OVERWRITE_REQ_IDS=0
 
 # enable kv event
 export ENABLE_APC_EVENT=0
@@ -399,6 +399,11 @@ echo "LLM_WAITING_OUT: $LLM_WAITING_OUT"
 echo "=================="
 
 # Execute Python script
+
+if [ "${ENABLE_OMNI_CACHE}" = "1" ]; then
+    echo "Setting up hugetlbfs for omni_cache..."
+    bash setup_hugetlbfs_2MB.sh
+fi
 
 common_operations() {
   local mtp_args=""

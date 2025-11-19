@@ -63,7 +63,6 @@ def apply_omni_attn_patch(enable=False, is_kv_consumer=True, config=None):
             itfc.PATTERN = pattern
 
     if is_kv_consumer:
-        # use Omni-related classes and methods only for KV consumers
         kv_cache_utils.get_kv_cache_config = get_kv_cache_config_omni_type
         engine_core.get_kv_cache_config = get_kv_cache_config_omni_type
         GPUModelRunner.get_kv_cache_spec = get_omni_hybrid_kv_cache_spec
@@ -74,6 +73,17 @@ def apply_omni_attn_patch(enable=False, is_kv_consumer=True, config=None):
         orig_manager.KVCacheManager = OmniKVCacheManager
         scheduler.KVCacheBlocks = OmniKVCacheBlocks
         scheduler.KVCacheManager = OmniKVCacheManager
+
+def apply_omni_cache_patch(enable=False, is_kv_consumer=True):
+    if not enable:
+        return
+    if is_kv_consumer:
+        block_table.MultiGroupBlockTable = OmniMultiGroupBlockTable
+        gpu_input_batch.MultiGroupBlockTable = OmniMultiGroupBlockTable
+    orig_manager.KVCacheBlocks = OmniKVCacheBlocks
+    scheduler.KVCacheBlocks = OmniKVCacheBlocks
+    orig_manager.KVCacheManager = HostDeviceKVCacheManager
+    scheduler.KVCacheManager = HostDeviceKVCacheManager
 
 
 def apply_omni_cache_patch(enable=False, is_kv_consumer=True):

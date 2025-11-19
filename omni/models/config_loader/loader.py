@@ -105,6 +105,8 @@ class ModelOperatorOptConfig:
 
     enable_mlp_seq_split: bool = False # 模型大 + 权重大 + 长序列场景下会OOM，需要切分长度时打开以避免OOM，默认切分大小为4096
 
+    tp_nnodes: int = 1 # 用于HostDeviceKVCacheManager中计算host cache大小
+
 @dataclass 
 class ModelExtraConfig:
     parall_config: ModelParallelConfig = field(default_factory = ModelParallelConfig)
@@ -307,6 +309,12 @@ def _init_model_extra_config(task_config) -> ModelExtraConfig:
             operator_opt_config = ModelOperatorOptConfig(**filter_dict_by_dataclass(ModelOperatorOptConfig, config_data['operator_optimization_config']))
         except KeyError:
             operator_opt_config = ModelOperatorOptConfig(**filter_dict_by_dataclass(ModelOperatorOptConfig, config_data['operator_optimizition_config']))
+
+        # We have to re-init 'use_omni_cache' as its _post_init() value was overwritten
+        if os.getenv("ENABLE_OMNI_CACHE", "0") == "1":
+            operator_opt_config.use_omni_cache = True
+
+        operator_opt_config.tp_nnodes = int(os.environ.get("OMNI_CACHE_TP_NNODES", operator_opt_config.tp_nnodes))
 
         setattr(model_extra_config, 'task_config', task_config)
         setattr(model_extra_config, 'parall_config', parall_config)
