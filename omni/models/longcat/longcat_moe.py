@@ -1,27 +1,5 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2025 Huawei Technologies Co., Ltd. All Rights Reserved.
-
-# Adapted from
-# https://github.com/huggingface/transformers/blob/v4.28.0/src/transformers/models/llama/modeling_llama.py
-# Copyright 2023 The vLLM team.
-# Copyright 2023 DeepSeek-AI and the HuggingFace Inc. team. All rights reserved.
-#
-# This code is based on EleutherAI's GPT-NeoX library and the GPT-NeoX
-# and OPT implementations in this library. It has been modified from its
-# original forms to accommodate minor architectural differences compared
-# to GPT-NeoX and OPT used by the Meta AI team that trained the model.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 """Inference-only Longcat-flash model."""
 from typing import Optional
 import torch, torch_npu
@@ -35,7 +13,6 @@ from vllm.config import QuantizationConfig
 from vllm.attention import AttentionMetadata
 from vllm.distributed import (
     get_ep_group,
-    get_dp_group,
     get_world_group,
     get_tensor_model_parallel_rank
 )
@@ -257,12 +234,11 @@ class LongcatFlashMoE(nn.Module):
     def _forward_decode_dispatch_combine(self, hidden_states: torch.Tensor, attn_metadata: AttentionMetadata) -> torch.Tensor:
         router_logits, _ = self.router.forward(hidden_states.float())
         topk_weights, topk_ids = self.router.get_topk_indices(router_logits)
-        zero_expert_output, topk_ids, topk_weights = self.compute_zero_experts(hidden_states, topk_weights, topk_ids)
 
         mc2_mask = attn_metadata.decode.mc2_mask if attn_metadata is not None and attn_metadata.decode is not None else None
         layer = self.experts
-
-        max_num_deployed_expert = self.local_expert_num * get_dp_group().world_size
+        
+        max_num_deployed_expert = self.local_expert_num * get_ep_group().world_size
         act_dtype = hidden_states.dtype
         shared_expert_rank_num = 0
         kwargs = {
@@ -291,6 +267,9 @@ class LongcatFlashMoE(nn.Module):
             "tp_world_size": experts_tp_size,
             "tp_rank_id": global_rank % experts_tp_size,
             "x_active_mask": mc2_mask,
+            "zero_expert_num": 256,
+            "copy_expert_num": 0,
+            "const_expert_num": 0,
         })
 
         output = torch_npu.npu_moe_distribute_dispatch_v2(**kwargs)
@@ -334,11 +313,11 @@ class LongcatFlashMoE(nn.Module):
             "tp_world_size": experts_tp_size,
             "tp_rank_id": global_rank % experts_tp_size,
             "x_active_mask": mc2_mask,
+            "zero_expert_num": 256,
+            "copy_expert_num": 0,
+            "const_expert_num": 0,
         }
         kwargs.update(stage3_kwargs)
 
-
-        hidden_states_route = torch_npu.npu_moe_distribute_combine_v2(**kwargs)
-
-        final_hidden_states = (hidden_states_route, zero_expert_output)
+        final_hidden_states = torch_npu.npu_moe_distribute_combine_v2(**kwargs)
         return final_hidden_states
