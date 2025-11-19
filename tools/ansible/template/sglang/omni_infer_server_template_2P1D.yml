@@ -206,34 +206,6 @@
         done
       done
 
-      if [ ${USE_OMNI_PROXY} = "1" ]; then
-        cd /workspace/omniinfer/tools/scripts
-        bash omni_proxy.sh \
-          --listen-port "$PROXY_NODE_PORT" \
-          --prefill-endpoints "$prefill_result" \
-          --decode-endpoints "$decode_result" \
-          --log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_error.log \
-          --log-level info \
-          --core-num 4 \
-          --start-core-index 16 \
-          --omni-proxy-pd-policy parallel \
-          --omni-proxy-model-path $MODEL_PATH
-      else
-        cd /workspace/omniinfer/tools/scripts
-        bash global_proxy.sh \
-          --listen-port "$PROXY_NODE_PORT" \
-          --prefill-servers-list "$prefill_result" \
-          --decode-servers-list "$decode_result" \
-          --log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_error.log \
-          --log-level notice \
-          --core-num 4 \
-          --start-core-index 16 \
-          --prefill-lb-sdk ${PREFILL_LB_SDK} \
-          --decode-lb-sdk ${DECODE_LB_SDK} \
-          --prefill-max-num-seqs 16 \
-          --decode-max-num-seqs 32
-      fi
-
       export http_proxy="http://p_atlas:proxy%40123@172.18.100.92:8080"
       export https_proxy="http://p_atlas:proxy%40123@172.18.100.92:8080"
       export GIT_SSL_NO_VERIFY=true
@@ -281,16 +253,34 @@
       unset https_proxy
       bash build.sh >> ${LOG_PATH}/install_nginx.log 2>&1
 
-      bash global_proxy.sh \
-        --listen-port "$PROXY_NODE_PORT" \
-        --prefill-servers-list "$prefill_result" \
-        --decode-servers-list "$decode_result" \
-        --log-file ${LOG_PATH}/nginx_error.log \
-        --log-level error \
-        --core-num 4 \
-        --start-core-index 0 \
-        --engine-type sglang \
-        --bootstrap-port 8998 >> ${LOG_PATH}/nginx_error.log 2>&1
+
+      if [ ${USE_OMNI_PROXY} = "1" ]; then
+        cd /workspace/omniinfer/tools/scripts
+        bash omni_proxy.sh \
+          --listen-port "$PROXY_NODE_PORT" \
+          --prefill-endpoints "$prefill_result" \
+          --decode-endpoints "$decode_result" \
+          --log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_error.log \
+          --log-level info \
+          --core-num 4 \
+          --start-core-index 16 \
+          --omni-proxy-pd-policy parallel \
+          --omni-proxy-model-path $MODEL_PATH
+      else
+        cd /workspace/omniinfer/tools/scripts
+        bash global_proxy.sh \
+          --listen-port "$PROXY_NODE_PORT" \
+          --prefill-servers-list "$prefill_result" \
+          --decode-servers-list "$decode_result" \
+          --log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_error.log \
+          --log-level notice \
+          --core-num 4 \
+          --start-core-index 16 \
+          --prefill-lb-sdk ${PREFILL_LB_SDK} \
+          --decode-lb-sdk ${DECODE_LB_SDK} \
+          --prefill-max-num-seqs 16 \
+          --decode-max-num-seqs 32
+      fi
 
     kill_python_processes_cmd: |
       #!/bin/bash
