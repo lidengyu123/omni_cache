@@ -33,9 +33,12 @@ typedef struct
     ngx_uint_t max_batch_num_token;
     ngx_uint_t prefill_max_num_seqs;
     ngx_uint_t decode_max_num_seqs;
+    ngx_uint_t max_tokens_weight;
     ngx_uint_t prefill_starvation_timeout;
     ngx_flag_t health_status_enabled;
     ngx_uint_t schedule_algo;
+    ngx_uint_t prefill_pod_size;
+    ngx_uint_t decode_pod_size;
     ngx_prefill_stream_op_e stream_ops;
 } ngx_http_omni_loc_conf_t;
 
@@ -51,6 +54,9 @@ typedef struct omni_req_context_s
     int origin_body_tokens_size;
     u_char *prefill_response_body;
     ngx_uint_t prefill_response_body_size;
+    ngx_str_t bootstrap_host;
+    ngx_str_t bootstrap_port;
+    ngx_str_t bootstrap_room;
 } omni_req_context_t;
 
 typedef struct omni_worker_local_state_s
