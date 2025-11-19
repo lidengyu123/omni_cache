@@ -292,7 +292,7 @@ class DeepseekMoE(nn.Module):
             if self.n_shared_experts is not None and \
                 (self.redundancy_shared_expert_num == 0 or self.global_rank < self.redundancy_shared_expert_num) and \
                 (not model_extra_config.task_config.enable_attn_ffn_disaggregation or self.redundancy_shared_expert_num > 0):
-                intermediate_size = config.moe_intermediate_size * self.n_shared_experts
+                intermediate_size = getattr(config, 'shared_expert_intermediate_size', config.moe_intermediate_size) * self.n_shared_experts
                 # omni placement for redundancy shared experts
                 if self.redundancy_shared_expert_num > 0 and model_extra_config.task_config.enable_omni_placement:
                     # The order that first initializing OmniPlanner, then ReplicatedDeepseekMLP, should correspond to the router expert rank initialization order in the layer.py file.
