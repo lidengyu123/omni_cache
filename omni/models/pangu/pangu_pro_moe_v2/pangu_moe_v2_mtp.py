@@ -509,8 +509,5 @@ class PanguProMoEMTP(nn.Module):
             return True
         if isinstance(attn_metadata, dict):
             attn_metadata = attn_metadata[next(iter(attn_metadata))]
-
-        logger.info(f"attn_metadata.attn_state = {attn_metadata.attn_state}")
-        logger.info(f"AscendAttentionState.DecodeOnly = {AscendAttentionState.DecodeOnly}")
-        
+      
         return attn_metadata.attn_state != AscendAttentionState.DecodeOnly
