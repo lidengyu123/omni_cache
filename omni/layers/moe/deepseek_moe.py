@@ -337,7 +337,8 @@ class DeepseekMoE(nn.Module):
                                             num_redundancy_shared_expert_rank=self.redundancy_shared_expert_num)
                     self.moe_layer_idx = OmniPlanner.get_deepseek_v3_moe_layer_idx(f"{prefix}.share_experts", first_k_dense_replace=self.first_k_dense_replace)
                     self.expert_mapping = self.planner.expert_mapping_on_current_layer(self.moe_layer_idx, is_prefill=False)
-
+                self.gate_up_prefetch_size = model_extra_config.operator_opt_config.shared_expert_gate_up_prefetch * 1024 * 1024
+                self.down_prefetch_size = model_extra_config.operator_opt_config.shared_expert_down_prefetch * 1024 * 1024
                 if self.shared_experts_tp_size > 1:
                     self.shared_experts = ParallelDeepSeekMLP(
                         hidden_size=config.hidden_size,

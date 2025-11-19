@@ -483,6 +483,8 @@ class DeepseekMLA(nn.Module):
         if model_extra_config.operator_opt_config.c8_calib_path is not None:
             os.makedirs(model_extra_config.operator_opt_config.c8_calib_path, exist_ok=True)
 
+        self.stream1 = torch.npu.Stream() if model_extra_config.operator_opt_config.enable_mla_prefill_multistream else None
+
     def mla_epilog(self,
         batch_size: int,
         attn_output: torch.Tensor = None,
@@ -568,7 +570,6 @@ class DeepseekMLA(nn.Module):
         kv_cache: Optional[torch.Tensor],
         attn_metadata: AttentionMetadata,
         comm_group: Optional[GroupCoordinator] = None,
-        stream2: Optional[torch.npu.Stream] = None,
     ) -> torch.Tensor:
         if not self.is_init and self.enable_graph_mode:
             self.W_UK = torch.nn.Parameter(self.W_UK.contiguous(), requires_grad=False)
@@ -584,7 +585,7 @@ class DeepseekMLA(nn.Module):
                 if model_extra_config.operator_opt_config.enable_dsa:
                     output = self._forward_prefill_absorb(positions, hidden_states, kv_cache, attn_metadata, comm_group=comm_group)
                 else:
-                    output = self._forward_prefill(positions, hidden_states, kv_cache, attn_metadata, comm_group=comm_group, stream2=stream2)
+                    output = self._forward_prefill(positions, hidden_states, kv_cache, attn_metadata, comm_group=comm_group)
         else:
             output = self._forward_decode(positions, hidden_states, kv_cache, attn_metadata)
         if model_extra_config.operator_opt_config.use_mlaprolog and not self.is_mla_prolog_init:
@@ -721,7 +722,6 @@ class DeepseekMLA(nn.Module):
         kv_cache: Optional[torch.Tensor],
         attn_metadata: AttentionMetadata,
         comm_group: Optional[GroupCoordinator] = None,
-        stream2: Optional[torch.npu.Stream] = None,
     ) -> torch.Tensor:
         main_stream = current_stream()
         kv_event = torch.npu.Event(blocking=False, enable_timing=False)
@@ -738,7 +738,7 @@ class DeepseekMLA(nn.Module):
             else:
                 latent_cache = self.kv_a_proj_with_mqa(hidden_states)[0]
                 self.kv_a_proj_event.record()
-                with torch.npu.stream(stream2):
+                with torch.npu.stream(self.stream1):
                     self.kv_a_proj_event.wait()
                     q = self.q_a_proj(hidden_states)[0]
                     q = self.q_a_layernorm(q)
@@ -773,7 +773,7 @@ class DeepseekMLA(nn.Module):
         q[..., self.qk_nope_head_dim:] = q_pe
         if isinstance(kv_cache, Dict):
             kv_cache = kv_cache.get("kv_cache")
-        with torch.npu.stream(stream2):
+        with torch.npu.stream(self.stream1):
             self.kv_all_gather_event.wait()
             if kv_cache is not None and isinstance(kv_cache, Tuple) and kv_cache[0].numel() > 0:
                 # k_pe:BNS,64 kv_a:BNS, 512, kv_states:bnsd, cos,sin:bnsd,kv cache:bsnd
@@ -842,7 +842,7 @@ class DeepseekMLA(nn.Module):
             ):
                 if prefill_metadata.kv_index_list and kv_cache is not None and isinstance(kv_cache, Tuple) and\
                         kv_cache[0].numel() > 0 and not self.fa_quant:
-                    with torch.npu.stream(stream2):
+                    with torch.npu.stream(self.stream1):
                         # adapt nz
                         block_num, block_size, head_size, _ = kv_cache[0].shape
                         kv_cache_a = (kv_cache[0]
