@@ -119,6 +119,7 @@ class ModelOperatorOptConfig:
     inplace_add_rms_norm_fustion_pass: bool = False
 
     enable_mlp_seq_split: bool = False # 模型大 + 权重大 + 长序列场景下会OOM，需要切分长度时打开以避免OOM，默认切分大小为4096
+    enable_c8: bool = False # GQA使能C8
 
     def __post_init__(self):
 
