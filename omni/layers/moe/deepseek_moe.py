@@ -446,7 +446,10 @@ class DeepseekMoE(nn.Module):
 
         if not model_extra_config.operator_opt_config.decode_moe_dispatch_combine:
             hidden_states_int8, pertoken_scale = torch_npu.npu_dynamic_quant(hidden_states)
-            global_hidden_states = all_gather_two_stage(hidden_states_int8, idx=0, dim=0)
+            if model_extra_config.task_config.hardware_platform.startswith('A2'):
+                global_hidden_states = all_gather_two_stage(hidden_states_int8, idx=0, dim=0)
+            else:
+                global_hidden_states = get_world_group().all_gather(hidden_states_int8, dim=0)
         else:
             global_hidden_states = hidden_states
             global_pertoken_scale = None
@@ -469,7 +472,10 @@ class DeepseekMoE(nn.Module):
         topk_ids = self.experts.apply_expert_load_balance(topk_ids=topk_ids, best_topk_ids=best_topk)
         if not model_extra_config.operator_opt_config.decode_moe_dispatch_combine:
             topk_cat = torch.cat((topk_weights, topk_ids.to(torch.float), pertoken_scale.unsqueeze(-1)), dim=-1)
-            topk_all = all_gather_two_stage(topk_cat, idx=0, dim=0)
+            if model_extra_config.task_config.hardware_platform.startswith('A2'):
+                topk_all = all_gather_two_stage(topk_cat, idx=0, dim=0)
+            else:
+                topk_all = get_world_group().all_gather(topk_cat, dim=0)
 
             topk_weights, topk_ids, global_pertoken_scale = torch.split(topk_all, [topk_weights.shape[-1], topk_ids.shape[-1], 1], dim=-1)
             topk_ids = torch.round(topk_ids).to(torch.int32)
