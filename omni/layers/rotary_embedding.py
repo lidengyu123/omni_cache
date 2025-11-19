@@ -54,130 +54,6 @@ ROPE_ROTARY_FACTOR = 64
 
 NEOX_ROTARY_COEFF = 2
 
-class LongcatRotaryEmbedding(nn.Module):
-    """Original rotary positional embedding."""
-
-    def __init__(
-        self,
-        head_size: int,
-        rotary_dim: int,
-        max_position_embeddings: int,
-        base: int,
-        is_neox_style: bool = True,
-        dtype: torch.dtype = torch.bfloat16,
-    ) -> None:
-        super().__init__()
-        self.head_size = head_size
-        self.rotary_dim = rotary_dim
-        self.max_position_embeddings = max_position_embeddings
-        self.base = base
-        self.is_neox_style = is_neox_style
-        self.dtype = dtype if dtype is not None else torch.get_default_dtype()
-
-        cache = self._compute_cos_sin_cache()
-        cache = cache.to(dtype)
-
-        self.cos_sin_cache: torch.Tensor
-        self.register_buffer("cos_sin_cache", cache, persistent=False)
-
-    def _compute_inv_freq(self, base: Union[int, float]) -> torch.Tensor:
-        """Compute the inverse frequency."""
-        # NOTE(woosuk): To exactly match the HF implementation, we need to
-        # use CPU to compute the cache and then move it to GPU. However, we
-        # create the cache on GPU for faster initialization. This may cause
-        # a slight numerical difference between the HF implementation and ours.
-        inv_freq = 1.0 / (
-            base
-            ** (
-                torch.arange(0, self.rotary_dim, 2, dtype=torch.float) / self.rotary_dim
-            )
-        )
-        return inv_freq
-
-    def _compute_cos_sin_cache(self) -> torch.Tensor:
-        """Compute the cos and sin cache."""
-        inv_freq = self._compute_inv_freq(self.base)
-        t = torch.arange(self.max_position_embeddings, dtype=torch.float)
-
-        freqs = torch.einsum("i,j -> ij", t, inv_freq)
-        cos = freqs.cos()
-        sin = freqs.sin()
-        if self.is_neox_style:
-            cos = cos.repeat(1, 2)
-            sin = sin.repeat(1, 2)
-        else:
-            cos = cos.repeat_interleave(2, dim=-1)
-            sin = sin.repeat_interleave(2, dim=-1)
-        cache = torch.cat((cos, sin), dim=-1)
-        return cache
-
-    def get_cos_sin(
-        self,
-        positions: torch.Tensor,
-        offsets: Optional[torch.Tensor] = None,
-    ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """A PyTorch-native implementation of forward()."""
-        if offsets is not None:
-            positions = positions + offsets
-        positions = positions.flatten()
-        cos_sin = self.cos_sin_cache.index_select(0, positions)
-        cos, sin = cos_sin.chunk(2, dim=-1)
-        cos = cos.view(-1, 1, 1, cos.shape[-1])
-        sin = sin.view(-1, 1, 1, sin.shape[-1])
-
-        return cos, sin
-
-    def forward(self, positions, x, offsets=None):
-        if offsets is not None:
-            positions = positions + offsets
-        positions = positions.flatten()
-        num_tokens = positions.shape[0]
-        cos_sin = self.cos_sin_cache.index_select(0, positions)
-        cos, sin = cos_sin.chunk(2, dim=-1)
-        x_shape = x.shape
-        x = x.view(num_tokens, -1, self.head_size)
-        x_rot = x[..., : self.rotary_dim]
-        x_pass = x[..., self.rotary_dim :]
-        x_rot = self._apply_rotary_emb(x_rot, cos, sin, self.is_neox_style)
-        x = torch.cat((x_rot, x_pass), dim=-1).reshape(x_shape)
-        return x
-        # key_shape = key.shape
-        # key = key.view(num_tokens, -1, self.head_size)
-        # key_rot = key[..., : self.rotary_dim]
-        # key_pass = key[..., self.rotary_dim :]
-        # key_rot = _apply_rotary_emb(key_rot, cos, sin, self.is_neox_style)
-        # key = torch.cat((key_rot, key_pass), dim=-1).reshape(key_shape)
-        # return query, key
-
-    def _apply_rotary_emb(
-        self,
-        x: torch.Tensor,
-        cos: torch.Tensor,
-        sin: torch.Tensor,
-        is_neox_style: bool,
-    ) -> torch.Tensor:
-        """
-        Args:
-            x: [num_tokens, num_heads, head_size]
-            cos: [num_tokens, head_size // 2]
-            sin: [num_tokens, head_size // 2]
-            is_neox_style: Whether to use the Neox-style or GPT-J-style rotary
-                positional embeddings.
-        """
-        cos = cos.unsqueeze(-2).to(x.dtype)
-        sin = sin.unsqueeze(-2).to(x.dtype)
-        if is_neox_style:
-            x1, x2 = torch.chunk(x, 2, dim=-1)
-        else:
-            x1 = x[..., ::2]
-            x2 = x[..., 1::2]
-        o1 = x1 * cos - x2 * sin
-        o2 = x2 * cos + x1 * sin
-        if is_neox_style:
-            return torch.cat((o1, o2), dim=-1)
-        else:
-            return torch.stack((o1, o2), dim=-1).flatten(-2)
-
 
 class RotaryEmbeddingTorchNpu(torch.nn.Module):
     _compute_inv_freq = GPURotaryEmbedding._compute_inv_freq
@@ -305,11 +181,14 @@ class RotaryEmbeddingTorchNpu(torch.nn.Module):
         return q_embed.flatten(-2), k_embed.flatten(-2)
 
     # use torch_npu fused ops
-    def _forward_fused_ops(self, position_ids, query, key, layer_name: Optional[str] = None):
+    def _forward_fused_ops(self, position_ids, query, key, cos=None, sin=None):
         # adapt to TND format
-        cos = torch.index_select(self.cos, dim=0, index=position_ids.view(-1)).unsqueeze(1)
-        sin = torch.index_select(self.sin, dim=0, index=position_ids.view(-1)).unsqueeze(1)
-
+        if cos is None or sin is None:
+            cos = torch.index_select(self.cos, dim=0, index=position_ids.view(-1)).unsqueeze(1)
+            sin = torch.index_select(self.sin, dim=0, index=position_ids.view(-1)).unsqueeze(1)
+        else:
+            cos = cos.squeeze(2)
+            sin = sin.squeeze(2)
         # head_dim use class variable, repair head_dim convert to symbol in dynamo
         query = query.view(*query.shape[:-1], -1, self.head_size).contiguous()
         key = key.view(*key.shape[:-1], -1, self.head_size).contiguous()
@@ -324,7 +203,7 @@ class RotaryEmbeddingTorchNpu(torch.nn.Module):
         return q_embed_flat, k_embed_flat
 
 
-    def forward(self, position_ids, query, key, layer_name: Optional[str] = None):
+    def forward(self, position_ids, query, key, cos=None, sin=None):
         # adapt chatglm : dim = head_size / 2
         if self.rotary_dim < self.head_size:
             q_embed, k_embed = self._forward_native(position_ids, query, key)
@@ -332,7 +211,7 @@ class RotaryEmbeddingTorchNpu(torch.nn.Module):
             # use ascend_ops to deal with torch_npu.npu_apply_rotary_pos_emb last dim is not 128 bug
             q_embed, k_embed = self._forward_ascend_ops_and_small_ops(position_ids, query, key)
         else:
-            q_embed, k_embed = self._forward_fused_ops(position_ids, query, key, layer_name)
+            q_embed, k_embed = self._forward_fused_ops(position_ids, query, key, cos, sin)
         return q_embed, k_embed
 
 

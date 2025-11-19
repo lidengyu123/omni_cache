@@ -78,6 +78,8 @@ typedef struct omni_request_s
     void *backend;
     uint32_t last_retry;
 
+    bool has_prefill_sched;
+    bool has_decode_sched;
     uint16_t prefill_upstream_endpoint_idx;
     uint16_t decode_upstream_endpoint_idx;
     omni_request_metrics_t metrics;
@@ -217,6 +219,9 @@ typedef struct omni_global_state_s
 
     int has_tokenizer;
     omni_proxy_pd_policy_t pd_policy;
+
+    ngx_uint_t prefill_pod_size;
+    ngx_uint_t decode_pod_size;
 
     omni_request_pool_t request_pool;
     omni_req_group_t groups[PHASE_MAX];

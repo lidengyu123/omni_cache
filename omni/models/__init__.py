@@ -17,8 +17,10 @@ def register_model():
     ModelRegistry.register_model(
             "DeepseekV3ForCausalLM",
             "omni.models.deepseek.deepseek_v3:DeepseekV3ForCausalLM")
-    from transformers import AutoConfig
-    from omni.models.deepseek.deepseek_v32 import DeepseekV32Config
+    from transformers import AutoConfig, DeepseekV3Config
+    class DeepseekV32Config(DeepseekV3Config):
+        model_type = "deepseek_v32"
+        keys_to_ignore_at_inference = ["past_key_values"]
     AutoConfig.register("deepseek_v32", DeepseekV32Config)
     ModelRegistry.register_model(
             "DeepseekV32ForCausalLM",
@@ -38,6 +40,14 @@ def register_model():
     ModelRegistry.register_model(
         "DeepSeekMTPModelTres",
         "omni.models.deepseek.deepseek_mtp:DeepseekV3MTPTres")
+
+    ModelRegistry.register_model(
+        "DeepseekForCausalLM",
+        "omni.models.deepseek.deepseek:DeepseekForCausalLM")
+    
+    ModelRegistry.register_model(
+        "DeepseekOCRForCausalLM",
+        "omni.models.deepseek.deepseek_ocr:DeepseekOCRForCausalLM")
 
     ModelRegistry.register_model(
             "LongcatFlashForCausalLM",
@@ -62,6 +72,10 @@ def register_model():
     ModelRegistry.register_model(
         "Qwen3MoeForCausalLM",
         "omni.models.qwen.qwen3_moe:Qwen3MoeForCausalLM"
+    )
+    ModelRegistry.register_model(
+        "Qwen3MTPModel",
+        "omni.models.qwen.qwen3_mtp:Qwen3MTP"
     )
 
     ModelRegistry.register_model(
@@ -120,6 +134,10 @@ def register_model():
         "OpenPanguVLForConditionalGeneration",
         "omni.models.pangu.modeling_openpangu_vl:OpenPanguVLForConditionalGeneration",
     )
+
+    ModelRegistry.register_model(
+        "GptOssForCausalLM",
+        "omni.models.openai.gpt_oss:GptOssForCausalLM")
 
     if (
         int(os.getenv("RANDOM_MODE", default='0')) or
