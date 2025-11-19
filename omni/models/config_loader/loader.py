@@ -55,6 +55,7 @@ class ModelParallelConfig:
     redundancy_shared_expert_num: int = 0
     enable_attn_ffn_disaggregation: bool = False
     attn_dies: int = 0
+    eh_proj_tp_size: int = 4
 
  
 @dataclass

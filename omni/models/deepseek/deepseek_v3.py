@@ -75,7 +75,7 @@ from omni.adaptors.vllm.distributed.parallel_state import (
     get_mlp_tp_group,
     GroupCoordinator
 )
-
+from omni.layers.utils import ConditionalTNGScope
 from omni.layers.moe.fused_moe.layer import FusedMoE
 from omni.layers.moe.deepseek_moe import DeepseekMoE 
 from omni.layers.attention.deepseek_mla import DeepseekMLA 
@@ -254,30 +254,30 @@ class DeepseekDecoderLayer(nn.Module):
         is_prefill = attn_metadata is None or attn_metadata.prefill is not None
 
         if not self.is_ffn_die:
-            # Self Attention
-            if residual is None:
-                residual = hidden_states
-                hidden_states = self.input_layernorm(hidden_states)
-            else:
-                # Adapt: adapt for w8a8 dynamic, do quant
-                # Combines residual add and rmsnorm
-                quant_symbol = (self.quant_symbol and not model_extra_config.operator_opt_config.use_mlaprolog and not model_extra_config.operator_opt_config.enable_dsa)
-                hidden_states, residual = self.input_layernorm(
-                    hidden_states, residual, quant_symbol=quant_symbol)
-                # Adapt end.
-            hidden_states = self.self_attn(
-                positions=positions,
-                hidden_states=hidden_states,
-                kv_cache=kv_cache,
-                attn_metadata=attn_metadata,
-            )
-
-            if self.is_moe == True and not is_prefill and model_extra_config.operator_opt_config.use_super_kernel:
-                with tng.scope.super_kernel(self.mlp.prefix, 'stream-fusion=1'):
-                    hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
-            else:
+            with ConditionalTNGScope(super_kernel=not is_prefill and model_extra_config.operator_opt_config.use_super_kernel,
+                                     scope="superkernel_decode_layer"):
+                # Self Attention
+                if residual is None:
+                    residual = hidden_states
+                    hidden_states = self.input_layernorm(hidden_states)
+                else:
+                    # Adapt: adapt for w8a8 dynamic, do quant
+                    # Combines residual add and rmsnorm
+                    quant_symbol = (self.quant_symbol and not model_extra_config.operator_opt_config.use_mlaprolog and not model_extra_config.operator_opt_config.enable_dsa)
+                    hidden_states, residual = self.input_layernorm(
+                        hidden_states, residual, quant_symbol=quant_symbol)
+                    # Adapt end.
+            with ConditionalTNGScope(super_kernel=not is_prefill and model_extra_config.operator_opt_config.use_super_kernel,
+                                     scope="superkernel_decode_layer"):
+                hidden_states = self.self_attn(
+                    positions=positions,
+                    hidden_states=hidden_states,
+                    kv_cache=kv_cache,
+                    attn_metadata=attn_metadata,
+                )
+            with ConditionalTNGScope(super_kernel=not is_prefill and model_extra_config.operator_opt_config.use_super_kernel and self.is_moe,
+                                     scope="superkernel_decode_layer"):
                 hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
-            # hidden : tokens * 7168
 
         # Perform full hidden splitting to avoid OOM
         if (get_dp_group().world_size  > 1  or DeepseekDecoderLayer.is_split_hidden_states) and is_prefill \
@@ -310,7 +310,9 @@ class DeepseekDecoderLayer(nn.Module):
         else:
             if self.is_moe == True:
                 # omni placement do not support super kernel
-                hidden_states, residual = self.mlp(hidden_states, residual, attn_metadata, layer_id, next_attention_weights)
+                with ConditionalTNGScope(super_kernel=not is_prefill and model_extra_config.operator_opt_config.use_super_kernel,
+                                     scope="superkernel_decode_layer"):
+                    hidden_states, residual = self.mlp(hidden_states, residual, attn_metadata, layer_id, next_attention_weights)
                 if isinstance(hidden_states, (tuple, list)):
                     assert len(hidden_states) == 2
                     hidden_states = hidden_states[0] + hidden_states[1]

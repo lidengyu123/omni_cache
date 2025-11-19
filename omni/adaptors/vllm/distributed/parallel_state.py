@@ -221,6 +221,7 @@ GROUP_STREAM1_MLP = "stream1_mlp" # p侧使能双micro batch为第二个流创�
 GROUP_STREAM1_MOE = "stream1_moe" # p侧使能双micro batch为第二个流创建 moe 层通信域
 _O_PROJ_TP: Optional[GroupCoordinator] = None
 _O_PROJ_DP: Optional[GroupCoordinator] = None
+_EH_PROJ_TP: Optional[GroupCoordinator] = None
 
 
 def initialize_model_parallel(
@@ -237,6 +238,7 @@ def initialize_model_parallel(
     )
     initialize_mlp_tp_group(backend)
     initialize_local_world_group(backend)
+    initialize_eh_proj_tp_group(backend)
 
     if model_extra_config.operator_opt_config.enable_prefill_micro_batch:
         initialize_stream1_attn_group(backend)
@@ -474,6 +476,33 @@ def initialize_o_proj_dp_group(backend) -> None:
         group_name="o_proj_dp_group",
     )
 
+def initialize_eh_proj_tp_group(backend) -> None:
+    # Get world size and rank. Ensure some consistencies.
+    if not torch.distributed.is_initialized():
+        raise RuntimeError("torch.distributed must be initialized")
+    world_size: int = torch.distributed.get_world_size()
+    eh_proj_tp_size = model_extra_config.parall_config.eh_proj_tp_size
+    if world_size % eh_proj_tp_size != 0:
+        raise RuntimeError(f"eh_proj TP Size ({eh_proj_tp_size}) should be divisible by world size ({world_size})")
+    backend = backend or torch.distributed.get_backend(get_world_group().device_group)
+
+    num_local_groups: int = world_size // eh_proj_tp_size
+    global _EH_PROJ_TP
+    if _EH_PROJ_TP is not None:
+        raise RuntimeError("_EH_PROJ_TP must be None")
+    group_ranks = []
+    for i in range(num_local_groups):
+        ranks = list(range(i * eh_proj_tp_size, (i + 1) * eh_proj_tp_size))
+        group_ranks.append(ranks)
+
+    # message queue broadcaster is only used in tensor model parallel group
+    _EH_PROJ_TP = init_model_parallel_group(
+        group_ranks,
+        get_world_group().local_rank,
+        backend,
+        use_message_queue_broadcaster=False,
+        group_name="eh_proj_tp_group",
+    )
 
 def initialize_local_world_group(backend) -> None:
     # Get world size and rank. Ensure some consistencies.
@@ -610,6 +639,8 @@ def get_o_proj_tp_group() -> GroupCoordinator:
 def get_o_proj_dp_group() -> GroupCoordinator:
     return _O_PROJ_DP
 
+def get_eh_proj_tp_group() -> GroupCoordinator:
+    return _EH_PROJ_TP
 
 def get_local_world_group() -> GroupCoordinator:
     return _LOCAL_WORLD
