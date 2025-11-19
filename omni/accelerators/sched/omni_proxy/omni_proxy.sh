@@ -20,7 +20,10 @@ omni_proxy_prefill_max_num_seqs="32"
 omni_proxy_decode_max_num_seqs="32"
 omni_proxy_prefill_starvation_timeout="400"
 omni_proxy_schedule_algo="default"
+prefill_pod_size="1"
+decode_pod_size="1"
 stream_ops="off"
+omni_proxy_max_tokens_weight=""
 
 dry_run=false
 stop=false
@@ -44,11 +47,14 @@ print_help() {
     echo "  --omni-proxy-pd-policy <policy> sequential or parallel (default: sequential)"
     echo "  --omni-proxy-model-path <path>  Path to model directory (default: unset)"
     echo "  --omni-proxy-max-batch-num-token <N>      max_batch_num_token (default: 32000)"
+    echo "  --omni-proxy-max-tokens-weight <N>        max_tokens_weight coefficient (default: 0)"
     echo "  --stream-ops <add|set_opt|off>             Set stream_ops directive (default: off), set add to enforce turning on streaming and stream_options, set set_opt to only turn on stream_options when streaming is on"
     echo "  --omni-proxy-schedule-algo <algo>       default or earliest_batch (default: default)"
     echo "  --omni-proxy-prefill-max-num-seqs <N>      prefill_max_num_seqs (default: 32)"
     echo "  --omni-proxy-decode-max-num-seqs <N>       decode_max_num_seqs (default: 32)"
     echo "  --omni-proxy-prefill-starvation-timeout <N> prefill_starvation_timeout (default: 400)"
+    echo "  --prefill-pod-size <N>          Number of machines per prefill instance (default: 1)"
+    echo "  --decode-pod-size <N>           Number of machines per decode instance (default: 1)"
     echo "  --dry-run                       Only generate nginx config, do not start nginx"
     echo "  --stop                          Stop nginx"
     echo "  --reload                        Reload nginx config without restarting"
@@ -122,6 +128,10 @@ while [[ $# -gt 0 ]]; do
             omni_proxy_max_batch_num_token="$2"
             shift 2
             ;;
+        --omni-proxy-max-tokens-weight)
+            omni_proxy_max_tokens_weight="$2"
+            shift 2
+            ;;
         --omni-proxy-prefill-max-num-seqs)
             omni_proxy_prefill_max_num_seqs="$2"
             shift 2
@@ -132,6 +142,14 @@ while [[ $# -gt 0 ]]; do
             ;;
         --omni-proxy-prefill-starvation-timeout)
             omni_proxy_prefill_starvation_timeout="$2"
+            shift 2
+            ;;
+        --prefill-pod-size)
+            prefill_pod_size="$2"
+            shift 2
+            ;;
+        --decode-pod-size)
+            decode_pod_size="$2"
             shift 2
             ;;
         --stream-ops)
@@ -284,6 +302,8 @@ function gen_access_log() {
         'decoded_tks:\"\$decoded_tks\",'
         'max_tks:\"\$max_tks\",'
         'max_match:\"\$max_match\",'
+        'prefill_idx:\"\$prefill_idx\",'
+        'decode_idx:\"\$decode_idx\",'
         'rcved:\"\$rcved\",'
         'cont_rcved:\"\$cont_rcved\",'
         'tknized:\"\$tknized\",'
@@ -322,6 +342,11 @@ function generate_nginx_conf() {
     local omni_proxy_schedule_algo_directive=""
     if [[ -n "$omni_proxy_schedule_algo" ]]; then
         omni_proxy_schedule_algo_directive="            omni_proxy_schedule_algo $omni_proxy_schedule_algo;"
+    fi
+
+    local omni_proxy_max_tokens_weight_directive=""
+    if [[ -n "$omni_proxy_max_tokens_weight" ]]; then
+        omni_proxy_max_tokens_weight_directive="            omni_proxy_max_tokens_weight $omni_proxy_max_tokens_weight;"
     fi
 
     cat > "$nginx_conf_file" <<EOF
@@ -368,6 +393,7 @@ $(gen_upstream_block "decode_endpoints" "$decode_endpoints")
 
         location ~ ^/v1(/chat)?/completions$ {
             set_request_id on;
+            set_trace_headers_force off;
             omni_proxy decode_endpoints;
             stream_ops $stream_ops;
             omni_proxy_pd_policy $omni_proxy_pd_policy;
@@ -375,7 +401,10 @@ $(gen_upstream_block "decode_endpoints" "$decode_endpoints")
             omni_proxy_prefill_max_num_seqs $omni_proxy_prefill_max_num_seqs;
             omni_proxy_decode_max_num_seqs $omni_proxy_decode_max_num_seqs;
             omni_proxy_prefill_starvation_timeout $omni_proxy_prefill_starvation_timeout;
+            prefill_pod_size $prefill_pod_size;
+            decode_pod_size $decode_pod_size;
 ${omni_proxy_schedule_algo_directive}
+${omni_proxy_max_tokens_weight_directive}
 EOF
 
     if [[ -n "$omni_proxy_model_path" ]]; then

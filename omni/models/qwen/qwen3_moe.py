@@ -26,6 +26,7 @@ from typing import Any, Optional, Union, List, Tuple
 
 import torch
 import torch_npu
+import torch.distributed as dist
 from torch import nn
 from transformers import PretrainedConfig
 from vllm.attention import Attention, AttentionMetadata
@@ -361,8 +362,15 @@ class Qwen3MoeDecoderLayer(nn.Module):
         if isinstance(attn_metadata, dict):
             attn_metadata = attn_metadata[next(iter(attn_metadata))]
         is_prefill = attn_metadata is None or not attn_metadata.is_pd_seperate_d
-        if is_prefill:
+        if is_prefill and model_extra_config.operator_opt_config.enable_mlp_seq_split:
             local_length = hidden_states.shape[0]
+            reduce_length = torch.tensor(local_length, dtype=torch.int64, device="npu")
+            dist.all_reduce(reduce_length, op=dist.ReduceOp.MAX, async_op=False)
+            global_max_length = reduce_length.item()
+            pad_size = global_max_length - local_length
+            hidden_states = torch.nn.functional.pad(
+                hidden_states, (0, 0, 0, pad_size)
+            )
             hidden_states_list = hidden_states.split(SEQ_SPLIT_LENGTH)
             hidden_states_out = []
             for i in range(len(hidden_states_list)):
@@ -492,6 +500,15 @@ class Qwen3MoeModel(nn.Module):
             ### The weight_scale often has shape (n,1)
             if 'weight_scale' in name:
                 loaded_weight = loaded_weight.view(-1)
+
+            num_mtp_layers = getattr(self.config, "num_nextn_predict_layers", 0)
+
+            if self.config.architectures[0] == "Qwen3MoeForCausalLM" and num_mtp_layers > 0:
+                mtp_prefix = [f"layers.{self.config.num_hidden_layers+layer_idx}" for layer_idx in range(num_mtp_layers)]
+
+                if name.startswith(tuple(mtp_prefix)):
+                    continue
+
             for (param_name, weight_name, shard_id) in stacked_params_mapping:
 
                 if weight_name not in name:
@@ -518,6 +535,8 @@ class Qwen3MoeModel(nn.Module):
 
                     if is_pp_missing_parameter(name, self):
                         continue
+                    if name not in params_dict:
+                        continue
                     param = params_dict[name]
                     weight_loader = param.weight_loader
                     weight_loader(param,
@@ -529,6 +548,8 @@ class Qwen3MoeModel(nn.Module):
                 else:
 
                     if is_pp_missing_parameter(name, self):
+                        continue
+                    if name not in params_dict:
                         continue
                     param = params_dict[name]
                     weight_loader = getattr(param, "weight_loader",

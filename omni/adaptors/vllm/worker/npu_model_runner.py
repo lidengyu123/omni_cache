@@ -125,23 +125,27 @@ class NPUModelRunner(GPUModelRunner):
             self.use_rejection_sampler = vllm_config.additional_config.get("use_rejection_sampler", False)
             self.use_penalty = vllm_config.additional_config.get("use_penalty", False)
             self.topk = vllm_config.additional_config.get("rejection_sampler_topk", -1)
+            self.total_step = vllm_config.additional_config.get("multi_step", 1)
         else:
             self.use_rejection_sampler = False
             self.use_penalty = False
             self.topk = -1
+            self.total_step = 1
+        self.curr_step = 0
         num_tokens_per_reqs_decode = 1 if not self.use_spec_decode else (1 + self.speculative_config.num_speculative_tokens)
         self.num_tokens_per_reqs_decode = num_tokens_per_reqs_decode
         self.decode_max_num_tokens = self.max_num_reqs * self.num_tokens_per_reqs_decode
-        if self.use_spec_decode:
-            from omni.adaptors.vllm.sample.sampler import AscendSamplerV1 as NewAscendSamplerV1
-            from omni.adaptors.vllm.sample.validator import SimpleValidator, SparseRejectionSamplerValidator
-            
-            self.sampler = NewAscendSamplerV1(self)
-            self.rejection_sampler = SimpleValidator(self) if not self.use_rejection_sampler else SparseRejectionSamplerValidator(self.sampler, self.topk, self.decode_max_num_tokens)
-            self.drafter = PostDrafter(vllm_config, device, self)
-        else:
-            from omni.adaptors.vllm.sample.sampler import AscendSamplerV1 as NewAscendSamplerV1
-            self.sampler = NewAscendSamplerV1(self)
+        if get_pp_group().is_last_rank:
+            if self.use_spec_decode:
+                from omni.adaptors.vllm.sample.sampler import AscendSamplerV1 as NewAscendSamplerV1
+                from omni.adaptors.vllm.sample.validator import SimpleValidator, SparseRejectionSamplerValidator
+                
+                self.sampler = NewAscendSamplerV1(self)
+                self.rejection_sampler = SimpleValidator(self) if not self.use_rejection_sampler else SparseRejectionSamplerValidator(self.sampler, self.topk, self.decode_max_num_tokens)
+                self.drafter = PostDrafter(vllm_config, device, self)
+            else:
+                from omni.adaptors.vllm.sample.sampler import AscendSamplerV1 as NewAscendSamplerV1
+                self.sampler = NewAscendSamplerV1(self)
 
         self._init_graph_options()
 
@@ -174,13 +178,30 @@ class NPUModelRunner(GPUModelRunner):
              (self.model_config.max_model_len + self.block_size - 1) // self.block_size),
             dtype=np.int32)
 
-        # cu_num_draft_tokens : self.max_num_reqs
-        # logits_indices : self.decode_max_num_tokens
-        # target_logits_indices : self.max_num_reqs
-        # bonus_logits_indices : self.max_num_reqs
-        self.buffer_spec_metadata = torch.zeros(
-            self.max_num_reqs + self.decode_max_num_tokens + self.max_num_reqs + self.max_num_reqs,
-            dtype=torch.int32, device=self.device,
+        self.cu_num_draft_tokens = torch.zeros(
+            self.max_num_reqs, dtype=torch.int32, device=self.device,
+        )
+        self.logits_indices = torch.zeros(
+            self.decode_max_num_tokens, dtype=torch.int32, device=self.device,
+        )
+        self.target_logits_indices = torch.zeros(
+            self.decode_max_num_tokens, dtype=torch.int32, device=self.device,
+        )
+        self.bonus_logits_indices = torch.zeros(
+            self.max_num_reqs, dtype=torch.int32, device=self.device,
+        )
+
+        self.cu_num_draft_tokens_cpu = torch.zeros(
+            self.max_num_reqs, dtype=torch.int32, pin_memory=is_pin_memory_available(),
+        )
+        self.logits_indices_cpu = torch.zeros(
+            self.decode_max_num_tokens, dtype=torch.int32, pin_memory=is_pin_memory_available(),
+        )
+        self.target_logits_indices_cpu = torch.zeros(
+            self.decode_max_num_tokens, dtype=torch.int32, pin_memory=is_pin_memory_available(),
+        )
+        self.bonus_logits_indices_cpu = torch.zeros(
+            self.max_num_reqs, dtype=torch.int32, pin_memory=is_pin_memory_available(),
         )
 
         self.attn_mask = None
@@ -193,12 +214,13 @@ class NPUModelRunner(GPUModelRunner):
         self.drafter_mark_static = False
         self.dummy_drafter_mark_static = False
 
-        self.total_step = 1
-        self.curr_step = 0
         self.arange_npu = torch.arange(max(self.max_num_reqs + 1, self.max_model_len, self.max_num_tokens),
                                        dtype=torch.int64,
                                        device=self.device)
-
+        self.arange_npu_int32 = torch.arange(max(self.max_num_reqs + 1, self.max_model_len, self.max_num_tokens),
+                                             dtype=torch.int32,
+                                             device=self.device)
+        
         self.omni_cache = None
         rank = get_tensor_model_parallel_rank()
         self.training_data_save_path = os.environ.get('TRAINING_DATA_SAVE_PATH', "")
@@ -212,6 +234,8 @@ class NPUModelRunner(GPUModelRunner):
             else:
                 self.save_hidden_states = True
 
+        if model_extra_config.operator_opt_config.fa_quant and not self.vllm_config.model_config.use_mla:
+            self.kv_cache_dtype = torch.int8
 
     def _init_graph_options(self):
         from vllm.utils import supports_dynamo
@@ -228,16 +252,61 @@ class NPUModelRunner(GPUModelRunner):
             if self.decode_gear_list is None or len(self.decode_gear_list) == 0:
                 raise RuntimeError("When enable adaptive speculative decoding, decode_gear_list must be set.")
             self.max_batch_size = self.decode_gear_list[0]
+        self.is_pd_seperate_d = self.vllm_config.kv_transfer_config is not None and self.vllm_config.kv_transfer_config.kv_role == "kv_consumer"
+        self.is_hybrid_chunked_prefill_graph_mode = self.enable_torchair_graph_mode and not self.is_pd_seperate_d and \
+            not self.vllm_config.additional_config.get("enable_hybrid_graph_mode", False) and self.vllm_config.scheduler_config.enable_chunked_prefill
+        if self.is_hybrid_chunked_prefill_graph_mode:    
+            self.max_batch_size = self.max_num_tokens
 
         if self.decode_gear_list is None:
             self.decode_gear_list = []
             self.decode_gear_list.append(self.max_batch_size)
+
+    def _calc_spec_decode_metadata_same_num(
+        self,
+        num_draft_tokens,
+        cu_num_scheduled_tokens,
+    ) -> SpecDecodeMetadata:
+        if num_draft_tokens[0] == 0:
+            logits_indices = cu_num_scheduled_tokens - 1
+            self.logits_indices_cpu[:logits_indices.size] = torch.from_numpy(logits_indices)
+            self.logits_indices.copy_(self.logits_indices_cpu, non_blocking=True)
+            logits_indices = self.logits_indices[:logits_indices.size]
+            metadata = SpecDecodeMetadata(
+                draft_token_ids=torch.zeros((0,), dtype=self.input_ids.dtype, device=self.input_ids.device),
+                num_draft_tokens=num_draft_tokens.tolist(),
+                cu_num_draft_tokens=torch.zeros((cu_num_scheduled_tokens.size,), dtype=self.cu_num_draft_tokens.dtype, device=self.cu_num_draft_tokens.device),
+                target_logits_indices=logits_indices,
+                bonus_logits_indices=logits_indices,
+                logits_indices=logits_indices,
+            )
+        else:
+            # Decode Only
+            num_tokens = cu_num_scheduled_tokens[-1]
+            batch_size = cu_num_scheduled_tokens.size
+            input_ids = self.input_ids[:num_tokens]
+            target_range = self.arange_npu_int32[:num_draft_tokens[0]]
+            token_start_indices = self.arange_npu_int32[:batch_size] * (num_draft_tokens[0] + 1)
+            metadata = SpecDecodeMetadata(
+                draft_token_ids=input_ids.view(batch_size, -1)[:, 1:].reshape(-1),
+                num_draft_tokens=num_draft_tokens.tolist(),
+                cu_num_draft_tokens=self.arange_npu_int32[:batch_size] * num_draft_tokens[0] + num_draft_tokens[0],
+                target_logits_indices=(token_start_indices[:, None] + target_range[None, :]).reshape(-1),
+                bonus_logits_indices=token_start_indices + num_draft_tokens[0],
+                logits_indices=self.arange_npu_int32[:num_tokens],
+            )
+
+        return metadata
 
     def _calc_spec_decode_metadata(
         self,
         num_draft_tokens: np.ndarray,
         cu_num_scheduled_tokens: np.ndarray,
     ) -> SpecDecodeMetadata:
+        if (num_draft_tokens[0] == num_draft_tokens).all():
+            return self._calc_spec_decode_metadata_same_num(
+                num_draft_tokens, cu_num_scheduled_tokens,
+            )
         # Inputs:
         # cu_num_scheduled_tokens:  [  4, 104, 107, 207, 209]
         # num_draft_tokens:         [  3,   0,   2,   0,   1]
@@ -283,29 +352,21 @@ class NPUModelRunner(GPUModelRunner):
         # [0, 1, 2, 5, 6, 9]
         target_logits_indices += arange
 
-        # TODO: Optimize the CPU -> GPU copy.
-        cu_num_draft_tokens = torch.from_numpy(cu_num_draft_tokens)
-        logits_indices = torch.from_numpy(logits_indices)
-        target_logits_indices = torch.from_numpy(target_logits_indices)
-        bonus_logits_indices = torch.from_numpy(bonus_logits_indices)
+        # Adapt: Optimize the CPU -> NPU copy.
+        self.cu_num_draft_tokens_cpu[:cu_num_draft_tokens.size] = torch.from_numpy(cu_num_draft_tokens)
+        self.logits_indices_cpu[:logits_indices.size] = torch.from_numpy(logits_indices)
+        self.target_logits_indices_cpu[:target_logits_indices.size] = torch.from_numpy(target_logits_indices)
+        self.bonus_logits_indices_cpu[:bonus_logits_indices.size] = torch.from_numpy(bonus_logits_indices)
 
-        all_info = torch.cat(
-            [cu_num_draft_tokens, logits_indices, target_logits_indices, bonus_logits_indices]
-        )
-        self.buffer_spec_metadata[:all_info.numel()].copy_(all_info, non_blocking=True)
+        self.cu_num_draft_tokens.copy_(self.cu_num_draft_tokens_cpu, non_blocking=True)
+        self.logits_indices.copy_(self.logits_indices_cpu, non_blocking=True)
+        self.target_logits_indices.copy_(self.target_logits_indices_cpu, non_blocking=True)
+        self.bonus_logits_indices.copy_(self.bonus_logits_indices_cpu, non_blocking=True)
 
-        start_index = 0
-        end_index = cu_num_draft_tokens.numel()
-        cu_num_draft_tokens = self.buffer_spec_metadata[start_index:end_index]
-        start_index = end_index
-        end_index += logits_indices.numel()
-        logits_indices = self.buffer_spec_metadata[start_index:end_index]
-        start_index = end_index
-        end_index += target_logits_indices.numel()
-        target_logits_indices = self.buffer_spec_metadata[start_index:end_index]
-        start_index = end_index
-        end_index += bonus_logits_indices.numel()
-        bonus_logits_indices = self.buffer_spec_metadata[start_index:end_index]
+        cu_num_draft_tokens = self.cu_num_draft_tokens[:cu_num_draft_tokens.size]
+        logits_indices = self.logits_indices[:logits_indices.size]
+        target_logits_indices = self.target_logits_indices[:target_logits_indices.size]
+        bonus_logits_indices = self.bonus_logits_indices[:bonus_logits_indices.size]
 
         # Compute the draft token ids.
         # draft_token_indices:      [  1,   2,   3, 105, 106, 208]
@@ -399,16 +460,25 @@ class NPUModelRunner(GPUModelRunner):
         else:
             attn_state = AscendAttentionState.ChunkedPrefill
 
+        if self.is_hybrid_chunked_prefill_graph_mode and attn_state == AscendAttentionState.DecodeOnly:
+            attn_state = AscendAttentionState.ChunkedPrefill
+
         self.attn_state = attn_state
 
         # calculate max_batch_size and padding size
         graph_pad_size = 0
-        if self.enable_torchair_graph_mode and attn_state == AscendAttentionState.DecodeOnly and len(self.decode_gear_list) > 1:
-            self.max_batch_size = self._get_max_token_num(self.vllm_config.parallel_config.data_parallel_size > 1, num_reqs)
+        if self.enable_torchair_graph_mode and len(self.decode_gear_list) > 1:
+            if attn_state == AscendAttentionState.DecodeOnly:
+                self.max_batch_size = self._get_max_token_num(self.vllm_config.parallel_config.data_parallel_size > 1, num_reqs)
+            elif self.is_hybrid_chunked_prefill_graph_mode and attn_state ==  AscendAttentionState.ChunkedPrefill:
+                self.max_batch_size = self._get_closest_gear(num_input_tokens)
+
         if attn_state == AscendAttentionState.DecodeOnly:
             if total_num_scheduled_tokens > self.max_batch_size:
                 raise RuntimeError("num_reqs is bigger than max_batch_size")
             graph_pad_size = self.max_batch_size - total_num_scheduled_tokens
+        elif self.is_hybrid_chunked_prefill_graph_mode and attn_state == AscendAttentionState.ChunkedPrefill:
+            graph_pad_size = self.max_batch_size - total_num_scheduled_tokens    
         else:
             # The reduce_scatter in the TP communication domain after embedding, P goes through this
             graph_pad_size = _get_pad_size(num_input_tokens)
@@ -509,41 +579,52 @@ class NPUModelRunner(GPUModelRunner):
         cached_spec,
         accepted_num = 0
     ) -> torch.Tensor:
+        if isinstance(accepted_num, int):
+            assert accepted_num == 0
+            accepted_num = None
+
         token_each_reqs = 1
         if cached_spec is not None:
             token_each_reqs = 1 + len(cached_spec[0])
         num_reqs = self.input_batch.num_reqs
         total_num_scheduled_tokens = token_each_reqs*num_reqs
-
-        if isinstance(accepted_num, torch.Tensor):
-            positions[:total_num_scheduled_tokens] += torch.repeat_interleave(accepted_num, token_each_reqs) + 1
-        else:
-            positions[:total_num_scheduled_tokens] += 1
-
-        req_indices = torch.repeat_interleave(self.arange_npu[:num_reqs], token_each_reqs, dim=0)
-        for kv_cache_group_id, kv_cache_group_spec in enumerate(self.kv_cache_config.kv_cache_groups):
-            block_size = kv_cache_group_spec.kv_cache_spec.block_size
-            block_table: BlockTable = self.input_batch.block_table[kv_cache_group_id]
-            block_table_indices = (
-                req_indices * block_table.max_num_blocks_per_req +
-                positions[:total_num_scheduled_tokens] // block_size
-            )
-            block_table_cpu = block_table.get_device_tensor()
-            block_numbers = block_table_cpu.flatten()[block_table_indices]
-            block_offsets = positions[:total_num_scheduled_tokens] % block_size
-            block_table.slot_mapping[:total_num_scheduled_tokens] = block_numbers * block_size + block_offsets
-
+        first_kv_group = True
+        if len(self.kv_cache_config.kv_cache_groups) > 1:
+            backup_positions = positions.clone()
         for kv_cache_group_id, kv_cache_group_spec in enumerate(self.kv_cache_config.kv_cache_groups):
             block_size = kv_cache_group_spec.kv_cache_spec.block_size
             block_table: BlockTable = self.input_batch.block_table[kv_cache_group_id]
             first_layer_in_group = kv_cache_group_spec.layer_names[0]
             attn_metadata_i = attn_metadata[first_layer_in_group]
+            slot_mapping = block_table.slot_mapping
+            if kv_cache_group_spec.kv_cache_spec.use_mla:
+                seq_lens = attn_metadata_i.decode.seq_lens
+            else:
+                seq_lens = attn_metadata_i.seq_lens
+            if first_kv_group:
+                first_kv_group = False
+            else:
+                positions.copy_(backup_positions)
+
+            torch_npu.npu_advance_step_flashattn(
+                input_tokens=self.input_ids[:total_num_scheduled_tokens],
+                sampled_token_ids=cached_token.to(dtype=torch.int64),
+                spec_token=None if cached_spec is None else cached_spec.contiguous().to(dtype=torch.int64),
+                input_positions=positions[:total_num_scheduled_tokens],
+                seq_lens=seq_lens[:total_num_scheduled_tokens],
+                slot_mapping=slot_mapping[:total_num_scheduled_tokens],
+                block_tables=block_table.get_device_tensor()[:num_reqs].to(dtype=torch.int64),
+                accepted_num=accepted_num.to(dtype=torch.int64),
+                num_seqs=num_reqs,
+                num_queries=num_reqs, # for shape checking bug. num_queries has no actual effect
+                block_size=block_size)
+
             if kv_cache_group_spec.kv_cache_spec.use_mla:
                 attn_metadata_i.slot_mapping[:total_num_scheduled_tokens] = block_table.slot_mapping[:total_num_scheduled_tokens]
                 input_positions = positions[:total_num_scheduled_tokens]
                 attn_metadata_i.decode.input_positions[:total_num_scheduled_tokens] = input_positions
-                attn_metadata_i.decode.seq_lens[:total_num_scheduled_tokens] = (input_positions + 1).to(self.seq_lens.dtype)
-                cos, sin = self.model.model.layers[0].self_attn.rotary_emb.get_cos_sin(attn_metadata_i.decode.input_positions)
+                first_layer_ind = self.model.model.start_layer
+                cos, sin = self.model.model.layers[first_layer_ind].self_attn.rotary_emb.get_cos_sin(attn_metadata_i.decode.input_positions)
                 attn_metadata_i.decode.cos = cos
                 attn_metadata_i.decode.sin = sin
             else:
@@ -551,7 +632,6 @@ class NPUModelRunner(GPUModelRunner):
                 attn_metadata_i.slot_indices = torch.stack([attn_metadata_i.slot_mapping // block_size,
                     attn_metadata_i.slot_mapping % block_size], dim=1)
                 input_positions = positions[:total_num_scheduled_tokens]
-                attn_metadata_i.seq_lens[:total_num_scheduled_tokens] = (input_positions + 1).to(self.seq_lens.dtype)
                 if attn_metadata_i.attn_state == AscendAttentionState.PrefillNoCache:
                     attn_metadata_i.seq_lens_list = attn_metadata_i.seq_lens.tolist()
                 else:
@@ -559,19 +639,10 @@ class NPUModelRunner(GPUModelRunner):
             if kv_cache_group_id == 0:
                 self.full_attn_metadata = attn_metadata_i
 
-            if self.enable_torchair_graph_mode and self.attn_state == AscendAttentionState.DecodeOnly:
+            if (self.enable_torchair_graph_mode and self.attn_state == AscendAttentionState.DecodeOnly) or self.is_hybrid_chunked_prefill_graph_mode:
                 self.attn_metadata_builders[kv_cache_group_id].mark_static_for_attn_metadata(attn_metadata_i)
             for layer_name in kv_cache_group_spec.layer_names:
                 attn_metadata[layer_name] = attn_metadata_i
-
-        index = torch.argmin(torch.cat([cached_token, torch.full((num_reqs, 1), -1, device=self.device)], dim = 1), dim = 1) - 1
-        last_tokens = cached_token[torch.arange(num_reqs, device=self.device), index]
-        if token_each_reqs == 1:
-            self.input_ids[:num_reqs] = last_tokens.to(dtype=self.input_ids.dtype)
-        else:
-            input_ids_2d = self.input_ids.reshape(-1, token_each_reqs)
-            input_ids_2d[:num_reqs, 0] = last_tokens
-            input_ids_2d[:num_reqs, 1:] = cached_spec
 
         return attn_metadata, positions
 
@@ -621,15 +692,15 @@ class NPUModelRunner(GPUModelRunner):
             input_ids = None
         else:
             if graph_pad_size >= 0:
-                if attn_state == AscendAttentionState.DecodeOnly:
+                if attn_state == AscendAttentionState.DecodeOnly or (self.is_hybrid_chunked_prefill_graph_mode and attn_state == AscendAttentionState.ChunkedPrefill):
                     padding = torch.zeros(graph_pad_size, dtype=input_ids.dtype, device=input_ids.device)
                 else:
                     vocab_size = self.model_config.get_vocab_size()
                     padding = torch.randint(1, vocab_size, (graph_pad_size,), dtype=input_ids.dtype, device=input_ids.device)
                 input_ids = torch.cat([input_ids, padding])
-                
+
             inputs_embeds = None
-            
+
         model_kwargs["selected_indices"] = sample_indices if attn_state != AscendAttentionState.DecodeOnly else None
 
         start_fc = time.time()
@@ -648,7 +719,8 @@ class NPUModelRunner(GPUModelRunner):
                 self.planner.place_experts()
                 _GLOBAL_STEP = _GLOBAL_STEP + 1 if not is_prompt else 0
 
-            if self.enable_torchair_graph_mode and attn_state == AscendAttentionState.DecodeOnly:
+            if self.enable_torchair_graph_mode and attn_state == AscendAttentionState.DecodeOnly or \
+                (self.is_hybrid_chunked_prefill_graph_mode and attn_state == AscendAttentionState.ChunkedPrefill):
                 start_debug = time.time()
                 logger.debug("Start running compiled model.")
                 if not self.model_mark_static:
@@ -745,16 +817,10 @@ class NPUModelRunner(GPUModelRunner):
 
     def _prepare_kv_cache(self, scheduler_output):
         if scheduler_output.blocks_to_swap_in is not None and any(scheduler_output.blocks_to_swap_in):
-            blocks_to_swap_in = torch.tensor(scheduler_output.blocks_to_swap_in,
-                                             device="cpu",
-                                             dtype=torch.int64)
-            self.cache_engine.swap_in(blocks_to_swap_in)
+            self.cache_engine.swap_in(scheduler_output.blocks_to_swap_in)
 
         if scheduler_output.blocks_to_swap_out is not None and any(scheduler_output.blocks_to_swap_out):
-            blocks_to_swap_out = torch.tensor(scheduler_output.blocks_to_swap_out,
-                                              device="cpu",
-                                              dtype=torch.int64)
-            self.cache_engine.swap_out(blocks_to_swap_out)
+            self.cache_engine.swap_out(scheduler_output.blocks_to_swap_out)
 
     def save_tokens(
         self,
@@ -779,7 +845,7 @@ class NPUModelRunner(GPUModelRunner):
         scheduler_output: "SchedulerOutput",
         intermediate_tensors: Optional[IntermediateTensors] = None,
     ) -> Union[ModelRunnerOutput, IntermediateTensors]:
-        start = time.time()
+        start_0 = time.time()
 
         if self.save_token_ids:
             self.save_tokens(scheduler_output)
@@ -805,6 +871,16 @@ class NPUModelRunner(GPUModelRunner):
         finished_recving = set()
         loading_kv_failure = set()
         sampled_token_ids_list = []
+
+        cost_upd_states = time.time() - start_0
+        cost_proc_reqs = 0
+        cost_logits = 0
+        cost_bitmask = 0
+        cost_disc = 0
+        cost_sampler = 0
+        cost_drafter = 0
+        cost_device_output = 0
+
         for self.curr_step in range(self.total_step):
             start_1 = time.time()
             if not scheduler_output.total_num_scheduled_tokens:
@@ -823,6 +899,17 @@ class NPUModelRunner(GPUModelRunner):
                         sampled_tokens, spec_tokens_tensor, accepted_num)
             hidden_states, raw_hidden_states, input_ids, temp_finished_sending, temp_finished_recving = self._execute_model(scheduler_output,
                                                    attn_metadata, graph_pad_size, sample_indices, positions, intermediate_tensors)
+            if temp_finished_sending is not None:
+                finished_sending.update(temp_finished_sending)
+            if temp_finished_recving is not None:
+                finished_recving.update(temp_finished_recving)
+            tmp_loading_kv_failure = self.get_loading_kv_failure_req_ids()
+            if tmp_loading_kv_failure is not None:
+                loading_kv_failure.update(tmp_loading_kv_failure)
+
+            if not get_pp_group().is_last_rank:
+                return hidden_states
+
             sampling_metadata = self.input_batch.sampling_metadata
             if self.curr_step == 0:
                 self.sampler.prepare_cache(scheduler_output.scheduled_new_reqs, self.input_batch.req_ids, sampling_metadata, self.input_batch)
@@ -909,7 +996,7 @@ class NPUModelRunner(GPUModelRunner):
             else:
                 spec_tokens_tensor = self.drafter.propose(
                     num_tokens=input_ids.numel(),
-                    positions=positions,
+                    positions=positions.clone(),
                     kv_caches=self.kv_caches,
                     attn_metadata=attn_metadata,
                     previous_hidden_states=raw_hidden_states,
@@ -931,48 +1018,45 @@ class NPUModelRunner(GPUModelRunner):
             if has_kv_transfer_group():
                 get_kv_transfer_group().clear_connector_metadata()
 
-            cost_upd_states = start_1 - start
-            cost_proc_reqs = start_2 - start_1
-            cost_logits = start_3 - start_2
-            cost_bitmask = start_4 - start_3
-            cost_disc = start_5 - start_4
-            cost_sampler = start_6 - start_5
-            cost_drafter = start_7 - start_6
-            cost_output = time.time() - start_7
-            cost = cost_upd_states + cost_proc_reqs + cost_logits + cost_bitmask + cost_sampler + cost_disc + cost_drafter + cost_output
-            logger.info(f" ***** execute model cost:{cost:.6f}="
-                        f"{cost_upd_states:.6f}+{cost_proc_reqs:.6f}+{cost_logits:.6f}+{cost_bitmask:.6f}"
-                        f"+{cost_disc:.6f}+{cost_sampler:.6f}+{cost_drafter:.6f}+{cost_output:.6f}")
+            start_8 = time.time()
+            cost_proc_reqs += start_2 - start_1
+            cost_logits += start_3 - start_2
+            cost_bitmask += start_4 - start_3
+            cost_disc += start_5 - start_4
+            cost_sampler += start_6 - start_5
+            cost_drafter += start_7 - start_6
+            cost_device_output += start_8 - start_7
+
+        start_9 = time.time()
 
         spec_token_ids = None if spec_tokens_tensor is None else self.rejection_sampler.parse_output(
             spec_tokens_tensor,
             self.input_batch.vocab_size,
         )
 
+        sampled_token_ids_tensor = torch.cat(sampled_token_ids_list, dim=1)
+        if spec_tokens_tensor is not None:
+            cached_sampled_token_ids = self.rejection_sampler.parse_output(
+                sampled_token_ids_tensor,
+                self.input_batch.vocab_size,
+            )
+        else:
+            cached_sampled_token_ids = sampled_token_ids_tensor.tolist()
+
         logprobs_tensors = sampler_output.logprobs_tensors
         logprobs_lists = logprobs_tensors.tolists() if logprobs_tensors is not None else None
-        for sampled_token_ids in sampled_token_ids_list:
-            max_gen_len = sampled_token_ids.shape[-1]
-            if max_gen_len == 1:
-                # No spec decode tokens.
-                valid_sampled_token_ids = sampled_token_ids.tolist()
-            else:
-                # Includes spec decode tokens.
-                # [[bonus,b_forward], [forward], [bonus,b_forward], [bonus,b_forward],..]
-                valid_sampled_token_ids = self.rejection_sampler.parse_output(
-                    sampled_token_ids,
-                    self.input_batch.vocab_size,
-                )
-            if cached_sampled_token_ids is None:
-                cached_sampled_token_ids = valid_sampled_token_ids
-            else:
-                _ = [x.extend(y) for x, y in zip(cached_sampled_token_ids, valid_sampled_token_ids)]
 
         # Mask out the sampled tokens that should not be sampled.
         for i in discard_sampled_tokens_req_indices:
             cached_sampled_token_ids[i].clear()
             if spec_token_ids is not None:
                 spec_token_ids[i].clear()
+
+        cost_output = time.time() - start_9
+        cost = cost_upd_states + cost_proc_reqs + cost_logits + cost_bitmask + cost_sampler + cost_disc + cost_drafter + cost_device_output + cost_output
+        logger.info(f" ***** execute model cost:{cost:.6f}="
+                    f"{cost_upd_states:.6f}+{cost_proc_reqs:.6f}+{cost_logits:.6f}+{cost_bitmask:.6f}"
+                    f"+{cost_disc:.6f}+{cost_sampler:.6f}+{cost_drafter:.6f}+{cost_device_output:.6f}+{cost_output:.6f}")
 
         return ModelRunnerOutput(
             req_ids=self.input_batch.req_ids,
@@ -997,11 +1081,12 @@ class NPUModelRunner(GPUModelRunner):
         if get_pp_group().is_first_rank:
             intermediate_tensors = None
         else:
+            intermediate_num_tokens = num_tokens // get_tensor_model_parallel_world_size() if get_pp_group().world_size > 1 else num_tokens
             if self.intermediate_tensors is None:
                 self.intermediate_tensors = self.model.make_empty_intermediate_tensors(
-                    batch_size=num_tokens, dtype=self.dtype, device=self.device)
+                    batch_size=intermediate_num_tokens, dtype=self.dtype, device=self.device)
             intermediate_tensors = IntermediateTensors({
-                k: v[:num_tokens] for k, v in self.intermediate_tensors.items()
+                k: v[:intermediate_num_tokens] for k, v in self.intermediate_tensors.items()
             })
 
         positions = self.mrope_positions[:, :num_tokens] if self.uses_mrope else self.positions[:num_tokens]
@@ -1021,7 +1106,7 @@ class NPUModelRunner(GPUModelRunner):
                 else:
                     hidden_states = forward_results
                     raw_hidden_states = forward_results
-                if self.use_spec_decode:
+                if self.use_spec_decode and get_pp_group().is_last_rank:
                     self.drafter.propose(
                         num_tokens=num_tokens,
                         positions=positions,
@@ -1050,6 +1135,9 @@ class NPUModelRunner(GPUModelRunner):
             input_ids, positions = fake_input, fake_positions
         self.attn_state = AscendAttentionState.DecodeOnly
 
+        if self.is_hybrid_chunked_prefill_graph_mode:
+            self.attn_state = AscendAttentionState.ChunkedPrefill
+
         # Build dummy attn_metadata
         attn_metadata = {}
         for kv_cache_group_id, kv_cache_group_spec in enumerate(self.kv_cache_config.kv_cache_groups):
@@ -1076,46 +1164,47 @@ class NPUModelRunner(GPUModelRunner):
         }
         with set_forward_context(attn_metadata, self.vllm_config):
             use_compile = self.enable_torchair_graph_mode
-            if use_compile:
-                logger.debug("Start running dummy compiled model.")
-                if not self.dummy_model_mark_static:
-                    if isinstance(self.model, GraphCompileConfiguration):
-                        self.model.mark_static_for_graph(input_ids, positions, attn_metadata, self.kv_caches)
-                    else:
-                        mark_static_for_graph_default(input_ids, inputs_embeds, positions, self.kv_caches)
-                    self.dummy_model_mark_static = True
-            else:
-                logger.debug("Start running dummy eager model.")
-            forward_results = self.model(
-                input_ids=input_ids,
-                positions=positions,
-                intermediate_tensors=intermediate_tensors,
-                inputs_embeds=inputs_embeds,
-                **model_kwargs
-            )
-            if isinstance(forward_results, tuple):
-                raw_hidden_states, hidden_states = forward_results
-            else:
-                hidden_states = forward_results
-                raw_hidden_states = forward_results
-            if self.use_spec_decode:
-                self.drafter.prepare_dummy_input(input_ids)
-                self.drafter.propose(
-                    num_tokens=input_ids.numel(),
+            for _ in range(self.total_step):
+                if use_compile:
+                    logger.debug("Start running dummy compiled model.")
+                    if not self.dummy_model_mark_static:
+                        if isinstance(self.model, GraphCompileConfiguration):
+                            self.model.mark_static_for_graph(input_ids, positions, attn_metadata, self.kv_caches)
+                        else:
+                            mark_static_for_graph_default(input_ids, inputs_embeds, positions, self.kv_caches)
+                        self.dummy_model_mark_static = True
+                else:
+                    logger.debug("Start running dummy eager model.")
+                forward_results = self.model(
+                    input_ids=input_ids,
                     positions=positions,
-                    kv_caches=self.kv_caches,
-                    attn_metadata=attn_metadata,
-                    previous_hidden_states=raw_hidden_states,
-                    last_accepted_index=None,
-                    sample_indices=None,
+                    intermediate_tensors=intermediate_tensors,
+                    inputs_embeds=inputs_embeds,
+                    **model_kwargs
                 )
+                if isinstance(forward_results, tuple):
+                    raw_hidden_states, hidden_states = forward_results
+                else:
+                    hidden_states = forward_results
+                    raw_hidden_states = forward_results
+                if self.use_spec_decode and get_pp_group().is_last_rank:
+                    self.drafter.prepare_dummy_input(input_ids)
+                    self.drafter.propose(
+                        num_tokens=input_ids.numel(),
+                        positions=positions,
+                        kv_caches=self.kv_caches,
+                        attn_metadata=attn_metadata,
+                        previous_hidden_states=raw_hidden_states,
+                        last_accepted_index=None,
+                        sample_indices=None,
+                    )
         return hidden_states
 
     def profile_run(self) -> None:
         if self.vllm_config.kv_transfer_config is not None and self.vllm_config.kv_transfer_config.kv_role == "kv_consumer" \
-            and not model_extra_config.parall_config.enable_attn_ffn_disaggregation:
+            and not model_extra_config.task_config.enable_attn_ffn_disaggregation:
             hidden_states = self._dummy_run(self.max_batch_size * get_dp_group().world_size)
-        elif model_extra_config.parall_config.enable_attn_ffn_disaggregation:
+        elif model_extra_config.task_config.enable_attn_ffn_disaggregation:
             hidden_states = self._dummy_run(self.max_num_reqs)
         else:
             hidden_states = self._dummy_run(self.max_num_tokens)
@@ -1130,6 +1219,8 @@ class NPUModelRunner(GPUModelRunner):
 
         with DeviceMemoryProfiler() if not int(os.getenv("NO_NPU_MOCK", "0")) else nullcontext() as m:  # noqa: SIM117
             self.model = get_model(vllm_config=self.vllm_config)
+            if hasattr(self.model, "process_weights_after_loading") and callable(getattr(self.model, "process_weights_after_loading")):
+                self.model.process_weights_after_loading()
             if self.lora_config:
                 self.model = self.load_lora_model(self.model, self.model_config, self.scheduler_config,
                                                   self.lora_config, self.device)

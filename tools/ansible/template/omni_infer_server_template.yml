@@ -181,7 +181,6 @@
       KV_PARALLEL_SIZE=$((PREFILL_POD_NUM + 1))
       export ENDPOINT_PORT={{hostvars[inventory_hostname].api_port | int + 100}}
       KV_EVENTS_CONFIG='{"enable_kv_cache_events":true,"publisher":"zmq","topic":"kv-events","endpoint":"tcp://*:'${ENDPOINT_PORT}'"}'
-      MODEL_EXTRA_CFG_PATH="/workspace/omniinfer/tests/test_config/test_config_prefill.json"
       if [ ${USE_OMNI_PROXY} = "1" ]; then
         EXTRA_ARGS="--max-num-batched-tokens 30000 --enforce-eager --enable-expert-parallel --disable-log-requests --max-num-seqs 16 --kv-events-config ${KV_EVENTS_CONFIG}"
       else
@@ -248,7 +247,6 @@
         --kv-engine-id ${KV_RANK} \
         --kv-parallel-size ${DECODE_TENSOR_PARALLEL_SIZE} \
         --kv-connector ${KV_CONNECTOR} \
-        --model-extra-cfg-path ${MODEL_EXTRA_CFG_PATH} \
         --gpu-util ${GPU_UTIL} \
         --additional-config "$ADDITIONAL_CONFIG" \
         --vllm-enable-mc2 ${VLLM_ENABLE_MC2} \
@@ -280,7 +278,6 @@
           [{{ key }}]={{ value }}{% if not loop.last %} {% endif %}
           {% endfor %}
       )
-      MODEL_EXTRA_CFG_PATH="/workspace/omniinfer/tests/test_config/test_config_decode.json"
       EXTRA_ARGS='--enable-expert-parallel --disable-log-requests --max-num-seqs 32 --no-enable-prefix-caching'
       GPU_UTIL=0.92
       ADDITIONAL_CONFIG='{"graph_model_compile_config": {"level":1},"enable_omni_placement":true,"omni_placement_config":{"pattern_path":"../../omni/accelerators/placement/patterns/base_patterns/DSV3_baseline_32_devices_58_MoE_Layers.npy","max_moe_layer_num":58,"enable_dynamic":true,"max_redundant_per_expert":1,"max_redundant_per_rank":0,"enable_rank_round_robin":true,"enable_dump":false,"dump_dir":"/home/profiling/dump_data"}}'
@@ -325,7 +322,6 @@
         --kv-engine-id ${PREFILL_POD_NUM} \
         --kv-parallel-size ${DECODE_TENSOR_PARALLEL_SIZE} \
         --kv-connector ${KV_CONNECTOR} \
-        --model-extra-cfg-path ${MODEL_EXTRA_CFG_PATH} \
         --gpu-util ${GPU_UTIL} \
         --additional-config "$ADDITIONAL_CONFIG" \
         --vllm-enable-mc2 ${VLLM_ENABLE_MC2} \
@@ -370,6 +366,7 @@
           --decode-endpoints "$decode_result" \
           --log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_error.log \
           --log-level notice \
+          --access-log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_access.log \
           --core-num 4 \
           --start-core-index 16 \
           --omni-proxy-pd-policy sequential \
@@ -385,6 +382,7 @@
           --decode-servers-list "$decode_result" \
           --log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_error.log \
           --log-level notice \
+          --access-log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_access.log \
           --core-num 4 \
           --start-core-index 16 \
           --prefill-lb-sdk ${PREFILL_LB_SDK} \
@@ -535,12 +533,12 @@
       {{ docker_exec_cmd }}
       -e KV_CONNECTOR=$KV_CONNECTOR
       $DOCKER_NAME_P
-      /bin/bash -c '. ~/.bashrc && cd /workspace/omniinfer/infer_engines && git config --global --add safe.directory /workspace/omniinfer/infer_engines/vllm && cd vllm && git checkout -f && cd .. && bash bash_install_code.sh && pip uninstall vllm -y && pip uninstall omni_infer -y && cd vllm && SETUPTOOLS_SCM_PRETEND_VERSION=0.9.0 VLLM_TARGET_DEVICE=empty pip install -e . --no-deps --no-build-isolation && cd ../../ && pip install -e . --no-deps --no-build-isolation && pip uninstall numpy -y && pip install numpy==1.26 --no-deps --no-build-isolation > ${LOG_PATH}/{{ inventory_hostname }}/pip.log && [ "${KV_CONNECTOR}" != "LMCacheConnectorV1" ] || { source ~/.bashrc && cd /workspace/omniinfer/omni/adaptors/lmcache/script && bash install.sh &> ${LOG_PATH}/install.log;}'
+      /bin/bash -c '. ~/.bashrc && cd /workspace/omniinfer/infer_engines && git config --global --add safe.directory /workspace/omniinfer/infer_engines/vllm && cd vllm && git checkout -f && cd .. && bash bash_install_code.sh && pip uninstall vllm -y && pip uninstall omni_infer -y && cd vllm && SETUPTOOLS_SCM_PRETEND_VERSION=0.9.0 VLLM_TARGET_DEVICE=empty pip install -e . --no-deps --no-build-isolation && cd ../../ && pip install -e . --no-deps --no-build-isolation --no-deps > ${LOG_PATH}/{{ inventory_hostname }}/pip.log && [ "${KV_CONNECTOR}" != "LMCacheConnectorV1" ] || { source ~/.bashrc && cd /workspace/omniinfer/omni/adaptors/lmcache/script && bash install.sh &> ${LOG_PATH}/install.log;}'
     docker_update_decode_code_cmd: >
       {{ docker_exec_cmd }}
       -e KV_CONNECTOR=$KV_CONNECTOR
       $DOCKER_NAME_D
-      /bin/bash -c '. ~/.bashrc && cd /workspace/omniinfer/infer_engines && git config --global --add safe.directory /workspace/omniinfer/infer_engines/vllm && cd vllm && git checkout -f && cd .. && bash bash_install_code.sh && pip uninstall vllm -y && pip uninstall omni_infer -y && cd vllm && SETUPTOOLS_SCM_PRETEND_VERSION=0.9.0 VLLM_TARGET_DEVICE=empty pip install -e . --no-deps --no-build-isolation && cd ../../ && pip install -e . --no-deps --no-build-isolation && pip uninstall numpy -y && pip install numpy==1.26 --no-deps --no-build-isolation > ${LOG_PATH}/{{ inventory_hostname }}/pip.log && [ "${KV_CONNECTOR}" != "LMCacheConnectorV1" ] || { source ~/.bashrc && cd /workspace/omniinfer/omni/adaptors/lmcache/script && bash install.sh &> ${LOG_PATH}/install.log;}'
+      /bin/bash -c '. ~/.bashrc && cd /workspace/omniinfer/infer_engines && git config --global --add safe.directory /workspace/omniinfer/infer_engines/vllm && cd vllm && git checkout -f && cd .. && bash bash_install_code.sh && pip uninstall vllm -y && pip uninstall omni_infer -y && cd vllm && SETUPTOOLS_SCM_PRETEND_VERSION=0.9.0 VLLM_TARGET_DEVICE=empty pip install -e . --no-deps --no-build-isolation && cd ../../ && pip install -e . --no-deps --no-build-isolation --no-deps > ${LOG_PATH}/{{ inventory_hostname }}/pip.log && [ "${KV_CONNECTOR}" != "LMCacheConnectorV1" ] || { source ~/.bashrc && cd /workspace/omniinfer/omni/adaptors/lmcache/script && bash install.sh &> ${LOG_PATH}/install.log;}'
     docker_start_etcd_cmd: >
       {{ docker_exec_cmd }}
       -e KV_CONNECTOR=$KV_CONNECTOR

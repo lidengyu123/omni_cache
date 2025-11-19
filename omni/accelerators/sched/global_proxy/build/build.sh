@@ -25,9 +25,9 @@ fi
 
 cp SOURCES/global_proxy.tar.gz $RPMBUILD/SOURCES/
 cp SOURCES/nginx-${NGINX_VERSION}.tar.gz $RPMBUILD/SOURCES/
-cp SPECS/omni-proxy.spec $RPMBUILD/SPECS/
+cp SPECS/global-proxy.spec $RPMBUILD/SPECS/
 
-rpmbuild --define "_topdir $RPMBUILD" --define "debug_package %{nil}" -ba $RPMBUILD/SPECS/omni-proxy.spec
+rpmbuild --define "_topdir $RPMBUILD" --define "debug_package %{nil}" -ba $RPMBUILD/SPECS/global-proxy.spec
 
 ARCH=$(uname -m)
 echo "RPM Packages has been built in $RPMBUILD/RPMS/$ARCH/"

@@ -574,7 +574,7 @@ static void update_prefill_weights(omni_req_group_t *group)
         }
         omni_req_t *req = omni_info_to_req(info);
         ngx_log_error(NGX_LOG_INFO, ngx_cycle->log, 0,
-                      "[Prefill-Sort] Order %ui: slot=%ui tokens=%ui weight=%.2f",
+                      "[Prefill-Sort] Order %uD: slot=%uD tokens=%uD weight=%.2f",
                       idx,
                       info->slot_index,
                       req->metrics.prompt_num_tokens,
@@ -582,7 +582,7 @@ static void update_prefill_weights(omni_req_group_t *group)
     }
 }
 
-static void update_decode_weights(omni_req_group_t *group)
+static void update_decode_weights(omni_req_group_t *group, uint32_t max_tokens_weight)
 {
     uint32_t max_total_tokens = 1;
 
@@ -590,8 +590,8 @@ static void update_decode_weights(omni_req_group_t *group)
         omni_req_info_t *info = &group->requests[i];
         if (!info->in_use) continue;
         omni_req_t *req = omni_info_to_req(info);
-        if ((req->metrics.prompt_num_tokens + req->metrics.max_tokens) > max_total_tokens) {
-            max_total_tokens = req->metrics.prompt_num_tokens + req->metrics.max_tokens;
+        if ((req->metrics.prompt_num_tokens + max_tokens_weight * req->metrics.max_tokens) > max_total_tokens) {
+            max_total_tokens = req->metrics.prompt_num_tokens + max_tokens_weight * req->metrics.max_tokens;
         }
     }
 
@@ -599,7 +599,7 @@ static void update_decode_weights(omni_req_group_t *group)
         omni_req_info_t *info = &group->requests[i];
         if (!info->in_use) continue;
         omni_req_t *req = omni_info_to_req(info);
-        info->weight = ((double)req->metrics.prompt_num_tokens + (double)req->metrics.max_tokens)/ max_total_tokens;
+        info->weight = ((double)req->metrics.prompt_num_tokens + (double)max_tokens_weight * (double)req->metrics.max_tokens)/ max_total_tokens;
     }
 
     omni_sort_compact_group(group);
@@ -611,12 +611,13 @@ static void update_decode_weights(omni_req_group_t *group)
         }
         omni_req_t *req = omni_info_to_req(info);
         ngx_log_error(NGX_LOG_INFO, ngx_cycle->log, 0,
-                      "[Decode-Sort] Order %ui: slot=%ui total_tokens=%ui prompt_num_tokens=%ui max_tokens=%ui weight=%.2f",
+                      "[Decode-Sort] Order %uD: slot=%uD total_tokens=%uD prompt_num_tokens=%uD max_tokens=%uD max_tokens_weight=%uD weight=%.2f",
                       idx,
                       info->slot_index,
-                      req->metrics.prompt_num_tokens + req->metrics.max_tokens,
+                      req->metrics.prompt_num_tokens + max_tokens_weight * req->metrics.max_tokens,
                       req->metrics.prompt_num_tokens,
                       req->metrics.max_tokens,
+                      max_tokens_weight,
                       info->weight);
     }
 }
@@ -729,28 +730,28 @@ void omni_proxy_schedule_prefill(omni_global_state_t *gs, ngx_http_omni_loc_conf
                     omni_upstream_prefill_t *prefill = &gs->prefill_states[j];
                     if (prefill->comm.status != STATUS_ENABLE) {
                         if (prefill->comm.status == STATUS_UNUSED) {
-                            m = MAX_PREFILL_UPSTREAMS; /* skip unuse upstream and start from 0 */
+                            m = MAX_PREFILL_UPSTREAMS - 1; /* skip unuse upstream and start from 0 */
                         }
                         continue;
                     }
                     cnt++;
-                        if (gs->prefill_states[j].num_tokens < least_load)
+                    if (gs->prefill_states[j].num_tokens < least_load)
+                    {
+                        least_load = gs->prefill_states[j].num_tokens;
+                        selected = j;
+                        if (least_load == 0)
                         {
-                            least_load = gs->prefill_states[j].num_tokens;
-                            selected = j;
-                            if (least_load == 0)
-                            {
-                                break;
-                            }
+                            break;
                         }
                     }
-                    ngx_log_error(NGX_LOG_INFO,
-                                  ngx_cycle->log,
-                                  0,
-                                  "[Prefill-%d] No Prefix cache hit, choose least workload Prefill %d with load %d",
-                                  req->slot_index,
-                                  selected,
-                                  least_load);
+                }
+                ngx_log_error(NGX_LOG_INFO,
+                              ngx_cycle->log,
+                              0,
+                              "[Prefill-%d] No Prefix cache hit, choose least workload Prefill %d with load %d",
+                              req->slot_index,
+                              selected,
+                              least_load);
             }
         }
 
@@ -769,27 +770,14 @@ void omni_proxy_schedule_prefill(omni_global_state_t *gs, ngx_http_omni_loc_conf
             selected_prefill->num_queue++;
         }
 
-        selected_prefill->num_running++;
-        selected_prefill->num_tokens += req->metrics.prompt_num_tokens;
+        ngx_atomic_fetch_add(&selected_prefill->num_running, 1);
+        ngx_atomic_fetch_add(&selected_prefill->num_tokens, req->metrics.prompt_num_tokens);
         ngx_atomic_fetch_add(&selected_prefill->comm.ref, 1);
 
         omni_global_phase_change_to(req, PHASE_PREFILL_WAITING_SCHEDULE, PHASE_PREFILL_SCHEDULED);
-        omni_req_leave_phase(req, PHASE_PREFILL_WAITING_SCHEDULE);
-        omni_req_enter_phase(req, PHASE_PREFILL_SCHEDULED);
-
-        // If policy is parallel, we can change to DECODE_SCHEDULED directly
-        if (gs->pd_policy == PD_PARALLEL)
-        {
-            req->decode_upstream_endpoint_idx = 0;
-            gs->decode_states[selected].num_running++;
-            ngx_atomic_fetch_add(&gs->decode_states[selected].comm.ref, 1);
-
-            omni_add_req_to_group(req->slot_index, &gs->groups[PHASE_DECODE_SCHEDULED]);
-            omni_req_enter_phase(req, PHASE_DECODE_SCHEDULED);
-        }
+        req->has_prefill_sched = true;
 
         req->metrics.time_prefill_scheduled = ngx_current_msec;
-
         struct timeval tv;
         gettimeofday(&tv, NULL);
         ngx_log_error(NGX_LOG_INFO, ngx_cycle->log, 0,
@@ -809,7 +797,7 @@ void omni_proxy_schedule_decode(omni_global_state_t *gs, ngx_http_omni_loc_conf_
     // TODO: Here we can do some estimation of pull kv finish time to make sure pull kv
     // workloads are balanced
 
-    update_decode_weights(group);
+    update_decode_weights(group, olcf->max_tokens_weight);
 
     for (size_t i = 0; i < group->watermark; i++)
     {
@@ -830,7 +818,7 @@ void omni_proxy_schedule_decode(omni_global_state_t *gs, ngx_http_omni_loc_conf_
             omni_upstream_decode_t *decode = &gs->decode_states[j];
             if (decode->comm.status != STATUS_ENABLE) {
                 if (decode->comm.status == STATUS_UNUSED) {
-                    m = MAX_DECODE_UPSTREAMS; /* skip unuse upstream and start from 0 */
+                    m = MAX_DECODE_UPSTREAMS - 1; /* skip unuse upstream and start from 0 */
                 }
                 continue;
             }
@@ -848,16 +836,14 @@ void omni_proxy_schedule_decode(omni_global_state_t *gs, ngx_http_omni_loc_conf_
 
         req->decode_upstream_endpoint_idx = selected;
         gs->last_selected_decode = selected + 1;
-        gs->decode_states[selected].num_running++;
-        gs->decode_states[selected].num_tokens += req->metrics.prompt_num_tokens;
+        ngx_atomic_fetch_add(&gs->decode_states[selected].num_running, 1);
+        ngx_atomic_fetch_add(&gs->decode_states[selected].num_tokens, req->metrics.prompt_num_tokens);
         ngx_atomic_fetch_add(&gs->decode_states[selected].comm.ref, 1);
 
         omni_global_phase_change_to(req, PHASE_DECODE_WAITING_SCHEDULE, PHASE_DECODE_SCHEDULED);
-        omni_req_leave_phase(req, PHASE_DECODE_WAITING_SCHEDULE);
-        omni_req_enter_phase(req, PHASE_DECODE_SCHEDULED);
+        req->has_decode_sched = true;
 
         req->metrics.time_decode_scheduled = ngx_current_msec;
-
         struct timeval tv;
         gettimeofday(&tv, NULL);
         ngx_log_error(NGX_LOG_INFO, ngx_cycle->log, 0,

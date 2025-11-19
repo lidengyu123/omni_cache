@@ -39,7 +39,7 @@
     #Configuration for lb_sdk in global proxy
     PREFILL_LB_SDK: "pd_score_balance"
     DECODE_LB_SDK: "pd_score_balance"
-    USE_OMNI_PROXY: "1"
+    USE_OMNI_PROXY: "0"
 
     # Tensor Parallel Size
     DECODE_TENSOR_PARALLEL_SIZE: "1"
@@ -85,7 +85,7 @@
       KV_PARALLEL_SIZE=$((PREFILL_POD_NUM + 1))
       export ENDPOINT_PORT={{hostvars[inventory_hostname].api_port | int + 100}}
       KV_EVENTS_CONFIG='{"enable_kv_cache_events":true,"publisher":"zmq","topic":"kv-events","endpoint":"tcp://*:'${ENDPOINT_PORT}'"}'
-      MODEL_EXTRA_CFG_PATH="/workspace/omniinfer/tests/test_config/test_config_prefill.json"
+      ADDITIONAL_CONFIG='{"enable_pd_elastic_scaling":true}'
       if [ ${USE_OMNI_PROXY} = "1" ]; then
         EXTRA_ARGS="--max-num-batched-tokens 30000 --enforce-eager --enable-expert-parallel --disable-log-requests --max-num-seqs 16 --kv-events-config ${KV_EVENTS_CONFIG}"
       else
@@ -127,8 +127,8 @@
         --kv-engine-id ${KV_RANK} \
         --kv-parallel-size ${KV_PARALLEL_SIZE} \
         --kv-connector ${KV_CONNECTOR} \
-        --model-extra-cfg-path ${MODEL_EXTRA_CFG_PATH} \
         --gpu-util ${GPU_UTIL} \
+        --additional-config "$ADDITIONAL_CONFIG" \
         --vllm-enable-mc2 ${VLLM_ENABLE_MC2} \
         --extra-args "${EXTRA_ARGS}" \
         --hccl-buffsize "${HCCL_BUFFSIZE}" \
@@ -153,10 +153,9 @@
           [{{ key }}]={{ value }}{% if not loop.last %} {% endif %}
           {% endfor %}
       )
-      MODEL_EXTRA_CFG_PATH="/workspace/omniinfer/tests/test_config/test_config_decode.json"
       EXTRA_ARGS='--enable-expert-parallel --disable-log-requests --max-num-seqs 32 --no-enable-prefix-caching'
       GPU_UTIL=0.92
-      ADDITIONAL_CONFIG='{"graph_model_compile_config": {"level":1}}'
+      ADDITIONAL_CONFIG='{"graph_model_compile_config": {"level":1},"enable_pd_elastic_scaling":true}'
       VLLM_ENABLE_MC2=1
       HCCL_OP_EXPANSION_MODE="AIV"
       export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
@@ -195,7 +194,6 @@
         --kv-engine-id ${PREFILL_POD_NUM} \
         --kv-parallel-size ${KV_PARALLEL_SIZE} \
         --kv-connector ${KV_CONNECTOR} \
-        --model-extra-cfg-path ${MODEL_EXTRA_CFG_PATH} \
         --gpu-util ${GPU_UTIL} \
         --additional-config "$ADDITIONAL_CONFIG" \
         --vllm-enable-mc2 ${VLLM_ENABLE_MC2} \
@@ -240,8 +238,11 @@
           --decode-endpoints "$decode_result" \
           --log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_error.log \
           --log-level info \
+          --access-log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_access.log \
           --core-num 4 \
           --start-core-index 16 \
+          --prefill-pod-size "$PREFILL_POD_NUM" \
+          --decode-pod-size "$DECODE_POD_NUM" \
           --omni-proxy-pd-policy sequential \
           --omni-proxy-model-path $MODEL_PATH
       else
@@ -252,6 +253,7 @@
           --decode-servers-list "$decode_result" \
           --log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_error.log \
           --log-level notice \
+          --access-log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_access.log \
           --core-num 4 \
           --start-core-index 16 \
           --prefill-lb-sdk ${PREFILL_LB_SDK} \
@@ -296,8 +298,11 @@
           --decode-endpoints "$decode_result" \
           --log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_error.log \
           --log-level info \
+          --access-log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_access.log \
           --core-num 4 \
           --start-core-index 16 \
+          --prefill-pod-size "$PREFILL_POD_NUM" \
+          --decode-pod-size "$DECODE_POD_NUM" \
           --omni-proxy-pd-policy sequential \
           --omni-proxy-model-path $MODEL_PATH \
           --reload
@@ -406,6 +411,8 @@
       {{ docker_exec_cmd }}
       -e PREFILL_LB_SDK=$PREFILL_LB_SDK
       -e DECODE_LB_SDK=$DECODE_LB_SDK
+      -e PREFILL_POD_NUM=$PREFILL_POD_NUM
+      -e DECODE_POD_NUM=$DECODE_POD_NUM
       -e USE_OMNI_PROXY=$USE_OMNI_PROXY
       -e MODEL_PATH=$MODEL_PATH
       -d $DOCKER_NAME_C
@@ -657,6 +664,15 @@
         PREFILL_POD_NUM: >-
           {{
             groups['P'] |
+            map('extract', hostvars) |
+            map(attribute='host_ip') |
+            unique |
+            length
+          }}
+        
+        DECODE_POD_NUM: >-
+          {{
+            groups['D'] |
             map('extract', hostvars) |
             map(attribute='host_ip') |
             unique |

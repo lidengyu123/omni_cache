@@ -16,6 +16,7 @@ all:
           env:
             API_PORT: 7200
             CODE_PATH: /workspace/omniinfer
+            PYTHONPATH: $CODE_PATH:$PYTHONPATH
             LOG_PATH: /tmp/log_path
             ROLE: proxy
 
@@ -34,15 +35,13 @@ all:
                 use_ge_graph_cached: true
             base-api-port: $API_PORT
             extra-args:
-              max-num-batched-tokens: 40960
+              max-num-batched-tokens: 4096
               disable-log-requests: ''
-              enable-expert-parallel: ''
-              enforce-eager: ''
               enable-reasoning: ''
-              reasoning-parser: 'deepseek_r1'
+              reasoning-parser: deepseek_r1
               max-num-seqs: 4
-              no-enable-prefix-caching: ''
-            gpu-util: '0.88'
+              speculative-config: '{"method":"eagle3","num_speculative_tokens":1,"model":"/tmp/qwen3_30b_moe_eagle3-Tengyunw"}'
+            gpu-util: '0.85'
             kv-transfer-config:
               engine_id: 1
               kv_buffer_device: npu
@@ -50,6 +49,10 @@ all:
               kv_parallel_size: 4
               kv_rank: $KV_RANK
               kv_role: kv_consumer
+              kv_connector_extra_config:
+                prefill_pod_num: 1
+                decode_pod_num: 1
+                kv_producer_dp_size: 1
             log-dir: $LOG_PATH
             master-ip: $HOST_IP
             master-port: $MASTER_PORT
@@ -65,7 +68,6 @@ all:
           env:
             API_PORT: 9100
             MOE_DISPATCH_COMBINE: 1
-            INF_NAN_NIDE_FORCE_DISABLE: 1
             SCALE_PARALLEL: 1
             HCCL_OP_EXPANSION_MODE: AIV
             ASCEND_GLOBAL_LOG_LEVEL: 3
@@ -76,25 +78,28 @@ all:
             ASCEND_OPP_PATH: /usr/local/Ascend/latest/opp
             ASCEND_TOOLKIT_HOME: /usr/local/Ascend/latest
             CODE_PATH: /workspace/omniinfer
+            PYTHONPATH: $CODE_PATH:$PYTHONPATH
             DECODE_POD_NUM: 1
             DECODE_SERVER_LIST: 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
             GLOBAL_DECODE_SERVER_IP_LIST: ${SERVER_IP_LIST}
             GLOBAL_RANK_TABLE_FILE_PATH: ${RANKTABLE_SAVE_PATH}/global/global_ranktable_merge.json
             GLOO_SOCKET_IFNAME: enp23s0f3
-            HCCL_BUFFSIZE: 1000
+            HCCL_BUFFSIZE: 500
             HCCL_CONNECT_TIMEOUT: 1800
-            HCCL_EXEC_TIMEOUT: 1800
+            HCCL_EXEC_TIMEOUT: 500
             HCCL_INTRA_PCIE_ENABLE: 0
             HCCL_INTRA_ROCE_ENABLE: 1
+            MM_ALL_REDUCE_OP_THRESHOLD: 1000000
             HOST_IP: 127.0.0.2
             KV_RANK: 1
             LCCL_DETERMINISTIC: 0
             LCCL_PARALLEL: 0
             LOCAL_DECODE_SERVER_IP_LIST: ${SERVER_IP_LIST}
             LOG_PATH: /tmp/log_path
+            ENABLE_ROUND_PIPELINE_COMM: 1
             MASTER_PORT: 8000
-            MODEL_LEN_MAX_DECODE: 40960
-            MODEL_PATH: /data/models/Qwen3-30B-A3B
+            MODEL_LEN_MAX_DECODE: 4096
+            MODEL_PATH: /data/models/Qwen3-30B-A3B-Thinking-2507
             OMNI_USE_QWEN: 1
             OMNI_REUSE_PREFILLED_TOKENS: 1
             OMNI_SKIP_DECODE_TOKENIZE: 1
@@ -112,11 +117,24 @@ all:
             TOOLCHAIN_HOME: /usr/local/Ascend/latest/toolkit
             TP_SOCKET_IFNAME: enp23s0f3
             USING_LCCL_COM: 0
+            TWO_STAGE_COMM: 1
+            ENABLE_PIPELINE_COMM: 1
+            ENABLE_MOE_EP: 1
+            ENABLE_SHARED_EXPERT_TP: 1
+            ENABLE_KV_RMSNORM_ROPE_CACHE: 1
+            EP_LOAD_BALANCE: 0
+            USE_GMM_NZ: 1
+            PTA_TORCHAIR_DECODE_GEAR_LIST: 16
+            RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES: 1
+            AUTO_USE_UC_MEMORY: 1
+            USE_A3_HIGH_PERFORMANCE_CANN: 0
             VLLM_ENABLE_MC2: 1
             VLLM_LLMDATADIST_ZMQ_PORT: 5668
-            VLLM_LOGGING_LEVEL: INFO
+            VLLM_LOGGING_LEVEL: ERROR
             VLLM_USE_V1: 1
             VLLM_WORKER_MULTIPROC_METHOD: fork
+            VLLM_PLUGINS: npu,npu_optimized_models,kv_connectors
+            VLLM_ENGINE_ITERATION_TIMEOUT_S: 6000
           host_ip: 127.0.0.2
           master_node: d0
     P:
@@ -130,14 +148,15 @@ all:
           args:
             base-api-port: $API_PORT
             extra-args:
-              max-num-batched-tokens: 16384
+              max-num-batched-tokens: 4096
               disable-log-requests: ''
-              enable-expert-parallel: ''
               enforce-eager: ''
               max-num-seqs: 16
               num-gpu-blocks-override: 1224
-              no-enable-prefix-caching: ''
-            gpu-util: '0.65'
+              enable-reasoning: ''
+              reasoning-parser: deepseek_r1
+              speculative-config: '{"method":"eagle3","num_speculative_tokens":1,"model":"/tmp/qwen3_30b_moe_eagle3-Tengyunw"}'
+            gpu-util: '0.85'
             kv-transfer-config:
               engine_id: 0
               kv_buffer_device: npu
@@ -145,16 +164,20 @@ all:
               kv_parallel_size: 4
               kv_rank: $KV_RANK
               kv_role: kv_producer
+              kv_connector_extra_config:
+                prefill_pod_num: 1
+                decode_pod_num: 1
+                kv_producer_dp_size: 1
             log-dir: $LOG_PATH
             master-ip: $HOST_IP
             master-port: $MASTER_PORT
             max-model-len: $MODEL_LEN_MAX_PREFILL
             model-path: $MODEL_PATH
-            num-dp: 4
-            num-servers: 4
+            num-dp: 1
+            num-servers: 1
             served-model-name: qwen
             server-offset: $SERVER_OFFSET
-            tp: 4
+            tp: 16
           ascend_rt_visible_devices: 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
           container_name: omni_infer_prefill_p0
           env:
@@ -171,12 +194,14 @@ all:
             ASCEND_RT_VISIBLE_DEVICES: 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
             ASCEND_TOOLKIT_HOME: /usr/local/Ascend/latest
             CODE_PATH: /workspace/omniinfer
+            PYTHONPATH: $CODE_PATH:$PYTHONPATH
             DECODE_POD_NUM: 1
             GLOBAL_DECODE_SERVER_IP_LIST: ${SERVER_IP_LIST}
             GLOBAL_RANK_TABLE_FILE_PATH: ${RANKTABLE_SAVE_PATH}/global/global_ranktable_merge.json
             GLOO_SOCKET_IFNAME: enp23s0f3
+            HCCL_BUFFSIZE: 500
             HCCL_CONNECT_TIMEOUT: 1800
-            HCCL_EXEC_TIMEOUT: 1800
+            HCCL_EXEC_TIMEOUT: 700
             HCCL_INTRA_PCIE_ENABLE: 0
             HCCL_INTRA_ROCE_ENABLE: 1
             HOST_IP: 127.0.0.1
@@ -185,8 +210,8 @@ all:
             LCCL_PARALLEL: 0
             LOG_PATH: /tmp/log_path
             MASTER_PORT: 8000
-            MODEL_LEN_MAX_PREFILL: 16384
-            MODEL_PATH: /data/models/Qwen3-30B-A3B
+            MODEL_LEN_MAX_PREFILL: 4096
+            MODEL_PATH: /data/models/Qwen3-30B-A3B-Thinking-2507
             OMNI_USE_QWEN: 1
             OMNI_REUSE_PREFILLED_TOKENS: 1
             OMNI_SKIP_DECODE_TOKENIZE: 1
@@ -206,9 +231,25 @@ all:
             TOOLCHAIN_HOME: /usr/local/Ascend/latest/toolkit
             TP_SOCKET_IFNAME: enp23s0f3
             USING_LCCL_COM: 0
+            TWO_STAGE_COMM: 1
+            ENABLE_PIPELINE_COMM: 1
+            ENABLE_MOE_EP: 1
+            ENABLE_SHARED_EXPERT_TP: 1
+            ENABLE_KV_RMSNORM_ROPE_CACHE: 1
+            EP_LOAD_BALANCE: 0
+            USE_GMM_NZ: 1
+            PTA_TORCHAIR_DECODE_GEAR_LIST: 16
+            RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES: 1
+            ENABLE_ROUND_PIPELINE_COMM: 0
+            AUTO_USE_UC_MEMORY: 1
+            USE_A3_HIGH_PERFORMANCE_CANN: 0
             VLLM_LLMDATADIST_ZMQ_PORT: 5568
-            VLLM_LOGGING_LEVEL: INFO
+            VLLM_LOGGING_LEVEL: ERROR
             VLLM_USE_V1: 1
+            VLLM_ENABLE_MC2: 1
             VLLM_WORKER_MULTIPROC_METHOD: fork
+            VLLM_PLUGINS: npu,npu_optimized_models,kv_connectors
+            VLLM_ENGINE_ITERATION_TIMEOUT_S: 6000
+            TORCHAIR_CACHE_HOME: /tmp/omniinfer_cache_d
           host_ip: 127.0.0.1
           master_node: p0

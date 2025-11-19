@@ -18,7 +18,7 @@ TYPE_MAPPING = {
     "list": list,
     "dict": dict
 }
-
+DEFAULT_MAX_MODEL_LEN = 8192
 
 class BaseValidator(ABC):
     def __init__(self,
@@ -28,8 +28,10 @@ class BaseValidator(ABC):
         self.param_name = param_name
         self.error_msg = error_msg
 
-    @abstractmethod
     def validate(self, value: Any) -> Optional[str]:
+        pass
+
+    def validate_json(self, value: Any) -> Optional[str]:
         pass
 
 
@@ -38,22 +40,23 @@ class NestedBaseValidator(BaseValidator):
         self,
         param_name: str,
         error_msg: Optional[str] = None,
-        subfields: list[str] = [],
-        checker: Callable[[str, Any], Tuple[Optional[str], Optional[Any]]] | None = None
+        subfield: list[str] = [],
+        checker_condition = None,
+        checker: Callable[[str, Any], Tuple[Optional[str], Optional[Any]]] | None = None,
+        skip_check_subfield: list = []
     ):
         super(NestedBaseValidator, self).__init__(param_name, error_msg)
-        self.subfields = subfields
+        self.subfield = subfield
+        self.checker_condition = checker_condition
         self.checker = checker
+        self.skip_check_subfield = skip_check_subfield
     
     def validate(self, value):
+        if not self.subfield:
+            return None
         return self.check_field(value, self.param_name)
     
     def check_field(self, value, param_name: str) -> Optional[str]:
-        if param_name in self.subfields:
-            if self.checker:
-                err_str, _ = self.checker(param_name, value)
-                if err_str:
-                    return err_str
         if isinstance(value, dict):
             return self.check_dict_subfield(value, param_name)
         if isinstance(value, list):
@@ -61,15 +64,14 @@ class NestedBaseValidator(BaseValidator):
         return None
     
     def check_dict_subfield(self, value, cur_param: str) -> Optional[str]:
+        if cur_param in self.skip_check_subfield:
+            return None
         for name, val in list(value.items()):
             sub_cur_param = f'{cur_param}.{name}'
-            if sub_cur_param in self.subfields:
+            if self.checker_condition and self.checker_condition(sub_cur_param):
                 if self.checker:
-                    err_str, new_val = self.checker(sub_cur_param, value)
-                    if err_str:
+                    if err_str := self.checker(sub_cur_param, value):
                         return err_str
-                    if new_val is not None:
-                        value = new_val
             elif isinstance(val, (list, dict)):
                 err_str = self.check_field(val, sub_cur_param)
                 if err_str:
@@ -90,12 +92,17 @@ class SupportedValidator(NestedBaseValidator):
             self,
             param_name: str,
             error_msg: Optional[str] = None,
-            unsupported_subfield: list = []
+            subfield: list = [],
+            skip_check_subfield: list = []
     ):
+        def checker_condition(param_name: str):
+            return param_name not in self.subfield
+        
         def checker(param_name: str, value: Any):
             value.pop(param_name.split('.')[-1])
-            return None, value
-        super().__init__(param_name, error_msg, unsupported_subfield, checker)
+            return None
+        
+        super().__init__(param_name, error_msg, subfield, checker_condition, checker, skip_check_subfield)
 
 
 class NestedValueValidator(NestedBaseValidator):
@@ -103,14 +110,31 @@ class NestedValueValidator(NestedBaseValidator):
         self,
         param_name: str,
         error_msg: Optional[str] = None,
-        subfields: list[str] = [],
+        subfield: list[str] = [],
         target_values: list[str] = []
     ):
+        def checker_condition(param_name: str):
+            return param_name in self.subfield
+        
         def checker(param_name: str, value: Any):
             if value[param_name.split('.')[-1]] not in target_values:
                 return (f'{param_name} only support the value in {target_values}', None)
-            return None, None
-        super().__init__(param_name, error_msg, subfields, checker)
+            return None
+        
+        super().__init__(param_name, error_msg, subfield, checker_condition, checker)
+
+class IncompatibilityValidator(BaseValidator):
+    def __init__(self,
+                 param_name: str,
+                 error_msg: Optional[str] = None,
+                 subfield: list[str] = []
+                 ):
+        super().__init__(param_name, error_msg)
+        self.subfield = subfield
+
+    def validate_json(self, request_json):
+        for param_name in self.subfield:
+            request_json.pop(param_name, None)
 
 
 class RangeValidator(BaseValidator):
@@ -155,6 +179,14 @@ class ValueValidator(SupportedValidator):
         if value not in self.target_value:
             return self.error_msg
         return None
+    
+    def validate_json(self, request_json):
+        value = request_json[self.param_name]
+        if error := super().validate(value):
+            return error
+        if value not in self.target_value:
+            request_json.pop(self.param_name)
+        return None
 
 
 def create_validator(param_name: str, config: dict[str, Any]) -> Optional[BaseValidator]:
@@ -164,7 +196,15 @@ def create_validator(param_name: str, config: dict[str, Any]) -> Optional[BaseVa
         return SupportedValidator(
             param_name=config.get("param_name", param_name),
             error_msg=config.get("error_msg"),
-            unsupported_subfield=config.get("unsupported_subfield", [])
+            subfield=config.get("subfield", []),
+            skip_check_subfield=config.get("skip_check_subfield", [])
+        )
+    
+    elif validator_type == "incompatibility":
+        return IncompatibilityValidator(
+            param_name=config.get("param_name", param_name),
+            error_msg=config.get("error_msg"),
+            subfield=config.get("subfield", [])
         )
     
     elif validator_type == "value":
@@ -190,7 +230,7 @@ def create_validator(param_name: str, config: dict[str, Any]) -> Optional[BaseVa
         return NestedValueValidator(
             param_name=config.get('param_name', param_name),
             error_msg=config.get('error_msg'),
-            subfields=config.get('subfield', []),
+            subfield=config.get('subfield', []),
             target_values=config.get('target_value', [])
         )
     
@@ -206,7 +246,7 @@ def load_validators_from_json(config_path: str) -> tuple[dict[str, BaseValidator
         config = json.load(f)
     
     validators = defaultdict(list)
-    custom_validators = defaultdict(list)
+    validators_json = defaultdict(list)
     
     # load validators
     for param_name, validator_config in config.get("validators", {}).items():
@@ -217,19 +257,19 @@ def load_validators_from_json(config_path: str) -> tuple[dict[str, BaseValidator
             if validator:
                 validators[param_name].append(validator)
     
-    # load custom_validators
-    for param_name, validator_config in config.get("custom_validators", {}).items():
+    # load validators_json
+    for param_name, validator_config in config.get("validators_json", {}).items():
         if not isinstance(validator_config, list):
             validator_config = [validator_config]
         for cfg in validator_config:
             validator = create_validator(param_name, cfg)
             if validator:
-                custom_validators[param_name].append(validator)
+                validators_json[param_name].append(validator)
     
-    return validators, custom_validators
+    return validators, validators_json
 
 
-VALIDATORS, CUSTOM_VALIDATORS = load_validators_from_json(os.getenv("VALIDATORS_CONFIG_PATH", ""))
+VALIDATORS, VALIDATORS_JSON = load_validators_from_json(os.getenv("VALIDATORS_CONFIG_PATH", ""))
 
 
 class ValidateSamplingParams(BaseHTTPMiddleware):
@@ -256,29 +296,48 @@ class ValidateSamplingParams(BaseHTTPMiddleware):
                 json_load = json.loads(body.decode("utf-8"))
             except json.JSONDecodeError:
                 return await call_next(request)
-            
+
+            # Only True and False are allowed for "thinking" in chat_template_kwargs.thinking.
+            chat_template_kwargs = json_load.get("chat_template_kwargs")
+            if chat_template_kwargs is not None and isinstance(chat_template_kwargs, dict) and "thinking" in chat_template_kwargs \
+                    and chat_template_kwargs["thinking"] not in {True, False}:
+                chat_template_kwargs.pop("thinking")
+            # Ignore guided decoding if parameter json_schema is missing.
+            response_format = json_load.get("response_format")
+            if response_format is not None and isinstance(response_format, dict) and "type" in response_format \
+                and response_format["type"] == "json_schema":
+                if response_format.get("json_schema", None) is None:
+                    json_load.pop("response_format")
+            # guided_decoding_backend is not supported
+            if "guided_decoding_backend" in json_load:
+                json_load.pop("guided_decoding_backend")
+            request._body = json.dumps(json_load).encode("utf-8")
+
+            if json_load.get("kv_transfer_params"):
+                max_tokens = json_load.get("max_tokens", None)
+                if not max_tokens:
+                    json_load["max_tokens"] = int(os.getenv("DEFAULT_MAX_TOKENS", DEFAULT_MAX_MODEL_LEN))
+                    request._body = json.dumps(json_load).encode("utf-8")
+
             if not VALIDATORS:
                 return await call_next(request)
             
             status_code = HTTPStatus.BAD_REQUEST
-            unsupported_param = []
-            for param_name, value in json_load.items():
+            for param_name, value in list(json_load.items()):
                 validators = VALIDATORS.get(param_name)
                 if not validators:
-                    unsupported_param.append(param_name)
+                    json_load.pop(param_name)
                     continue
                 for validator in validators:
                     if error := validator.validate(value):
                         return self.create_error_response(status_code, error)
-                if validators := CUSTOM_VALIDATORS.get(param_name):
+                if validators := VALIDATORS_JSON.get(param_name):
                     for validator in validators:
-                        if validator.param_name not in json_load.keys():
-                            return self.create_error_response(status_code, validator.error_msg)
-                        elif error := validator.validate(json_load[validator.param_name]):
+                        if error := validator.validate_json(json_load):
                             return self.create_error_response(status_code, error)
             
-            for param_name in unsupported_param:
-                json_load.pop(param_name)
+            if os.environ.get("ROLE", "") == "prefill":
+                json_load["max_tokens"] = 1
             request._body = json.dumps(json_load).encode("utf-8")
 
         if request.method == "GET" and request.url.path == "/v1/models":

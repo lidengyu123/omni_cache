@@ -25,6 +25,7 @@ from vllm.distributed.parallel_state import (
     get_tensor_model_parallel_world_size,
     get_tensor_model_parallel_rank,
 )
+from vllm.utils import is_pin_memory_available
 if TYPE_CHECKING:
     from vllm.v1.core.sched.output import SchedulerOutput
     from vllm.v1.worker.gpu_input_batch import InputBatch
@@ -171,6 +172,7 @@ class AscendMLAPrefillMetadata:
     sp_reverse_index: Optional[list[int]] = None
     sp_reverse_split_list: Optional[list[int]] = None
     actual_query_lens: Optional[torch.Tensor] = None
+    computed_seq_lens: Optional[torch.Tensor] = None
 
     prefix_meta: Optional[list[PrefixCopyMeta]] = None
 
@@ -275,6 +277,9 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
         self.decode_num_tokens = torch.zeros(
             runner.max_num_reqs, dtype=torch.int32, device=runner.device
         )
+        self.decode_num_tokens_cpu = torch.zeros(
+            runner.max_num_reqs, dtype=torch.int32, pin_memory=is_pin_memory_available(),
+        )
 
     def generate_activate_mask(self, actual_seqs_num, batch_size):
         if len(self.decode_gear_list) > 1:
@@ -360,7 +365,8 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
         self._num_prefills = num_prefills
         self._num_decode_tokens = num_decode_tokens
         self._num_prefill_tokens = num_prefill_tokens
-        self.decode_num_tokens[:num_decodes].copy_(torch.tensor(decode_num_tokens), non_blocking=True)
+        self.decode_num_tokens_cpu[:num_decodes] = torch.tensor(decode_num_tokens)
+        self.decode_num_tokens.copy_(self.decode_num_tokens_cpu, non_blocking=True)
 
         return modified_batch
 
@@ -457,7 +463,8 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                           seq_lens_list,
                           slot_mapping,
                           query_lens):
-        sp_seq_lens_list = [math.ceil(kv_len / model_extra_config.parall_config.attn_sp_size / 2) for kv_len in seq_lens_list]
+        computed_seq_lens_list = [seq_len - query_len for seq_len, query_len in zip(seq_lens_list, query_lens_list)]
+        sp_seq_lens_list = [computed_seq_len + math.ceil(query_len / model_extra_config.parall_config.attn_sp_size / 2) for computed_seq_len, query_len in zip(computed_seq_lens_list, query_lens_list)]
         sp_split_list, sp_zigzag_index, sp_reverse_index, sp_reverse_split_list = self.prepare_sp_split_indices(torch.tensor(query_lens_list))
 
         # prepare sp positions
@@ -469,11 +476,12 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
         positions = torch.cat([position_id_list[i] for i in sp_zigzag_index], dim=0)
 
         sp_seq_lens = torch.tensor(sp_seq_lens_list, dtype=torch.int64).npu()
+        computed_seq_lens = torch.tensor(computed_seq_lens_list, dtype=torch.int64).npu()
         query_lens = torch.cumsum(torch.ceil(query_lens / sp_size / 2).to(torch.int64), dim=0)
         # prepare sp slotmapping
         slot_mapping = self.pad_inputs(slot_mapping, query_lens_list, sp_size * 2, PAD_SLOT_ID)
 
-        return sp_split_list, sp_zigzag_index, sp_reverse_index, sp_reverse_split_list, positions, sp_seq_lens, cos, sin, slot_mapping, query_lens
+        return sp_split_list, sp_zigzag_index, sp_reverse_index, sp_reverse_split_list, positions, sp_seq_lens, computed_seq_lens, cos, sin, slot_mapping, query_lens
 
     def build(self,
               num_reqs: int,
@@ -541,6 +549,7 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                 seq_qlen_group = [list(itertools.accumulate(sub_list)) for sub_list in seq_qlen_group]
                 seq_kvlen_group = [list(itertools.accumulate(sub_list)) for sub_list in seq_kvlen_group]
                 tmp_input_position = input_positions[tokens_start:]
+                first_layer_ind = self.runner.model.model.start_layer
                 if not model_extra_config.operator_opt_config.enable_dsa:
                     query_lens = query_lens_list[reqs_start:]
                     seq_lens = seq_lens_list
@@ -550,7 +559,7 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                         query_lens = torch.cumsum(actual_query_lens, dim=0)
                     seq_lens = torch.tensor(seq_lens_list, dtype=torch.int64).npu()
                 if model_extra_config.parall_config.attn_sp_size > 1:
-                    sp_split_list, sp_zigzag_index, sp_reverse_index, sp_reverse_split_list, positions, seq_lens, cos, sin, slot_mapping, query_lens  = \
+                    sp_split_list, sp_zigzag_index, sp_reverse_index, sp_reverse_split_list, positions, seq_lens, computed_seq_lens, cos, sin, slot_mapping, query_lens  = \
                         self.prepare_sp_inputs(positions=input_positions[tokens_start:],
                                             query_lens_list=query_lens_list[reqs_start:],
                                             seq_lens_list=seq_lens_list,
@@ -558,12 +567,12 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                                             query_lens=actual_query_lens,
                                             )
                     # 在sp场景下，只有切分后长度的位置信息
-                    cos_q, sin_q = self.runner.model.model.layers[0].self_attn.rotary_emb.get_cos_sin(positions)
+                    cos_q, sin_q = self.runner.model.model.layers[first_layer_ind].self_attn.rotary_emb.get_cos_sin(positions)
                 else:
-                    if isinstance(self.runner.model.model.layers[0].self_attn, torch.nn.ModuleList):
-                        cos, sin = self.runner.model.model.layers[0].self_attn[0].rotary_emb.get_cos_sin(tmp_input_position)
+                    if isinstance(self.runner.model.model.layers[first_layer_ind].self_attn, torch.nn.ModuleList):
+                        cos, sin = self.runner.model.model.layers[first_layer_ind].self_attn[0].rotary_emb.get_cos_sin(tmp_input_position)
                     else:
-                        cos, sin = self.runner.model.model.layers[0].self_attn.rotary_emb.get_cos_sin(tmp_input_position)
+                        cos, sin = self.runner.model.model.layers[first_layer_ind].self_attn.rotary_emb.get_cos_sin(tmp_input_position)
             else:
                 seq_qlen_group = [list(itertools.accumulate(query_lens_list))]
                 seq_kvlen_group = [list(itertools.accumulate(seq_lens_list))]
@@ -595,6 +604,7 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                 sp_reverse_index=sp_reverse_index if model_extra_config.parall_config.attn_sp_size > 1 else None,
                 sp_reverse_split_list=sp_reverse_split_list if model_extra_config.parall_config.attn_sp_size > 1 else None,
                 actual_query_lens=actual_query_lens if model_extra_config.parall_config.attn_sp_size > 1 else None,
+                computed_seq_lens=computed_seq_lens if model_extra_config.parall_config.attn_sp_size > 1 else None,
                 prefix_meta=prefix_meta if model_extra_config.operator_opt_config.use_omni_cache else None,
             )
 
@@ -621,10 +631,11 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                     self._num_decode_tokens, block_table)
 
                 self.generate_activate_mask(num_actual_tokens, num_actual_tokens + graph_pad_size)
-                if isinstance(self.runner.model.model.layers[0].self_attn, torch.nn.ModuleList):
-                    cos, sin = self.runner.model.model.layers[0].self_attn[0].rotary_emb.get_cos_sin(input_positions)
+                first_layer_ind = self.runner.model.model.start_layer
+                if isinstance(self.runner.model.model.layers[first_layer_ind].self_attn, torch.nn.ModuleList):
+                    cos, sin = self.runner.model.model.layers[first_layer_ind].self_attn[0].rotary_emb.get_cos_sin(input_positions)
                 else:
-                    cos, sin = self.runner.model.model.layers[0].self_attn.rotary_emb.get_cos_sin(input_positions)
+                    cos, sin = self.runner.model.model.layers[first_layer_ind].self_attn.rotary_emb.get_cos_sin(input_positions)
                 best_topk = None
                 if model_extra_config.operator_opt_config.best_ep:
                     best_topk = self.cal_best_topk(num_actual_tokens + graph_pad_size)
@@ -739,10 +750,11 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
         )
 
         seq_lens = torch.ones(max_pad_size, dtype=torch.long, device=self.runner.device, pin_memory=True) * 2
-        if isinstance(self.runner.model.model.layers[0].self_attn, torch.nn.ModuleList):
-            cos, sin = self.runner.model.model.layers[0].self_attn[0].rotary_emb.get_cos_sin(input_positions)
+        first_layer_ind = self.runner.model.model.start_layer
+        if isinstance(self.runner.model.model.layers[first_layer_ind].self_attn, torch.nn.ModuleList):
+            cos, sin = self.runner.model.model.layers[first_layer_ind].self_attn[0].rotary_emb.get_cos_sin(input_positions)
         else:
-            cos, sin = self.runner.model.model.layers[0].self_attn.rotary_emb.get_cos_sin(input_positions)
+            cos, sin = self.runner.model.model.layers[first_layer_ind].self_attn.rotary_emb.get_cos_sin(input_positions)
         best_topk = None
         self.generate_activate_mask(0, max_pad_size)
         if model_extra_config.operator_opt_config.best_ep:

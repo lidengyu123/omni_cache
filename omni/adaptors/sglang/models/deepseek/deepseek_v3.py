@@ -59,6 +59,7 @@ from omni.adaptors.sglang.layers.linear import (
     AscendMergedColumnParallelLinear,
     AscendRowParallelLinear,
 )
+from omni.models.config_loader.loader import model_extra_config
 from omni.adaptors.sglang.layers.vocab_parallel_embedding import VocabParallelEmbedding, ParallelLMHead
 logger = logging.getLogger(__name__)
 
@@ -122,7 +123,6 @@ class ParallelDeepseekMLP(nn.Module):
     def forward(
         self,
         hidden_states: torch.Tensor,
-        residual: torch.Tensor,
         use_reduce_scatter: bool = False,
         **kwargs):
         x = hidden_states
@@ -133,7 +133,7 @@ class ParallelDeepseekMLP(nn.Module):
         x, _ = self.down_proj(x, skip_all_reduce=use_reduce_scatter)
 
         x = get_mlp_tp_group().reduce_scatter_(x)
-        return x, residual
+        return x
 
 
 class DeepseekDecoderLayer(nn.Module):
@@ -154,8 +154,8 @@ class DeepseekDecoderLayer(nn.Module):
         self.layer_id = layer_id
         self.is_nextn = is_nextn
         self.quant_symbol = quant_config is not None
-        self.use_super_kernel = os.environ.get("USE_SUPER_KERNEL", "0") == "1"
-        self.use_mla_prolog = os.environ.get("USE_MLA_PROLOG", "0") == "1"
+        self.use_super_kernel = model_extra_config.operator_opt_config.use_super_kernel
+        self.use_mla_prolog = model_extra_config.operator_opt_config.use_mlaprolog
 
         self.is_layer_sparse = is_nextn or (
                 self.config.n_routed_experts is not None
@@ -244,9 +244,8 @@ class DeepseekDecoderLayer(nn.Module):
                 hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
         else:
             hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
-        hidden_states, residual = self.mlp(
+        hidden_states = self.mlp(
             hidden_states=hidden_states,
-            residual=residual,
             forward_batch=forward_batch,
             **kwargs)
 
@@ -266,7 +265,7 @@ class DeepseekV3Model(nn.Module):
         self.padding_id = config.pad_token_id
         self.vocab_size = config.vocab_size
         self.first_k_dense_replace = config.first_k_dense_replace
-        self.fuse_qkv_a_proj = os.environ.get("USE_FUSE_QKV_A_PROJ", "0") == "1"
+        self.fuse_qkv_a_proj = model_extra_config.operator_opt_config.merge_qkv
         self.embed_tokens = VocabParallelEmbedding(
             config.vocab_size,
             config.hidden_size,
@@ -362,7 +361,7 @@ class DeepseekV3ForCausalLM(nn.Module):
 
         # for quark model load
         # Fuse q_a_proj and kv_a_proj_with_mqa along output dimension when q_lora_rank is not None
-        self.fuse_qkv_a_proj = os.environ.get("USE_FUSE_QKV_A_PROJ", "0") == "1"
+        self.fuse_qkv_a_proj = model_extra_config.operator_opt_config.merge_qkv
         if self.fuse_qkv_a_proj:
             self.packed_modules_mapping["fused_qkv_a_proj_with_mqa"] = [
                 "q_a_proj",
@@ -517,7 +516,7 @@ class DeepseekV3ForCausalLM(nn.Module):
             )
 
         # Fuse q_a_proj and kv_a_proj_with_mqa along output dimension when q_lora_rank is not None
-        fuse_qkv_a_proj = os.environ.get("USE_FUSE_QKV_A_PROJ", "0") == "1"
+        fuse_qkv_a_proj = model_extra_config.operator_opt_config.merge_qkv
         cached_a_proj = {} if fuse_qkv_a_proj else None
 
         if is_nextn:
