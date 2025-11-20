@@ -6,9 +6,22 @@ import json
 import os
 import torch
 
-from vllm.logger import logger
-import omni.adaptors.vllm.envs as envs
+import logging
+
 from omni.models.config_loader.features import apply_eager_mode_config, apply_fusion_pass
+
+def init_logger(name: str) -> logging.Logger:
+    logger = logging.getLogger(name)
+    logger.setLevel(logging.INFO)
+    console_handler = logging.StreamHandler()
+    console_handler.setLevel(logging.INFO)
+    formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
+    console_handler.setFormatter(formatter)
+    if not logger.handlers:
+        logger.addHandler(console_handler)
+    return logger
+
+logger = init_logger(__name__)
 
 default_config_path = os.path.normpath(os.path.join(os.path.abspath(__file__), '../../configs'))
 
@@ -81,6 +94,8 @@ class ModelOperatorOptConfig:
     use_prefetch: bool = True # 是否开启预取
     expert_gate_up_prefetch: int = 50 # 默认预取大小为 50Mb；如果是权重是BF16型，设置为 30Mb
     expert_down_prefetch: int = 28 # 当权重是w8a8且ep_size > 64 时，默认预取大小为 28Mb，否则为0
+    dense_mlp_prefetch: int = 56 # 默认预取大小为 56Mb
+    lm_head_prefetch: int = 135 # 默认预取大小为 135Mb
     attn_prefetch: int = 96 # 默认预取大小为 96Mb
     shared_expert_gate_up_prefetch: int = 28
     shared_expert_down_prefetch: int = 14
@@ -103,10 +118,12 @@ class ModelOperatorOptConfig:
     enable_topktoppsample_op: bool = False # 使用topktoppsample算子
 
     enable_scale_parallel: bool = False #用于qwen235b的scale_parallel优化启用开关，默认关闭
-    inplace_add_rms_norm_fustion_pass: bool = False
+    ascend_operator_fusion_pass_set: str = '' #用于控制关闭算子融合，为空代表不关闭任何算子融合
 
     enable_mlp_seq_split: bool = False # 模型大 + 权重大 + 长序列场景下会OOM，需要切分长度时打开以避免OOM，默认切分大小为4096
     decode_experts_pruning: bool = False
+    new_w4_op: bool = False # w4a8新算子
+    enable_c8: bool = False # GQA使能C8
 
     def __post_init__(self):
 
@@ -338,7 +355,8 @@ def update_task_config(**kwargs):
         for key, value in kwargs.items():
             if hasattr(task_config, key):
                 setattr(task_config, key, value)
-                logger.info(f"{key} loads from vllm config: {value}")
+                logger.info(f"{key} loads parameters from framework : {value}")
+
     hf_config = kwargs.get('hf_config')
     if hf_config is None:
         raise KeyError("hf_config is required for update_task_config")
