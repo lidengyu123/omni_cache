@@ -128,10 +128,6 @@ def patch_pangu():
                                     and self.model in ("ngram", "[ngram]")):
             self.method = "ngram"
         
-        #If qwen3 enables MTP and uses the default MTP configuration,change the method.
-        if self.target_model_config.hf_text_config.model_type == "qwen3_moe" and \
-            self.method is not None and self.method =="deepseek_mtp":
-            self.method = "qwen3_mtp"
 
         if self.method in ("ngram", "[ngram]"):
             # Unified to "ngram" internally
@@ -197,7 +193,7 @@ def patch_pangu():
                 )
                 
                 # Automatically detect the method
-                if self.method in ('eagle', 'eagle3','qwen3_mtp'):
+                if self.method in ('eagle', 'eagle3'):
                     pass
                 elif "eagle-" in self.draft_model_config.model.lower() or \
                         "eagle3-" in self.draft_model_config.model.lower():
@@ -225,6 +221,19 @@ def patch_pangu():
                                 "one layer. Might need some code changes " \
                                 "to support multiple layers."
                             )
+                elif (self.draft_model_config.hf_config.model_type ==
+                      "qwen3_moe" and self.method == "deepseek_mtp"):
+                    self.method = "qwen3_mtp"
+                    n_predict = getattr(self.draft_model_config.hf_config, "num_nextn_predict_layers", None)
+                    self.draft_model_config.hf_config.model_type = "qwen3_mtp"
+                    self.draft_model_config.hf_config.n_predict = n_predict
+                    self.draft_model_config.hf_config.architectures = ["Qwen3MTPModel"]
+                    if self.num_speculative_tokens > 1: 
+                        logger.info(
+                                "All Qwen3 MTP models only have " \
+                                "one layer. Might need some code changes " \
+                                "to support multiple layers."
+                            )
                 else:
                     self.method = "draft_model"
 
@@ -245,17 +254,6 @@ def patch_pangu():
                             self.draft_model_config.hf_config,
                             method=self.method)
                         self.draft_model_config.hf_config = eagle_config
-                elif self.method == "qwen3_mtp":
-                    n_predict = getattr(self.draft_model_config.hf_config, "num_nextn_predict_layers", None)
-                    self.draft_model_config.hf_config.model_type = "qwen3_mtp"
-                    self.draft_model_config.hf_config.n_predict = n_predict
-                    self.draft_model_config.hf_config.architectures = ["Qwen3MTPModel"]
-                    if self.num_speculative_tokens > 1:
-                        logger.info(
-                                "All Deepseek MTP models only have " \
-                                "one layer. Might need some code changes " \
-                                "to support multiple layers."
-                            )
 
                 if (self.num_speculative_tokens is not None
                         and hasattr(self.draft_model_config.hf_config,
