@@ -7,7 +7,7 @@ FROM ${BASE_IMAGE} AS whl_builder
 ARG HTTP_PROXY
 ARG PIP_INDEX_URL
 ARG PIP_TRUSTED_HOST
-ARG OMNI_VERSION_NUM=0.5.0
+ARG OMNI_VERSION_NUM
 
 WORKDIR /workspace
 
@@ -93,6 +93,7 @@ RUN export http_proxy=${HTTP_PROXY} && \
     if [ -f /workspace/dist/ascend*.whl ]; then \
         pip install /workspace/dist/ascend*.whl; \
     fi && \
+    rm -rf /workspace/dist && \
     echo 'export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/lib64:/usr/local/lib:/workspace/dist/lib' >> ~/.bashrc;
 
 ENTRYPOINT ["bash"]
