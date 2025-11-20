@@ -12,6 +12,7 @@
         "decode_moe_dispatch_combine": true,
         "use_super_kernel": true,
         "enable_c8": true,
+        "use_tnd_pa":true,
         "use_mlaprolog": false,
         "control_accept_rate": -1,
         "use_prefetch": true,
