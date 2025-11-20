@@ -880,7 +880,7 @@ static ngx_int_t ngx_http_prefill_wakeup(omni_req_t *req)
         omni_req_enter_phase(req, PHASE_DECODE_WAITING_SCHEDULE);
         ngx_shmtx_unlock(&g_state->shmtx);
         struct timeval tv;
-        omni_get_current_time(&tv, NULL);
+        omni_get_current_time(&tv);
         req->metrics.time_enter_wait_decode = tv;
 
         ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
