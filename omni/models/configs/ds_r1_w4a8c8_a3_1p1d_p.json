@@ -14,7 +14,7 @@
       "control_accept_rate": -1,
       "enable_prefill_micro_batch": false,
       "experts_pruning": true,
-      "use_mlaprolog": false,
-      "fa_quant": false
+      "use_mlaprolog": true,
+      "fa_quant": true
     }
   }
