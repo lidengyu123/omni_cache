@@ -468,8 +468,6 @@ static ngx_int_t omni_proxy_handler(ngx_http_request_t *r)
     g_state->decode_pod_size = olcf->decode_pod_size;
     g_state->prefill_pod_size = olcf->prefill_pod_size;
 
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
     ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                     "<<<Action: Time received; Timestamp:%d.%06d; RequestID:%s", req->metrics.time_received.tv_sec, req->metrics.time_received.tv_usec, req->request_id);
 
@@ -778,7 +776,7 @@ static ngx_int_t ngx_http_prefill_post_subrequest(ngx_http_request_t *subr, void
         omni_phase_transition_all(req, PHASE_PREFILLING, PHASE_DECODE_WAITING_SCHEDULE);
         omni_get_current_time(&req->metrics.time_enter_wait_decode);
         ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
-                    "<<<Action: Enter state D waiting; Timestamp:%d.%06d; RequestID:%s", tv.tv_sec, tv.tv_usec, req->request_id);
+                    "<<<Action: Enter state D waiting; Timestamp:%d.%06d; RequestID:%s", req->metrics.time_enter_wait_decode.tv_sec, req->metrics.time_enter_wait_decode.tv_usec, req->request_id);
     } else {
         omni_remove_req_from_group_by_req_index(req->slot_index, &omni_get_local_state()->groups[PHASE_PREFILLING]);
 
@@ -881,10 +879,10 @@ static ngx_int_t ngx_http_prefill_wakeup(omni_req_t *req)
         omni_add_req_to_group(req->slot_index, &omni_get_global_state()->groups[PHASE_DECODE_WAITING_SCHEDULE]);
         omni_req_enter_phase(req, PHASE_DECODE_WAITING_SCHEDULE);
         ngx_shmtx_unlock(&g_state->shmtx);
-
-        req->metrics.time_enter_wait_decode = ngx_current_msec;
         struct timeval tv;
-        gettimeofday(&tv, NULL);
+        omni_get_current_time(&tv, NULL);
+        req->metrics.time_enter_wait_decode = tv;
+
         ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                     "<<<Action: Enter state D waiting; Timestamp:%d.%06d; RequestID:%s", tv.tv_sec, tv.tv_usec, req->request_id);
     }
