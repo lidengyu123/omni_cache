@@ -18,7 +18,6 @@ import copy
 import itertools
 from typing import Iterable, List, Optional, Set, Tuple, Union
 import torch
-import torch_npu
 from torch import nn
 from transformers import PretrainedConfig
 import torch.distributed as dist

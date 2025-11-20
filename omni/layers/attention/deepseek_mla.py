@@ -905,6 +905,7 @@ class DeepseekMLA(nn.Module):
         else:
             attn_output.fill_(0)
 
+        self.stream1 = None
         if model_extra_config.operator_opt_config.use_omni_cache and \
             attn_metadata is not None:
             attn_metadata.omni_cache.synchronize_d2h(kv_a.unsqueeze(1), k_pe, attn_metadata.slot_mapping, self.layer_idx, kv_event)
