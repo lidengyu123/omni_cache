@@ -33,7 +33,7 @@
     DOCKER_NAME_C: "sglang_proxy_container"
     SCRIPTS_PATH: "/tmp/scripts_path"
     GLOO_SOCKET_IFNAME: "network_interface"
-    USE_OMNI_PROXY: "1"
+    USE_OMNI_PROXY: "0"
 
 
   vars:
@@ -262,8 +262,9 @@
           --decode-endpoints "$decode_result" \
           --log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_error.log \
           --log-level info \
+          --access-log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_access.log \
           --core-num 4 \
-          --start-core-index 16 \
+          --start-core-index 0 \
           --omni-proxy-pd-policy parallel \
           --omni-proxy-model-path $MODEL_PATH
       else
