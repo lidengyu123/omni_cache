@@ -280,9 +280,9 @@ class DeepseekDecoderLayer(nn.Module):
                                      scope="superkernel_decode_layer"):
                 if model_extra_config.operator_opt_config.use_prefetch:
                     if self.is_moe:
-                        torch_npu.npu_prefetch(self.mlp.gate.weight, hidden_states, 56 * 1024 * 1024)
+                        torch_npu.npu_prefetch(self.mlp.gate.weight, hidden_states, model_extra_config.operator_opt_config.dense_mlp_prefetch * 1024 * 1024)
                     else:
-                        torch_npu.npu_prefetch(self.mlp.gate_up_proj.weight, hidden_states, 56 * 1024 * 1024)
+                        torch_npu.npu_prefetch(self.mlp.gate_up_proj.weight, hidden_states, model_extra_config.operator_opt_config.dense_mlp_prefetch * 1024 * 1024)
                 hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
 
         # Perform full hidden splitting to avoid OOM
@@ -581,7 +581,7 @@ class DeepseekV3Model(nn.Module):
 
         hidden_states = tensor_model_parallel_all_gather(hidden_states, dim=0)
         if model_extra_config.operator_opt_config.use_prefetch:
-            torch_npu.npu_prefetch(lm_head.weight, hidden_states, 135 * 1024 * 1024)
+            torch_npu.npu_prefetch(lm_head.weight, hidden_states, model_extra_config.operator_opt_config.lm_head_prefetch * 1024 * 1024)
 
         if model_extra_config.parall_config.attn_sp_size > 1 and attn_metadata_first is not None:
             # reverse sp split
