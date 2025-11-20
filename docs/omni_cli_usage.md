@@ -246,6 +246,8 @@ omni_cli 会在命令执行路径创建配置文件，并依赖该配置文件�
    > --config_path:  使用指定omni_cli配置文件拉起服务，默认为 $pwd/server_profiles.yml
    >
    > --run_dev: 开发者快速拉起，跳过ranktable生成和global proxy拉起。需确保已经进行normal拉起，完成ranktable生成和global proxy拉起。
+   >    
+   > --proxy-only: 仅拉起global proxy。
 
    使用示例：
 
