@@ -416,10 +416,6 @@ class DeepseekMoE(nn.Module):
     def _forward_decode_norm(self, hidden_states: torch.Tensor, residual: torch.Tensor, attn_metadata: AttentionMetadata, layer_id: int, next_attention_weights: Optional[dict]=None) -> torch.Tensor:
         if model_extra_config.operator_opt_config.moe_multi_stream_tune and \
             model_extra_config.operator_opt_config.decode_moe_dispatch_combine:
-            # if model_extra_config.operator_opt_config.use_super_kernel:
-            #     with tng.scope.super_kernel(self.prefix, 'stream-fusion=1'):
-            #         return self._forward_decode_dispatch_combine(hidden_states, residual, attn_metadata, layer_id, next_attention_weights)
-            # else:
             return self._forward_decode_dispatch_combine(hidden_states, residual, attn_metadata, layer_id, next_attention_weights)
         if model_extra_config.operator_opt_config.moe_multi_stream_tune:
             with tng.scope.npu_stream_switch('21'):

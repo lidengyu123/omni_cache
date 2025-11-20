@@ -314,15 +314,12 @@ class DeepseekDecoderLayer(nn.Module):
             hidden_states = torch.cat(hidden_state_out)[:local_length]
             residual = torch.cat(residual_out)[:local_length]
         else:
-            # with ConditionalTNGScope(super_kernel=not is_prefill and model_extra_config.operator_opt_config.use_super_kernel,
-            #                          scope="superkernel_decode_layer"):
             if self.is_moe == True:
                 # omni placement do not support super kernel
-                    hidden_states, residual = self.mlp(hidden_states, residual, attn_metadata, layer_id, next_attention_weights)
-                    if isinstance(hidden_states, (tuple, list)):
-                        assert len(hidden_states) == 2
-                        hidden_states = hidden_states[0] + hidden_states[1]
-                        # hidden_states = torch._foreach_add((hidden_states[0],), (hidden_states[1],))[0]
+                hidden_states, residual = self.mlp(hidden_states, residual, attn_metadata, layer_id, next_attention_weights)
+                if isinstance(hidden_states, (tuple, list)):
+                    assert len(hidden_states) == 2
+                    hidden_states = hidden_states[0] + hidden_states[1]
             elif self.is_ffn_die:
                 pass
             else:
