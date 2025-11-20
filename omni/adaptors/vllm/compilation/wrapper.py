@@ -11,7 +11,6 @@ import vllm.envs as envs
 from vllm.utils import supports_dynamo
 
 from omni.adaptors.vllm.compilation.compile_config import get_torchair_config
-from omni.models.config_loader.loader import model_extra_config
 
 logger = init_logger(__name__)
 torch._dynamo.config.inline_inbuilt_nn_modules=False

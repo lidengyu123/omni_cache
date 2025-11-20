@@ -5,16 +5,15 @@ import tempfile
 import os
 import shlex
 
-
 def register_values(inventory):
     # calculate PREFILL_API_SERVER_LIST
     prefill_api_server_list = []
-
+    
     for host, vars in inventory['all']['children']['P']['hosts'].items():
         ansible_host_val = vars.get('ansible_host', '')
         host_ip_val = vars.get('host_ip', '')
         api_port_val = vars.get('env', '').get('API_PORT', '')
-
+        
         if ansible_host_val and host_ip_val and ansible_host_val == host_ip_val:
             entry = f"{ansible_host_val}:{api_port_val}"
             if entry not in prefill_api_server_list:
@@ -24,7 +23,7 @@ def register_values(inventory):
 
     # calculate DECODE_API_SERVER_LIST
     decode_api_server_list = []
-
+    
     for host, vars in inventory['all']['children']['D']['hosts'].items():
         ip = vars.get('ansible_host', '')
         api_port_val = vars.get('env', {}).get('API_PORT', '')
@@ -39,7 +38,7 @@ def register_values(inventory):
         device_count = devices_str.count(',') + 1
 
         num = int(device_count / tp)
-
+        
         if ip:
             entry = f"{ip}:{api_port_val}@{num}"
             if entry not in decode_api_server_list:
@@ -210,6 +209,6 @@ def omni_run_proxy(inventory):
     inv = None
     with open(inv_file, "r", encoding="utf-8") as f:
         inv = yaml.safe_load(f)
-
+    
     result = register_values(inv)
     process_results(result, inv, inv_file)
