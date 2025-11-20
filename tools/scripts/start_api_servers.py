@@ -84,6 +84,8 @@ def start_single_node_api_servers(
     gpu_util,
     block_size,
     tp,
+    pp,
+    distributed_executor_backend,
     served_model_name,
     server_offset=0,
     kv_transfer_config=None,
@@ -96,6 +98,13 @@ def start_single_node_api_servers(
     no_enable_prefix_caching=False,
     num_speculative_tokens=1,
     no_enable_chunked_prefill=False,
+    reasoning_parser=None,
+    enable_auto_tool_choice=False,
+    tool_call_parser=None,
+    chat_template=None,
+    tool_parser_plugin=None,
+    dtype=None,
+    print_screen = False,
 ):
     """Start multiple VLLM API servers with specified configurations."""
 
@@ -144,6 +153,7 @@ def start_single_node_api_servers(
             "--gpu-memory-utilization", str(gpu_util),
             "--block_size", str(block_size),
             "--tensor-parallel-size", str(tp),
+            "--pipeline-parallel-size", str(pp),
             "--data-parallel-size", str(dp_per_server),   # one engine core for one dp
             "--data-parallel-size-local", "1",            # 'Number of data parallel replicas '
             "--data-parallel-address", master_ip,         # 'Address of data parallel cluster '
@@ -152,6 +162,8 @@ def start_single_node_api_servers(
             "--served-model-name", served_model_name,
             "--max-model-len", str(max_tokens)
         ]
+        if distributed_executor_backend is not None and distributed_executor_backend != "None":
+            cmd.extend(["--distributed-executor-backend", str(distributed_executor_backend)])
         if enable_mtp:
             cmd.extend(["--speculative_config", '{"method": "deepseek_mtp", "num_speculative_tokens": ' + str(num_speculative_tokens) + '}'])
         if kv_transfer_config:
@@ -164,6 +176,18 @@ def start_single_node_api_servers(
             cmd.extend(["--no-enable-prefix-caching"])
         if no_enable_chunked_prefill:
             cmd.extend(["--no-enable-chunked-prefill"])
+        if reasoning_parser:
+            cmd.extend(["--reasoning-parser", str(reasoning_parser)])
+        if enable_auto_tool_choice:
+            cmd.extend(["--enable-auto-tool-choice"])
+        if tool_call_parser:
+            cmd.extend(["--tool-call-parser", str(tool_call_parser)])
+        if chat_template:
+            cmd.extend(["--chat-template", str(chat_template)])
+        if tool_parser_plugin:
+            cmd.extend(["--tool-parser-plugin", str(tool_parser_plugin)])
+        if dtype:
+            cmd.extend(["--dtype", str(dtype)])
 
         logger_path = os.path.join(log_dir, f"server_{rank}.log")
         existed_logger_files = [f for f in glob.glob(logger_path + "*") if re.search(f"server_{rank}\.log(\.\d+)?$", f)]
@@ -183,8 +207,12 @@ def start_single_node_api_servers(
             tmp_file.close()
 
             env["VLLM_LOGGING_CONFIG_PATH"] = tmp_file_name
-            stdout = subprocess.DEVNULL
-            stderr = subprocess.DEVNULL
+            if print_screen:
+                stdout = sys.stdout
+                stderr = sys.stdout
+            else:
+                stdout = subprocess.DEVNULL
+                stderr = subprocess.DEVNULL
             # occupy space
             log_file = tmp_file
         else:
@@ -270,6 +298,8 @@ if __name__ == "__main__":
         help="GPU memory utilization")
     parser.add_argument("--block-size", type=int, default=128, help="Block size for VLLM")
     parser.add_argument("--tp", type=int, default=1, help="Tensor parallelism size")
+    parser.add_argument("--pp", type=int, default=1, help="Pipeline parallelism size")
+    parser.add_argument("--distributed-executor-backend", type=str, default="None", help="Distributed executor backend used for multi-nodes")
     parser.add_argument("--served-model-name", type=str, required=True, help="Name of the served model")
     parser.add_argument("--max-model-len", default=16384, type=int, help="max number of tokens")
     parser.add_argument("--max-port-attempts", type=int, default=20, help="Max attempts to find an available port")
@@ -289,6 +319,14 @@ if __name__ == "__main__":
     parser.add_argument("--no-enable-prefix-caching", default=False, action="store_true")
     parser.add_argument("--no-enable-chunked-prefill", default=False, action="store_true")
     parser.add_argument("--num-speculative-tokens", type=int, default=1)
+    parser.add_argument("--reasoning-parser", type=str, help="Name of reasoning parser")
+    parser.add_argument("--enable-auto-tool-choice", default=False, action="store_true")
+    parser.add_argument("--tool-call-parser", type=str, help="Name of tool call parser")
+    parser.add_argument("--chat-template", type=str, help="Path of chat template")
+    parser.add_argument("--tool-parser-plugin", type=str, help="Path of reasoning parser")
+    parser.add_argument("--dtype", type=str, help="Data type of model")
+    parser.add_argument("--print-screen", default=False, action="store_true")
+    
 
     args = parser.parse_args()
     if not args.num_dp:
@@ -310,6 +348,8 @@ if __name__ == "__main__":
         gpu_util=args.gpu_util,
         block_size=args.block_size,
         tp=args.tp,
+        pp=args.pp,
+        distributed_executor_backend=args.distributed_executor_backend,
         served_model_name=args.served_model_name,
         log_dir=args.log_dir,
         max_port_attempts=args.max_port_attempts,
@@ -319,7 +359,14 @@ if __name__ == "__main__":
         additional_config=args.additional_config,
         enable_mtp=args.enable_mtp,
         num_speculative_tokens=args.num_speculative_tokens,
-        no_enable_chunked_prefill=args.no_enable_chunked_prefill
+        no_enable_chunked_prefill=args.no_enable_chunked_prefill,
+        reasoning_parser=args.reasoning_parser,
+        enable_auto_tool_choice=args.enable_auto_tool_choice,
+        tool_call_parser=args.tool_call_parser,
+        chat_template=args.chat_template,
+        tool_parser_plugin=args.tool_parser_plugin,
+        dtype=args.dtype,
+        print_screen = args.print_screen
     )
 
     # Register SIGINT handler for Ctrl+C
