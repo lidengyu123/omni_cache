@@ -23,8 +23,6 @@ import msgpack
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
-from omni.accelerators.cache.omni_cache import BaseOmniCache
-
 from vllm.config import VllmConfig
 from vllm.distributed.kv_transfer.kv_connector.v1.base import (
     KVConnectorBase_V1, KVConnectorMetadata, KVConnectorRole)
@@ -691,6 +689,8 @@ class DecodeConnectorScheduler:
 class DecodeConnectorWorker:
     """Worker implementation for datadist (decode)."""
 
+    _h2d_wait = threading.Event()
+
     def __init__(self, vllm_config: "VllmConfig", host_ip: str, cluster_id_start: int):
         self.vllm_config = vllm_config
         self.cluster_id_start = cluster_id_start
@@ -724,7 +724,7 @@ class DecodeConnectorWorker:
         max_concurrents = 1
         self.executor = ThreadPoolExecutor(max_workers=max_concurrents)
 
-        self.omni_cache: BaseOmniCache = None
+        self.omni_cache = None
 
         if self.async_pull_kv:
             thread_name = f"async_pull_kv_{self.dp_rank}"
@@ -1064,22 +1064,10 @@ class DecodeConnectorWorker:
         t_submit = ctx.t_submit
         t_resp = ctx.t_resp if ctx.t_resp > 0 else time.time()
 
-        tp_size = self.vllm_config.parallel_config.tensor_parallel_size
-        if tp_size == 1:
-            if ctx.remote_request_id is not None:
-                self._send_pulled_kv_req_list(ctx.remote_host_ip, [ctx.remote_request_id])
-            with self._transfer_lock:
-                self._recving_transfers.append(ctx.request_id)
-        else:
-            torch.distributed.barrier(group=get_tp_group().cpu_group)
-            if get_tensor_model_parallel_rank() == 0 and ctx.remote_request_id is not None:
-                self._send_pulled_kv_req_list(ctx.remote_host_ip, [ctx.remote_request_id])
-            with self._transfer_lock:
-                self._recving_transfers.append(ctx.request_id)
-
         if self.omni_cache is None or self.omni_cache.device_cache is None:
             raise RuntimeError("Error! omni_cache is None or device_cache is None.")
 
+        DecodeConnectorWorker._h2d_wait.wait()
         t_h2d_start = time.time()
         block_table_ts = None
         if hasattr(self, "_prebuilt_block_tables"):
@@ -1094,13 +1082,28 @@ class DecodeConnectorWorker:
         t_h2d_end = time.time()
         logger.warning(" ***** Time cost of decode synchronize_h2d is %.3f ms (req_id:%s)",
                        (t_h2d_end - t_h2d_start) * 1000.0, ctx.request_id)
+        
+        tp_size = self.vllm_config.parallel_config.tensor_parallel_size
+        if tp_size == 1:
+            if ctx.remote_request_id is not None:
+                self._send_pulled_kv_req_list(ctx.remote_host_ip, [ctx.remote_request_id])
+            with self._transfer_lock:
+                self._recving_transfers.append(ctx.request_id)
+        else:
+            torch.distributed.barrier(group=get_tp_group().cpu_group)
+            if get_tensor_model_parallel_rank() == 0 and ctx.remote_request_id is not None:
+                self._send_pulled_kv_req_list(ctx.remote_host_ip, [ctx.remote_request_id])
+            with self._transfer_lock:
+                self._recving_transfers.append(ctx.request_id)
 
-        total_cost = (t_h2d_end - t_submit)
+        
+        total_cost = (time.time() - t_submit)
         logger.warning(" ***** read block total: req_id:%s, cost:%.6f s", ctx.request_id, total_cost)
 
     def stop_zmq_thread(self, wait: bool = True):
         self._resp_stop.set()
         self._h2d_stop.set()
+        DecodeConnectorWorker._h2d_wait.set()
         if self._resp_thread and wait:
             self._resp_thread.join(timeout=2.0)
         if self._h2d_thread and wait:
@@ -1231,3 +1234,7 @@ def stdout_printer(q: queue.Queue,
     finally:
         if file_obj is not None:
             file_obj.close()
+
+def decode_h2d_trigger():
+    DecodeConnectorWorker._h2d_wait.set()
+    DecodeConnectorWorker._h2d_wait.clear()
