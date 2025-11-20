@@ -338,8 +338,8 @@ class DeepseekMoE(nn.Module):
         if self.experts_pruning:
             self.experts_pruning_threshold = torch.tensor(
                     [0, 0.01, 0.01, 0.01, 0.0665, 0.086, 0.125, 0.135])
-                    self.decode_experts_pruning = (model_extra_config.operator_opt_config.decode_experts_pruning and 
-                                           model_extra_config.operator_opt_config.decode_moe_dispatch_combine)
+        self.decode_experts_pruning = (model_extra_config.operator_opt_config.decode_experts_pruning and 
+                                model_extra_config.operator_opt_config.decode_moe_dispatch_combine)
         if self.decode_experts_pruning:
             self.decode_experts_pruning_threshold= torch.tensor(
                     [0, 0.01, 0.01, 0.01, 0.0665, 0.086, 0.125, 0.135], dtype=torch.float32).npu()
