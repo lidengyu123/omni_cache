@@ -213,15 +213,6 @@ def patch_pangu():
                                 "to support multiple layers."
                             )
                 elif (self.draft_model_config.hf_config.model_type ==
-                      "pangu_ultra_moe_mtp"):
-                    self.method = "pangu_ultra_moe_mtp"
-                    if self.num_speculative_tokens > 1:
-                        logger.info(
-                                "All Pangu Ultra MoE MTP models only have " \
-                                "one layer. Might need some code changes " \
-                                "to support multiple layers."
-                            )
-                elif (self.draft_model_config.hf_config.model_type ==
                       "qwen3_moe" and self.method == "deepseek_mtp"):
                     self.method = "qwen3_mtp"
                     n_predict = getattr(self.draft_model_config.hf_config, "num_nextn_predict_layers", None)
@@ -231,6 +222,15 @@ def patch_pangu():
                     if self.num_speculative_tokens > 1: 
                         logger.info(
                                 "All Qwen3 MTP models only have " \
+                                "one layer. Might need some code changes " \
+                                "to support multiple layers."
+                            )
+                elif (self.draft_model_config.hf_config.model_type ==
+                      "pangu_ultra_moe_mtp"):
+                    self.method = "pangu_ultra_moe_mtp"
+                    if self.num_speculative_tokens > 1:
+                        logger.info(
+                                "All Pangu Ultra MoE MTP models only have " \
                                 "one layer. Might need some code changes " \
                                 "to support multiple layers."
                             )
