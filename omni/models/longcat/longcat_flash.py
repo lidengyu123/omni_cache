@@ -1,27 +1,5 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2025 Huawei Technologies Co., Ltd. All Rights Reserved.
-
-# Adapted from
-# https://github.com/huggingface/transformers/blob/v4.28.0/src/transformers/models/llama/modeling_llama.py
-# Copyright 2023 The vLLM team.
-# Copyright 2023 DeepSeek-AI and the HuggingFace Inc. team. All rights reserved.
-#
-# This code is based on EleutherAI's GPT-NeoX library and the GPT-NeoX
-# and OPT implementations in this library. It has been modified from its
-# original forms to accommodate minor architectural differences compared
-# to GPT-NeoX and OPT used by the Meta AI team that trained the model.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 """Inference-only Longcat-Flash model."""
 from typing import Iterable, List, Optional, Set, Tuple, Union
 import torch
@@ -62,9 +40,7 @@ from omni.models.config_loader.loader import model_extra_config
 from omni.models.longcat.longcat_moe import LongcatFlashMoE
 from omni.layers.attention.deepseek_mla import DeepseekMLA
 from omni.models.deepseek.deepseek_v3 import ParallelDeepseekMLP
-if model_extra_config.operator_opt_config.unquant_bmm_nz:
-    # if use weight nz, this config must be True
-    torch.npu.config.allow_internal_format = True
+
 
 """MLP module activation split length, split by 64G VRAM, need to confirm the optimal split length based on sequence length and performance"""
 SEQ_SPLIT_LENGTH_BEFORE_ALL_GATHER = 64
