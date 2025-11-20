@@ -249,7 +249,7 @@ class Qwen3MoeAttention(nn.Module):
             k_by_head = self.k_norm(k_by_head)
             k = k_by_head.view(k.shape)
 
-        if attn_metadata is None:
+        if attn_metadata is None or attn_metadata.total_step > 1:
             cos, sin = self.rotary_emb.get_cos_sin(positions)
         else:
             cos = attn_metadata.cos
