@@ -51,9 +51,7 @@ class TorchNpuCompilerWrapperWithCustomDispatcher:
                                               name=new_forward_proxy_name,
                                               argdefs=self.forward.__defaults__)
                 self.__dict__[new_forward_proxy_name] = new_func.__get__(self, nn.Module)
-                config = get_torchair_config()
-                if model_extra_config.operator_opt_config.inplace_add_rms_norm_fustion_pass:
-                    config.ge_config.optimization_switch = "InplaceAddRmsNormFusionPass:off"
+                config = get_torchair_config(self.vllm_config)
                 self.cached_compiled_models[gear_size] = torchair.inference.cache_compile(
                     self.__dict__[new_forward_proxy_name],
                     config=config,

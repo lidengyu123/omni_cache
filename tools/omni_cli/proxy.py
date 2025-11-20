@@ -52,7 +52,6 @@ def register_values(inventory):
         'DECODE_API_SERVER_LIST': decode_api_server_list_result
     }
 
-
 def process_results(results, inventory, inv_file):
     prefill_result = results['PREFILL_API_SERVER_LIST']
     decode_api_servers = results['DECODE_API_SERVER_LIST']

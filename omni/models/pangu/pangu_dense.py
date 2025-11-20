@@ -28,6 +28,7 @@ from transformers import PretrainedConfig
 
 from vllm.forward_context import get_forward_context
 from vllm.attention import Attention, AttentionType, AttentionMetadata
+from omni.layers.attention.layer import attention_init_c8
 from vllm.compilation.decorators import support_torch_compile
 from vllm.config import CacheConfig, VllmConfig
 from vllm.distributed import get_pp_group, get_tensor_model_parallel_world_size, get_tensor_model_parallel_rank
@@ -54,7 +55,8 @@ from omni.layers.linear import (
     RowParallelFlashCommLinear,
     QKVParallelFlashCommLinear
 )
-from omni.layers.rotary_embedding import get_rope, QwenRotaryEmbedding
+from omni.layers.rotary_embedding import get_rope, QwenRotaryEmbedding, QwenMRotaryEmbedding
+from omni.models.config_loader.loader import model_extra_config
 
 DEFAULT_ROPE_THETA = 1000000
 # if use weight nz, this config must be True
@@ -154,17 +156,32 @@ class PanguEmbeddedAttention(nn.Module):
         else:
             sliding_window = None
 
-        self.attn = Attention(
-            self.num_heads,
-            self.head_dim,
-            self.scaling,
-            num_kv_heads=self.num_kv_heads,
-            cache_config=cache_config,
-            quant_config=quant_config,
-            per_layer_sliding_window=sliding_window,
-            attn_type=attn_type,
-            prefix=f"{prefix}.attn",
-        )
+        if model_extra_config.operator_opt_config.enable_c8:
+            Attention.__init__ = attention_init_c8
+            self.attn = Attention(
+                self.num_heads,
+                self.head_dim,
+                self.scaling,
+                num_kv_heads=self.num_kv_heads,
+                cache_config=cache_config,
+                quant_config=quant_config,
+                per_layer_sliding_window=sliding_window,
+                attn_type=attn_type,
+                prefix=f"{prefix}.attn",
+                total_num_kv_heads=self.total_num_kv_heads
+            )
+        else:
+            self.attn = Attention(
+                self.num_heads,
+                self.head_dim,
+                self.scaling,
+                num_kv_heads=self.num_kv_heads,
+                cache_config=cache_config,
+                quant_config=quant_config,
+                per_layer_sliding_window=sliding_window,
+                attn_type=attn_type,
+                prefix=f"{prefix}.attn",
+            )
 
     def forward(
         self,
@@ -177,7 +194,10 @@ class PanguEmbeddedAttention(nn.Module):
     ) -> torch.Tensor:
         qkv, _ = self.qkv_proj(hidden_states, x_transform=x_transform)
         q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
-        q, k = self.rotary_emb(positions, q, k, cos, sin)
+        if type(self.rotary_emb) is QwenMRotaryEmbedding:
+            q, k = self.rotary_emb(positions, q, k)
+        else:
+            q, k = self.rotary_emb(positions, q, k, cos, sin)
         attn_output = self.attn(q, k, v)
         output, _ = self.o_proj(attn_output, reduce_type="RS", next_layer=next_layer)
         return output
@@ -278,9 +298,12 @@ class PanguEmbeddedDecoderLayer(nn.Module):
         sin: torch.Tensor,
         next_layer: torch.nn.Module = None
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        use_prefetch = int(os.environ.get('USE_WEIGHT_PREFETCH',"1"))
-        
-        if use_prefetch:
+        attn_metadata = get_forward_context().attn_metadata
+        if attn_metadata is not None and attn_metadata[next(iter(attn_metadata))].attn_state == AscendAttentionState.PrefillNoCache:
+            is_prefill = True
+        else:
+            is_prefill = False       
+        if model_extra_config.operator_opt_config.use_prefetch and not is_prefill:
             mlp_layer = [self.mlp.gate_up_proj, self.mlp.down_proj]
             attn_layer = [next_layer.self_attn.qkv_proj, next_layer.self_attn.o_proj] if next_layer else None
         else:
@@ -298,20 +321,15 @@ class PanguEmbeddedDecoderLayer(nn.Module):
                 hidden_states, residual)
             x_transform = "AG"
         
-        if use_prefetch and attn_layer:
-            MAX_PREFETCH_SIZE = 90000000
+        if model_extra_config.operator_opt_config.use_prefetch and attn_layer and not is_prefill:
+            attn_prefetch_size = model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024
             for layer in attn_layer:
-                torch_npu.npu_prefetch(layer.weight, hidden_states, MAX_PREFETCH_SIZE)
+                torch_npu.npu_prefetch(layer.weight, hidden_states, attn_prefetch_size)
 
         hidden_states = self.self_attn(positions=positions,
                                     hidden_states=hidden_states, cos=cos, sin=sin, x_transform=x_transform, next_layer=mlp_layer)
 
         # Fully Connected
-        attn_metadata = get_forward_context().attn_metadata
-        if attn_metadata is not None and attn_metadata[next(iter(attn_metadata))].attn_state == AscendAttentionState.PrefillNoCache:
-            is_prefill = True
-        else:
-            is_prefill = False
         hidden_states, residual = self.post_attention_layernorm(
             hidden_states, residual)
         hidden_states = self.mlp(hidden_states, x_transform="AG", reduce_type="RS", is_prefill=is_prefill)
@@ -366,13 +384,6 @@ class PanguEmbeddedModel(nn.Module):
         self.make_empty_intermediate_tensors = (
             make_empty_intermediate_tensors_factory(
                 ["hidden_states", "residual"], config.hidden_size))
-        
-        base = getattr(config, "rope_theta", DEFAULT_ROPE_THETA)
-        rotary_dim = getattr(config, "head_dim", config.hidden_size // config.num_attention_heads)
-        max_len = config.max_position_embeddings
-        full_cos, full_sin = QwenRotaryEmbedding.compute_full_cos_sin(base, rotary_dim, max_len)
-        self.register_buffer("full_cos", full_cos, persistent=False)
-        self.register_buffer("full_sin", full_sin, persistent=False)
 
     def get_input_embeddings(self, input_ids: torch.Tensor) -> torch.Tensor:
         return self.embed_tokens(input_ids)
@@ -381,6 +392,7 @@ class PanguEmbeddedModel(nn.Module):
         self,
         input_ids: Optional[torch.Tensor],
         positions: torch.Tensor,
+        attn_metadata: AttentionMetadata,
         intermediate_tensors: Optional[IntermediateTensors],
         inputs_embeds: Optional[torch.Tensor] = None,
     ) -> Union[torch.Tensor, IntermediateTensors, tuple[torch.Tensor,
@@ -395,10 +407,17 @@ class PanguEmbeddedModel(nn.Module):
             assert intermediate_tensors is not None
             hidden_states = intermediate_tensors["hidden_states"]
             residual = intermediate_tensors["residual"]
-
-        cos = torch.index_select(self.full_cos, dim=0, index=positions)  # cos.shape [num_tokens, head_size]
-        sin = torch.index_select(self.full_sin, dim=0, index=positions)
-
+        if type(self.layers[0].self_attn.rotary_emb) is QwenMRotaryEmbedding:
+            cos = None
+            sin = None
+        else:
+            if attn_metadata is None :
+                cos, sin = self.layers[0].self_attn.rotary_emb.get_cos_sin(positions)
+            else :
+                if isinstance(attn_metadata, dict):
+                    attn_metadata = attn_metadata[next(iter(attn_metadata))]
+                cos = attn_metadata.cos
+                sin = attn_metadata.sin
         aux_hidden_states = []
         for idx, layer in enumerate(
                 self.layers[self.start_layer:self.end_layer]):
@@ -434,6 +453,10 @@ class PanguEmbeddedModel(nn.Module):
         params_dict = dict(self.named_parameters())
         loaded_params: set[str] = set()
         for name, loaded_weight in weights:
+            if name.startswith("language_model."):
+                name = name[len("language_model."):]
+            if "visual." in name:
+                continue
             if "rotary_emb.inv_freq" in name:
                 continue
             if ("rotary_emb.cos_cached" in name
@@ -447,8 +470,6 @@ class PanguEmbeddedModel(nn.Module):
                 param = params_dict[scale_name]
                 weight_loader = getattr(param, "weight_loader",
                                         default_weight_loader)
-                loaded_weight = (loaded_weight if loaded_weight.dim() == 0 else
-                                 loaded_weight[0])
                 weight_loader(param, loaded_weight)
                 loaded_params.add(scale_name)
                 continue
@@ -599,7 +620,7 @@ class PanguEmbeddedForCausalLM(nn.Module, SupportsLoRA, SupportsPP):
         intermediate_tensors: Optional[IntermediateTensors] = None,
         inputs_embeds: Optional[torch.Tensor] = None,
     ) -> Union[torch.Tensor, IntermediateTensors]:
-        model_output = self.model(input_ids, positions, intermediate_tensors,
+        model_output = self.model(input_ids, positions, attn_metadata, intermediate_tensors,
                                   inputs_embeds)
         return model_output
 
