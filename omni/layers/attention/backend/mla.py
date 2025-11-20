@@ -540,11 +540,14 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                     self.runner.max_num_tokens)
 
                 # Prepare kv index for prefill get kv_latent from kv_cache
-                kv_index_list = []
-                if block_table is not None and block_table.numel() > 0:
-                    for seq_lens, block_tables in zip(seq_kvlen_group, block_groups):
-                        kv_index = self.get_kv_index(seq_lens, block_tables)
-                        kv_index_list.append(kv_index)
+                if self.runner.attn_state == AscendAttentionState.ChunkedPrefill:
+                    kv_index_list = []
+                    if block_table is not None and block_table.numel() > 0:
+                        for seq_lens, block_tables in zip(seq_kvlen_group, block_groups):
+                            kv_index = self.get_kv_index(seq_lens, block_tables)
+                            kv_index_list.append(kv_index)
+                else:     
+                    kv_index_list = None           
 
                 seq_qlen_group = [list(itertools.accumulate(sub_list)) for sub_list in seq_qlen_group]
                 seq_kvlen_group = [list(itertools.accumulate(sub_list)) for sub_list in seq_kvlen_group]
