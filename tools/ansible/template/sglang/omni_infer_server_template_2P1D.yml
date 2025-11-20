@@ -91,7 +91,7 @@
       if [ ${USE_OMNI_PROXY} = "1" ]; then
         EXTRA_ARGS="--max-num-batched-tokens 30000 --enforce-eager --enable-expert-parallel --disable-log-requests --max-num-seqs 16 --kv-events-config ${KV_EVENTS_CONFIG}"
       else
-        EXTRA_ARGS='--max-num-batched-tokens 30000 --enforce-eager --enable-expert-parallel --disable-log-requests --max-num-seqs 16 --no-enable-prefix-caching'
+        #EXTRA_ARGS='--max-num-batched-tokens 30000 --enforce-eager --enable-expert-parallel --disable-log-requests --max-num-seqs 16 --no-enable-prefix-caching'
       fi
 
       rm -rf .torchair_cache/
@@ -272,14 +272,12 @@
           --listen-port "$PROXY_NODE_PORT" \
           --prefill-servers-list "$prefill_result" \
           --decode-servers-list "$decode_result" \
-          --log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_error.log \
-          --log-level notice \
+          --log-file ${LOG_PATH}/nginx_error.log \
+          --log-level error \
           --core-num 4 \
-          --start-core-index 16 \
-          --prefill-lb-sdk ${PREFILL_LB_SDK} \
-          --decode-lb-sdk ${DECODE_LB_SDK} \
-          --prefill-max-num-seqs 16 \
-          --decode-max-num-seqs 32
+          --start-core-index 0 \
+          --engine-type sglang \
+          --bootstrap-port 8998 >> ${LOG_PATH}/nginx_error.log 2>&1
       fi
 
     kill_python_processes_cmd: |
