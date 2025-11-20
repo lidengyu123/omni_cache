@@ -12,7 +12,7 @@
       "merge_qkv": false,
       "gmm_nz": true,
       "decode_moe_dispatch_combine": true,
-      "use_super_kernel": false,
+      "use_super_kernel": true,
       "use_mlaprolog": true,
       "fa_quant": true,
       "cast_w2_scale_f32": true,
@@ -21,6 +21,7 @@
       "expert_gate_up_prefetch": 50,
       "expert_down_prefetch": 0,
       "attn_prefetch": 96,
-      "decode_experts_pruning": true
+      "decode_experts_pruning": true,
+      "ascend_operator_fusion_pass_set": "InplaceAddRmsNormFusionPass:off"
     }
   }
