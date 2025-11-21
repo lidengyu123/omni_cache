@@ -2866,13 +2866,6 @@ static ngx_command_t omni_proxy_commands[] = {
      NGX_HTTP_LOC_CONF_OFFSET,
      offsetof(ngx_http_omni_loc_conf_t, decode_max_num_seqs),
      NULL},
-    
-    {ngx_string("omni_proxy_max_tokens_weight"),
-     NGX_HTTP_LOC_CONF | NGX_CONF_TAKE1,
-     ngx_conf_set_num_slot,
-     NGX_HTTP_LOC_CONF_OFFSET,
-     offsetof(ngx_http_omni_loc_conf_t, max_tokens_weight),
-     NULL},
 
     {ngx_string("omni_proxy_max_tokens_weight"),
      NGX_HTTP_LOC_CONF | NGX_CONF_TAKE1,
