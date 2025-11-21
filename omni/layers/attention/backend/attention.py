@@ -128,6 +128,7 @@ class AscendMetadata:
     is_pd_seperate_d: bool = False
     kv_index: Optional[torch.Tensor] = None
     mc2_mask: Optional[torch.Tensor] = None
+    total_step: Optional[int] = 1
 
     @staticmethod
     def advance_step(metadata, positions, block_size, pad_mask, model_layer):
@@ -393,7 +394,9 @@ class AscendAttentionMetadataBuilder(DummyAttentionMetadataBuilder):
                                        sin=sin,
                                        is_pd_seperate_d=is_pd_seperate_d,
                                        kv_index=kv_index,
-                                       mc2_mask=self.mc2_mask)
+                                       mc2_mask=self.mc2_mask,
+                                       total_step=self.runner.total_step
+                                       )
         return attn_metadata
 
     def build_dummy(self, num_tokens: int, max_pad_size: int = -1) -> AscendMetadata:
