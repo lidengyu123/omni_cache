@@ -85,6 +85,8 @@ class OmniBiGroupDataDistManager(LLMDataDistManager):
         for omni. In contrast, `src_blocks` is a list corresponding to the block table
         allocated for all layers during prefill.
         """
+        if os.getenv("PREFILL_MOCKUP", "0") == "1":
+            return
         if isinstance(src_blocks[0], int):
             src_blocks = [src_blocks] * len(tgt_blocks)
         torch.npu.set_device(f"npu:{self.local_rank}")
