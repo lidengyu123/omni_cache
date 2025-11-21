@@ -216,6 +216,8 @@ def start_single_node_api_servers(
             # occupy space
             log_file = tmp_file
         else:
+            if print_screen:
+                print(f"print_screen only takes effect when the VLLM_LOGGING_CONFIG_PATH is active")
             # Open a single log file for combined stdout and stderr
             log_file = open(logger_path, "w")
 
