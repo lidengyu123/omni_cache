@@ -142,7 +142,6 @@ class PanguEmbeddedAttention(nn.Module):
         self._init_rotary_emb(config,
                               rope_scaling=rope_scaling,
                               quant_config=quant_config)
-        self.rope_scaling = rope_scaling
 
         if hasattr(config, "interleaved_sliding_window"):
             interleaved_sliding_window = config.interleaved_sliding_window
