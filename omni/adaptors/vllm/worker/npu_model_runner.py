@@ -665,8 +665,7 @@ class NPUModelRunner(GPUModelRunner):
 
             if kv_cache_group_spec.kv_cache_spec.use_mla:
                 attn_metadata_i.slot_mapping[:total_num_scheduled_tokens] = block_table.slot_mapping[:total_num_scheduled_tokens]
-                input_positions = positions[:total_num_scheduled_tokens]
-                attn_metadata_i.decode.input_positions[:total_num_scheduled_tokens] = input_positions
+                attn_metadata_i.decode.input_positions[:total_num_scheduled_tokens] = positions[:total_num_scheduled_tokens]
                 first_layer_ind = self.model.model.start_layer
                 cos, sin = self.model.model.layers[first_layer_ind].self_attn.rotary_emb.get_cos_sin(attn_metadata_i.decode.input_positions)
                 attn_metadata_i.decode.cos = cos
@@ -675,12 +674,11 @@ class NPUModelRunner(GPUModelRunner):
                 attn_metadata_i.slot_mapping[:total_num_scheduled_tokens] = block_table.slot_mapping[:total_num_scheduled_tokens]
                 attn_metadata_i.slot_indices = torch.stack([attn_metadata_i.slot_mapping // block_size,
                     attn_metadata_i.slot_mapping % block_size], dim=1)
-                input_positions = positions[:total_num_scheduled_tokens]
                 if attn_metadata_i.attn_state == AscendAttentionState.PrefillNoCache:
                     attn_metadata_i.seq_lens_list = attn_metadata_i.seq_lens.tolist()
                 else:
                     attn_metadata_i.seq_lens_list = []
-                cos, sin = self.model.model.layers[0].self_attn.rotary_emb.get_cos_sin(input_positions)
+                cos, sin = self.model.model.layers[0].self_attn.rotary_emb.get_cos_sin(positions)
                 attn_metadata_i.cos = cos
                 attn_metadata_i.sin = sin
             if kv_cache_group_id == 0:
