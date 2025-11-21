@@ -65,11 +65,10 @@ class TaskConfig:
 class ModelParallelConfig:
     dense_mlp_tp_size: int = 1
     o_proj_tp_size: int = 1
-    share_expert_tp_size: int = 1
     attn_sp_size: int = 1
     redundancy_shared_expert_num: int = 0
     attn_dies: int = 0
-
+    enable_share_expert_tp: bool = False
  
 @dataclass
 class ModelOperatorOptConfig:

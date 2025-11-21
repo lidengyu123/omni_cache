@@ -17,7 +17,6 @@ from omni.adaptors.vllm.distributed.parallel_state import (
     get_round_cross_group_from_list,
     get_near_cross_group_from_list,
     get_mlp_tp_group,
-    get_share_expert_tp_group,
     GroupCoordinator,
 )
 from omni.models.config_loader.loader import model_extra_config
@@ -78,17 +77,6 @@ def all_gather_local(input_: torch.Tensor, idx: int, dim=-1) -> torch.Tensor:
 def all_gather_cross(input_: torch.Tensor, idx: int, dim=-1) -> torch.Tensor:
     return get_cross_group_from_list(idx).all_gather(input_, dim)
 
-def share_expert_all_gather(input_: torch.Tensor, dim=-1, comm_group: Optional[GroupCoordinator] = None):
-    if comm_group is None:
-        return get_share_expert_tp_group().all_gather(input_, dim)
-    else:
-        return comm_group.all_gather(input_, dim)
-
-def share_expert_reduce_scatter(input_: torch.Tensor, dim=-1, comm_group: Optional[GroupCoordinator] = None):
-    if comm_group is None:
-        return get_share_expert_tp_group().all_gather(input_, dim)
-    else:
-        return comm_group.reduce_scatter(input_, dim)
 
 def mlp_all_gather(input_: torch.Tensor, dim=-1, comm_group: Optional[GroupCoordinator] = None):
     if get_pipeline_parallel_world_size() > 1:

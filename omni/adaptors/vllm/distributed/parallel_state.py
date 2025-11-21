@@ -213,7 +213,6 @@ _CROSS_ROUND_COMM_LIST = None
 # kept for backward compatibility
 _LOCAL_WORLD: Optional[GroupCoordinator] = None
 _MLP_TP: Optional[GroupCoordinator] = None
-_SHARE_EXPERT_TP: Optional[GroupCoordinator] = None
 _STREAM1_ATTN_GROUP: Optional[GroupCoordinator] = None
 _STREAM1_MLP_GROUP: Optional[GroupCoordinator] = None
 _STREAM1_MOE_GROUP: Optional[GroupCoordinator] = None
@@ -239,7 +238,6 @@ def initialize_model_parallel(
     )
     initialize_mlp_tp_group(backend)
     initialize_local_world_group(backend)
-    initialize_share_expert_tp_group(backend)
 
     if model_extra_config.operator_opt_config.enable_prefill_micro_batch:
         initialize_stream1_attn_group(backend)
@@ -428,34 +426,6 @@ def initialize_mlp_tp_group(backend) -> None:
     )
 
 
-def initialize_share_expert_tp_group(backend) -> None:
-    # Get world size and rank. Ensure some consistencies.
-    if not torch.distributed.is_initialized():
-        raise RuntimeError("torch.distributed must be initialized")
-    world_size: int = torch.distributed.get_world_size()
-    share_expert_tp_size = model_extra_config.parall_config.share_expert_tp_size
-    if world_size % share_expert_tp_size != 0:
-        raise RuntimeError(f"Share Experts TP Size ({share_expert_tp_size}) should be divisible by world size ({world_size})")
-    backend = backend or torch.distributed.get_backend(get_world_group().device_group)
-
-    num_local_groups: int = world_size // share_expert_tp_size
-    global _SHARE_EXPERT_TP
-    if _SHARE_EXPERT_TP is not None:
-        raise RuntimeError("_SHARE_EXPERT_TP must be None")
-    group_ranks = []
-    for i in range(num_local_groups):
-        ranks = list(range(i * share_expert_tp_size, (i + 1) * share_expert_tp_size))
-        group_ranks.append(ranks)
-
-    # message queue broadcaster is only used in tensor model parallel group
-    _SHARE_EXPERT_TP = init_model_parallel_group(
-        group_ranks,
-        get_world_group().local_rank,
-        backend,
-        use_message_queue_broadcaster=False,
-        group_name="share_experts_tp_group",
-    )
-
 def initialize_o_proj_tp_group(backend) -> None:
     # Get world size and rank. Ensure some consistencies.
     if not torch.distributed.is_initialized():
@@ -636,10 +606,6 @@ def initialize_world_comm_group_list(backend) -> None:
 
 def get_mlp_tp_group() -> GroupCoordinator:
     return _MLP_TP
-
-
-def get_share_expert_tp_group() -> GroupCoordinator:
-    return _SHARE_EXPERT_TP
 
 
 def get_o_proj_tp_group() -> GroupCoordinator:

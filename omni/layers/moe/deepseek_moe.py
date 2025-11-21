@@ -64,7 +64,7 @@ from omni.layers.moe.fused_moe.layer import FusedMoE
 from omni.models.config_loader.loader import model_extra_config
 from omni.layers.moe.fused_moe.fused_moe import fused_experts_moe_dispatch_combine
 from omni.adaptors.vllm.utils import get_attr_by_names
-from omni.adaptors.vllm.distributed.parallel_state import get_share_expert_tp_group
+from omni.adaptors.vllm.distributed.parallel_state import get_local_world_group
 
 """NPU Stream Switch Names"""
 STREAM_SHARED_EXPERT = 'stream_shared_expert'
@@ -156,15 +156,15 @@ class ParallelDeepSeekMLP(nn.Module):
         self.prefix = prefix
         self.gate_up_proj = AscendMergedColumnParallelLinear(
             hidden_size, [intermediate_size] * 2,
-            tp_size=get_share_expert_tp_group().world_size,
-            tp_rank=get_share_expert_tp_group().rank_in_group,
+            tp_size=get_local_world_group().world_size,
+            tp_rank=get_local_world_group().rank_in_group,
             bias=False,
             quant_config=quant_config,
             prefix=f"{prefix}.gate_up_proj")
         self.down_proj = AscendRowParallelLinear(intermediate_size,
                                                     hidden_size,
-                                                    tp_size=get_share_expert_tp_group().world_size,
-                                                    tp_rank=get_share_expert_tp_group().rank_in_group,
+                                                    tp_size=get_local_world_group().world_size,
+                                                    tp_rank=get_local_world_group().rank_in_group,
                                                     bias=False,
                                                     quant_config=quant_config,
                                                     reduce_results=False,
@@ -174,7 +174,7 @@ class ParallelDeepSeekMLP(nn.Module):
                              "Only silu is supported for now.")
         self.act_fn_obj = SiluAndMul()
         self.quant_symbol = True if quant_config else False
-        self.tp_size = get_share_expert_tp_group().world_size
+        self.tp_size = get_local_world_group().world_size
     
     def act_fn(self, x, quant_symbol):
         if quant_symbol and isinstance(x, tuple):
@@ -183,13 +183,13 @@ class ParallelDeepSeekMLP(nn.Module):
         return self.act_fn_obj(x, quant_symbol)
 
     def forward(self,x):
-        x = get_share_expert_tp_group().all_gather(x, dim=0)
+        x = get_local_world_group().all_gather(x, dim=0)
         
         gate_up, _ = self.gate_up_proj.forward(x)
         x = self.act_fn(gate_up, self.quant_symbol)
         x, _ = self.down_proj.forward(x)
         
-        x = get_share_expert_tp_group().reduce_scatter(x)
+        x = get_local_world_group().reduce_scatter(x)
         return x
 
 def DynamicPruningUnsorted(topk_weights: torch.Tensor, 
@@ -224,7 +224,7 @@ class DeepseekMoE(nn.Module):
         n_routed_experts_names = ['num_routed_experts', 'n_routed_experts', 'num_experts']
         self.n_routed_experts = get_attr_by_names(config, n_routed_experts_names, 256)
         self.redundancy_shared_expert_num = model_extra_config.parall_config.redundancy_shared_expert_num
-        self.shared_experts_tp_size = model_extra_config.parall_config.share_expert_tp_size
+        self.enable_share_expert_tp = model_extra_config.parall_config.enable_share_expert_tp
         self.quant_symbol = quant_config is not None
         self.is_init_gate = False
         if os.getenv("ASCEND_PLATFORM", "A3")=="A2":
@@ -352,7 +352,7 @@ class DeepseekMoE(nn.Module):
                     self.expert_mapping = self.planner.expert_mapping_on_current_layer(self.moe_layer_idx, is_prefill=False)
                 self.gate_up_prefetch_size = model_extra_config.operator_opt_config.shared_expert_gate_up_prefetch * 1024 * 1024
                 self.down_prefetch_size = model_extra_config.operator_opt_config.shared_expert_down_prefetch * 1024 * 1024
-                if self.shared_experts_tp_size > 1:
+                if self.enable_share_expert_tp:
                     self.shared_experts = ParallelDeepSeekMLP(
                         hidden_size=config.hidden_size,
                         intermediate_size=intermediate_size,
