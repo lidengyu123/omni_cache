@@ -680,6 +680,9 @@ class NPUModelRunner(GPUModelRunner):
                     attn_metadata_i.seq_lens_list = attn_metadata_i.seq_lens.tolist()
                 else:
                     attn_metadata_i.seq_lens_list = []
+                cos, sin = self.model.model.layers[0].self_attn.rotary_emb.get_cos_sin(input_positions)
+                attn_metadata_i.cos = cos
+                attn_metadata_i.sin = sin
             if kv_cache_group_id == 0:
                 self.full_attn_metadata = attn_metadata_i
 
