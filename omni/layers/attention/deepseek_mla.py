@@ -1152,7 +1152,7 @@ class DeepseekMLA(nn.Module):
             if model_extra_config.operator_opt_config.moe_multi_stream_tune:
                 tng.scope.npu_wait_tensor(qr, k_rope)
             # todo indexer only support bsnd
-            topk_indices, _, _ = self.indexer(hidden_states_origin, qr, attn_metadata,
+            topk_indices, _, _ = self.indexer(hidden_states, qr, attn_metadata,
                                         kv_cache=kv_cache, is_prefill=False)
 
             if model_extra_config.operator_opt_config.use_omni_cache and attn_metadata and attn_metadata.omni_cache:
@@ -1176,39 +1176,34 @@ class DeepseekMLA(nn.Module):
                 mask_t = indices_t >= kv_actual_seqlen_t
                 selection_topk_indices = torch.where(mask_t, -1, selection_topk_indices)
 
-                attn_output = torch.ops.custom.npu_sparse_flash_attention(
-                    query=q_nope,
-                    key=attn_metadata.omni_cache.selection_kv_cache[self.layer_idx].unsqueeze(-2),
-                    value=attn_metadata.omni_cache.selection_kv_cache[self.layer_idx].unsqueeze(-2),
-                    sparse_indices=selection_topk_indices,
-                    scale_value=self.scale,
-                    sparse_block_size=1,
-                    block_table=attn_metadata.omni_cache.selection_kv_block_table,
-                    actual_seq_lengths_query=self.actual_seq_lengths[bsz].to(torch.int32),
-                    actual_seq_lengths_kv=kv_actual_seqlen,
-                    query_rope=q_pe,
-                    key_rope=attn_metadata.omni_cache.selection_k_rope[self.layer_idx].unsqueeze(-2),
-                    layout_query="TND",
-                    layout_kv="PA_BSND",
-                    sparse_mode=3,
-                )
+                kv_dsa = attn_metadata.omni_cache.selection_kv_cache[self.layer_idx].unsqueeze(-2)
+                topk_indices_dsa = selection_topk_indices
+                block_table_dsa = attn_metadata.omni_cache.selection_kv_block_table
+                kv_actual_seqlen_dsa = kv_actual_seqlen
+                key_rope_dsa = attn_metadata.omni_cache.selection_k_rope[self.layer_idx].unsqueeze(-2)
             else:
-                attn_output = torch.ops.custom.npu_sparse_flash_attention(
-                    query=q_nope,
-                    key=k_nope,
-                    value=k_nope,
-                    sparse_indices=topk_indices,
-                    scale_value=self.scale,
-                    sparse_block_size=1,
-                    block_table=attn_metadata.decode.block_table,
-                    actual_seq_lengths_query=self.actual_seq_lengths[bsz].to(torch.int32),
-                    actual_seq_lengths_kv=attn_metadata.decode.seq_lens.to(torch.int32),
-                    query_rope=q_pe,
-                    key_rope=k_rope,
-                    layout_query="TND",
-                    layout_kv="PA_BSND",
-                    sparse_mode=3,
-                )
+                kv_dsa = k_nope
+                topk_indices_dsa = topk_indices
+                block_table_dsa = attn_metadata.decode.block_table
+                kv_actual_seqlen_dsa = attn_metadata.decode.seq_lens.to(torch.int32)
+                key_rope_dsa = k_rope
+
+            attn_output = torch.ops.custom.npu_sparse_flash_attention(
+                query=q_nope,
+                key=kv_dsa,
+                value=kv_dsa,
+                sparse_indices=topk_indices_dsa,
+                scale_value=self.scale,
+                sparse_block_size=1,
+                block_table=block_table_dsa,
+                actual_seq_lengths_query=self.actual_seq_lengths[bsz].to(torch.int32),
+                actual_seq_lengths_kv=kv_actual_seqlen_dsa_dsa,
+                query_rope=q_pe,
+                key_rope=key_rope_dsa,
+                layout_query="TND",
+                layout_kv="PA_BSND",
+                sparse_mode=3,
+            )
         else:
             if model_extra_config.operator_opt_config.use_omni_cache:
                 num_tokens = attn_metadata.decode.seq_lens.size(0)
@@ -1216,34 +1211,24 @@ class DeepseekMLA(nn.Module):
                 q_pe = q_pe.view(num_tokens, 1, self.num_local_heads, 64)
                 k_nope = k_nope.view(-1, 128, 512)
                 k_rope = k_rope.view(-1, 128, 64)
-
-                attn_output, _ = op_scope.npu_fused_infer_attention_score(
-                    q_nope, k_nope, k_nope, query_rope=q_pe, key_rope=k_rope,
-                    num_heads=self.num_local_heads,
-                    num_key_value_heads=1,
-                    input_layout="BSND",
-                    atten_mask=attn_mask,
-                    sparse_mode=sparse_mode,
-                    scale=self.scale,
-                    antiquant_mode=0, antiquant_scale=None,
-                    block_table=attn_metadata.decode.block_table,
-                    block_size=128,
-                    actual_seq_lengths_kv=attn_metadata.decode.seq_lens,
-                )
+                input_layout_mla = "BSND"
+                actual_seq_lengths_mla = None
             else:
-                attn_output, _ = op_scope.npu_fused_infer_attention_score(
-                    q_nope, k_nope, k_nope, query_rope=q_pe, key_rope=k_rope,
-                    num_heads=self.num_local_heads,
-                    num_key_value_heads=1, input_layout=input_layout,
-                    atten_mask=attn_mask,
-                    sparse_mode=sparse_mode,
-                    scale=self.scale,
-                    antiquant_mode=0, antiquant_scale=None,
-                    block_table=attn_metadata.decode.block_table,
-                    block_size=128,
-                    actual_seq_lengths=self.actual_seq_lengths[bsz],
-                    actual_seq_lengths_kv=attn_metadata.decode.seq_lens,
-                )
+                input_layout_mla = input_layout
+                actual_seq_lengths_mla = self.actual_seq_lengths[bsz]
+            attn_output, _ = op_scope.npu_fused_infer_attention_score(
+                q_nope, k_nope, k_nope, query_rope=q_pe, key_rope=k_rope,
+                num_heads=self.num_local_heads,
+                num_key_value_heads=1, input_layout=input_layout_mla,
+                atten_mask=attn_mask,
+                sparse_mode=sparse_mode,
+                scale=self.scale,
+                antiquant_mode=0, antiquant_scale=None,
+                block_table=attn_metadata.decode.block_table,
+                block_size=128,
+                actual_seq_lengths=actual_seq_lengths_mla,
+                actual_seq_lengths_kv=attn_metadata.decode.seq_lens,
+            )
 
         if model_extra_config.operator_opt_config.enable_dsa or model_extra_config.operator_opt_config.use_omni_cache:
             attn_output = attn_output.squeeze(1).transpose(0, 1)

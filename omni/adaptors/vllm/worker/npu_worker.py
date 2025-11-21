@@ -304,6 +304,7 @@ class NPUWorker(WorkerBase):
                 f" {free_npu_memory}. This happens when the NPU memory was "
                 "not properly cleaned up before initializing the vLLM instance."
             )
+
         usable_memory_size = total_npu_memory * self.cache_config.gpu_memory_utilization - peak_memory
         npu_kv_cache_bytes = max(usable_memory_size, 0)
         logger.info(
@@ -339,12 +340,9 @@ class NPUWorker(WorkerBase):
 
         assert isinstance(output, ModelRunnerOutput)
         if envs.VLLM_TORCH_PROFILER_DIR:
-            logger.warning(f"<<< {envs.VLLM_TORCH_PROFILER_DIR=}, {self.profile_already_start=} {self.profile_step=} gonna stop profiling")
             if self.profile_already_start and not self.profile_finished:
                 self.profile_step += 1
-                logger.warning(f"<<< {envs.VLLM_TORCH_PROFILER_DIR=}, {self.profile_step=}")
             if not self.profile_finished and self.profile_step > self.profiler_stop_step:
-                logger.warning(f"<<< {envs.VLLM_TORCH_PROFILER_DIR=}, stop profiling")
                 self.profiler.stop()
                 self.profile_finished = True
         return output if self.is_driver_worker else None
@@ -439,9 +437,9 @@ class NPUWorker(WorkerBase):
         # VLLM_TORCH_PROFILER_DIR=/path/to/save/trace
         # PROFILER_TOKEN_THRESHOLD=1
         # PROFILER_STOP_STEP=5
-        self.profile_already_start = False
+        self.profile_already_start = True
         self.profile_step = 0
-        self.profile_finished = False
+        self.profile_finished = True
         if envs.VLLM_TORCH_PROFILER_DIR:
             self.profiler_token_threshold = int(os.environ.get('PROFILER_TOKEN_THRESHOLD',"1"))
             self.profiler_stop_step = int(os.environ.get('PROFILER_STOP_STEP',"5"))
@@ -450,15 +448,8 @@ class NPUWorker(WorkerBase):
                         torch_profiler_trace_dir)
 
             experimental_config = torch_npu.profiler._ExperimentalConfig(
-                export_type=torch_npu.profiler.ExportType.Text,
+                aic_metrics=torch_npu.profiler.AiCMetrics.PipeUtilization,
                 profiler_level=torch_npu.profiler.ProfilerLevel.Level1,
-                msprof_tx=False,
-                aic_metrics=torch_npu.profiler.AiCMetrics.AiCoreNone,
-                l2_cache=True,
-                op_attr=True,
-                data_simplification=False,
-                record_op_args=False,
-                gc_detect_threshold=None,
             )
             self.profile_already_start = False
             self.profile_finished = False
@@ -467,9 +458,8 @@ class NPUWorker(WorkerBase):
                     torch_npu.profiler.ProfilerActivity.CPU,
                     torch_npu.profiler.ProfilerActivity.NPU,
                 ],
-                with_stack=True,
-                profile_memory=True,
-                record_shapes=True,
+                with_stack=False,
+                profile_memory=False,
                 with_modules=False,
                 experimental_config=experimental_config,
                 on_trace_ready=torch_npu.profiler.tensorboard_trace_handler(

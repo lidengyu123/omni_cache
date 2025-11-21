@@ -588,6 +588,7 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
 
                 tmp_input_position = input_positions[tokens_start:]
 
+            first_layer_ind = self.runner.model.model.start_layer
             if not model_extra_config.operator_opt_config.enable_dsa:
                 query_lens = query_lens_list[reqs_start:]
                 seq_lens = seq_lens_list
@@ -605,12 +606,12 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                                         query_lens=actual_query_lens,
                                         )
                 # 在sp场景下，只有切分后长度的位置信息
-                cos_q, sin_q = self.runner.model.model.layers[0].self_attn.rotary_emb.get_cos_sin(tmp_input_position)
+                cos_q, sin_q = self.runner.model.model.layers[first_layer_ind].self_attn.rotary_emb.get_cos_sin(tmp_input_position)
             else:
-                if isinstance(self.runner.model.model.layers[0].self_attn, torch.nn.ModuleList):
-                    cos, sin = self.runner.model.model.layers[0].self_attn[0].rotary_emb.get_cos_sin(tmp_input_position)
+                if isinstance(self.runner.model.model.layers[first_layer_ind].self_attn, torch.nn.ModuleList):
+                    cos, sin = self.runner.model.model.layers[first_layer_ind].self_attn[0].rotary_emb.get_cos_sin(tmp_input_position)
                 else:
-                    cos, sin = self.runner.model.model.layers[0].self_attn.rotary_emb.get_cos_sin(tmp_input_position)
+                    cos, sin = self.runner.model.model.layers[first_layer_ind].self_attn.rotary_emb.get_cos_sin(tmp_input_position)
 
             prefill_metadata = AscendMLAPrefillMetadata(
                 attn_mask=self.runner.attn_mask,
