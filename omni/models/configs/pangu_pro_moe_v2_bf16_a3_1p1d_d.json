@@ -9,6 +9,7 @@
         "cast_w2_scale_f32": true,
         "use_super_kernel": true,
         "gmm_nz": true,
-        "use_tnd_pa": true
+        "use_tnd_pa": true,
+        "use_prefetch": true
     }
 }
