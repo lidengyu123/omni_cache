@@ -19,6 +19,7 @@ from functools import partial
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 import torch
+import torchair as tng
 import torch.distributed as dist
 import torch.nn.functional as F
 import torch_npu
@@ -72,6 +73,7 @@ from omni.layers.rotary_embedding import get_rope
 from omni.layers.vocab_parallel_embedding import ParallelLMHead, VocabParallelEmbedding
 
 from .fused_moe import patch_fused_moe_ops
+from omni.models.config_loader.loader import model_extra_config
 
 logger = init_logger(__name__)
 
@@ -540,14 +542,24 @@ class PanguProMoEDecoderLayer(nn.Module):
         )
 
         # Fully Connected
-        if self.sandwich_norm:
-            hidden_states = self.post_attention_layernorm(hidden_states)
-            hidden_states = hidden_states + residual
-            residual = hidden_states
-            hidden_states = self.pre_mlp_layernorm(hidden_states)
+        if self.is_moe == True and not is_prefill and model_extra_config.operator_opt_config.use_super_kernel:
+            with tng.scope.super_kernel(self.mlp.prefix, 'stream-fusion=1'):
+                if self.sandwich_norm:
+                    hidden_states = self.post_attention_layernorm(hidden_states)
+                    hidden_states = hidden_states + residual
+                    residual = hidden_states
+                    hidden_states = self.pre_mlp_layernorm(hidden_states)
+                else:
+                    hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
         else:
-            hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
-
+            if self.sandwich_norm:
+                hidden_states = self.post_attention_layernorm(hidden_states)
+                hidden_states = hidden_states + residual
+                residual = hidden_states
+                hidden_states = self.pre_mlp_layernorm(hidden_states)
+            else:
+                hidden_states, residual = self.post_attention_layernorm(hidden_states, residual)
+        
         if self.is_moe == True:
             # omni placement do not support super kernel
             hidden_states, residual = self.mlp(hidden_states, residual, attn_metadata, layer_id, None)

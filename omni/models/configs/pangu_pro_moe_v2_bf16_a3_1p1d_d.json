@@ -7,6 +7,7 @@
         "moe_multi_stream_tune": true,
         "decode_moe_dispatch_combine": true,
         "cast_w2_scale_f32": true,
+        "use_super_kernel": true,
         "gmm_nz": true,
         "use_tnd_pa": true
     }
