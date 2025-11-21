@@ -42,14 +42,22 @@ from vllm.platforms import current_platform
 from vllm.config import (get_current_vllm_config, CompilationLevel)
 from omni.layers.rotary_embedding import QwenMRotaryEmbedding
 from omni.layers.attention.backend.attention_dummy_builder import DummyAttentionMetadataBuilder
-from omni.accelerators.cache.omni_cache import BaseOmniCache, PrefixCopyMeta
 from omni.models.config_loader.loader import model_extra_config
 
+# 延迟导入避免循环依赖
+BaseOmniCache = None
+PrefixCopyMeta = None
+def _load_cache_classes():
+    global BaseOmniCache, PrefixCopyMeta
+    if BaseOmniCache is None:
+        from omni.accelerators.cache.omni_cache import BaseOmniCache as _BC, PrefixCopyMeta as _PCM
+        BaseOmniCache = _BC
+        PrefixCopyMeta = _PCM
+
+
 def get_nz_dim():
-    #NZ_DIM = 16 for float16/bfloat16, 32 for int8.
-    if model_extra_config.operator_opt_config.enable_c8:
-        return 32
-    return 16
+    enable_c8 = getattr(model_extra_config.operator_opt_config, "enable_c8", False)
+    return 32 if enable_c8 else 16
 
 class AscendAttentionState(Enum):
     PrefillNoCache = 0
@@ -1345,9 +1353,12 @@ class AscendAttentionBackend(AttentionBackend):
     tuple[torch.Tensor, ...]:
         # KVCache needs to store the shape of the reduced dimension [num_blocks, block_size, 1, kv_lora_rank] [num_blocks, block_size, 1, rope_dim]
         # The shape of the augmented dimension is [num_blocks, block_size, head_num, head_dim]
-        layer_kv_caches = torch.zeros(kv_cache_shape,
-                                      dtype=dtype if not model_extra_config.operator_opt_config.enable_c8 else torch.int8,
-                                      device=device)
+        layer_kv_caches = torch.zeros(
+            kv_cache_shape,
+            dtype=dtype if not getattr(model_extra_config.operator_opt_config, "enable_c8", False) else torch.int8,
+            device=device,
+        )
+
         if not int(os.getenv("NO_NPU_MOCK", "0")) and device != "cpu":
             torch_npu.npu_format_cast(layer_kv_caches, 2)
         return (layer_kv_caches[0], layer_kv_caches[1])
