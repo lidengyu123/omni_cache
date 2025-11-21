@@ -619,9 +619,9 @@ vector<int> ExpertLoadBalancer::select_best_layer_placement(
         input_layer_placement, input_layer_activations, layer_idx, num_ranks,
         max_slots_per_rank, num_experts, 1);
 
-    if (high_low_ratio > high_low_ratio_threshold_) {
-        return input_layer_placement;
-    }
+    // if (high_low_ratio > high_low_ratio_threshold_) {
+    //     return input_layer_placement;
+    // }
 
     // Collect candidate placements and their ratios (excluding input_placement)
     vector<tuple<double, vector<int>, int>> placement_ratios;
