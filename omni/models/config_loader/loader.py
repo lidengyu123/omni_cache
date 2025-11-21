@@ -69,6 +69,8 @@ class ModelParallelConfig:
     redundancy_shared_expert_num: int = 0
     attn_dies: int = 0
     enable_share_expert_tp: bool = False
+    eh_proj_tp_size: int = 1
+
  
 @dataclass
 class ModelOperatorOptConfig:
