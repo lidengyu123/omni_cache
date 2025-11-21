@@ -71,8 +71,7 @@ from omni.layers.moe.deepseek_moe import DeepseekMoE
 from omni.layers.moe.fused_moe.layer import FusedMoE
 from omni.layers.rotary_embedding import get_rope
 from omni.layers.vocab_parallel_embedding import ParallelLMHead, VocabParallelEmbedding
-from omni.models.config_loader.loader import model_extra_config
-from .fused_moe import patch_fused_moe_ops
+
 from omni.models.config_loader.loader import model_extra_config
 
 logger = init_logger(__name__)
@@ -245,6 +244,93 @@ class ParallelPanguProMoEMLP(nn.Module):
         x = get_tp_group().reduce_scatter(x)
         return x, residual
 
+def Attention_forward(
+    self,
+    query: torch.Tensor,
+    key: torch.Tensor,
+    value: torch.Tensor,
+    # For some alternate attention backends like MLA the attention output
+    # shape does not match the query shape, so we optionally let the model
+    # definition specify the output tensor shape.
+    output_shape: Optional[torch.Size] = None,
+    # patch for pangu 72Bv2 with attention sink
+    sink_query: Optional[torch.Tensor] = None,
+    sink_key: Optional[torch.Tensor] = None,
+    sink_value: Optional[torch.Tensor] = None,
+    v_head_size: Optional[int] = None,
+) -> torch.Tensor:
+    """
+    The KV cache is stored inside this class and is accessed via
+    `self.kv_cache`.
+
+    Attention metadata (`attn_metadata`) is set using a context manager in
+    the model runner's `execute_model` method. It is accessed via forward
+    context using
+    `vllm.forward_context.get_forward_context().attn_metadata`.
+    """
+    if self.calculate_kv_scales:
+        attn_metadata = get_forward_context().attn_metadata
+        if attn_metadata.enable_kv_scales_calculation:
+            self.calc_kv_scales(query, key, value)
+    # print("self.use_output_test", self.use_output)   #true
+    if self.use_output:
+        output_shape = (output_shape
+                        if output_shape is not None else query.shape)
+        output = torch.empty(output_shape,
+                                dtype=query.dtype,
+                                device=query.device)
+        hidden_size = output_shape[-1]
+        forward_context: ForwardContext = get_forward_context()
+        attn_metadata = forward_context.attn_metadata
+        # We skip reshaping query, key and value tensors for the MLA
+        # backend since these tensors have different semantics and are
+        # processed differently.
+        if not self.use_mla:
+            # Reshape the query, key, and value tensors.
+            # NOTE(woosuk): We do this outside the custom op to minimize the
+            # CPU overheads from the non-CUDA-graph regions.
+            query = query.view(-1, self.num_heads, self.head_size)
+            # patch for pangu 72Bv2: v head size is different from q and k
+            if v_head_size is None:
+                v_head_size = hidden_size // self.num_heads
+            output = output.view(-1, self.num_heads, v_head_size)
+            if key is not None:
+                key = key.view(-1, self.num_kv_heads, self.head_size)
+            if value is not None:
+                # patch for pangu 72Bv2: v head size is different from q and k
+                value = value.view(-1, self.num_kv_heads, value.shape[-1] // self.num_kv_heads)
+        if self.use_direct_call:
+            if isinstance(attn_metadata, dict):
+                attn_metadata = attn_metadata[self.layer_name]
+            self_kv_cache = self.kv_cache[forward_context.virtual_engine]
+            self.impl.forward(self,
+                                query,
+                                key,
+                                value,
+                                self_kv_cache,
+                                attn_metadata,
+                                output=output,
+                                # patch for pangu 72Bv2 with attention sink
+                                **(dict(sink_query=sink_query,
+                                sink_key=sink_key,
+                                sink_value=sink_value,
+                                v_head_size=v_head_size) if sink_query is not None else {}))
+        else:
+            torch.ops.vllm.unified_attention_with_output(
+                query, key, value, output, self.layer_name)
+        return output.view(-1, hidden_size)
+    else:
+        if self.use_direct_call:
+            forward_context = get_forward_context()
+            attn_metadata = forward_context.attn_metadata
+            if isinstance(attn_metadata, dict):
+                attn_metadata = attn_metadata[self.layer_name]
+            self_kv_cache = self.kv_cache[forward_context.virtual_engine]
+            return self.impl.forward(self, query, key, value,
+                                        self_kv_cache, attn_metadata)
+        else:
+            return torch.ops.vllm.unified_attention(
+                query, key, value, self.layer_name)
 
 class PanguProMoEV2Attention(nn.Module):
 
@@ -324,6 +410,11 @@ class PanguProMoEV2Attention(nn.Module):
             quant_config=quant_config,
             prefix=f"{prefix}.o_proj"
         )
+
+        if rope_scaling is None:
+            rope_scaling = {'factor': '0'}
+        rope_scaling["rope_type"] = 'pangu_pro_moe'
+        
         # native support for partial rope: qk[:64]
         self.rotary_emb = get_rope(
             self.head_dim,
@@ -333,6 +424,9 @@ class PanguProMoEV2Attention(nn.Module):
             rope_scaling=rope_scaling,
             is_neox_style=False,
         )
+
+        Attention.forward = Attention_forward
+
         self.attn = Attention(
             self.num_heads,
             self.head_dim,
@@ -408,6 +502,8 @@ class PanguProMoEV2Attention(nn.Module):
         self,
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
         kv_cache: Optional[torch.Tensor] = None,
         attn_metadata: Optional[AttentionMetadata] = None,
     ) -> torch.Tensor:
@@ -416,7 +512,7 @@ class PanguProMoEV2Attention(nn.Module):
         q, k, v = qkv.split([self.q_size, self.k_size, self.v_size], dim=-1)
 
         k = self.k_layernorm(k.view(-1, self.num_kv_heads, self.head_dim))
-        q, k = self.rotary_emb(positions, q.contiguous(), k)
+        q, k = self.rotary_emb(positions, q.contiguous(), k, cos, sin)
 
         q = q.view(-1, self.q_size)
         k = k.view(-1, self.k_size)
@@ -515,6 +611,8 @@ class PanguProMoEDecoderLayer(nn.Module):
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
         residual: Optional[torch.Tensor],
+        cos: torch.Tensor,
+        sin: torch.Tensor,
         kv_cache: Optional[torch.Tensor] = None,
         attn_metadata: Optional[AttentionMetadata] = None,
         layer_id: Optional[int] = None,
@@ -535,6 +633,8 @@ class PanguProMoEDecoderLayer(nn.Module):
         hidden_states = self.self_attn(
             positions=positions,
             hidden_states=hidden_states,
+            cos=cos,
+            sin=sin,
             kv_cache=kv_cache,
             attn_metadata=attn_metadata,
         )
@@ -645,6 +745,13 @@ class PanguProMoEModel(nn.Module):
             hidden_states = intermediate_tensors["hidden_states"]
             residual = intermediate_tensors["residual"]
 
+        if attn_metadata is None :
+            cos, sin = self.layers[0].self_attn.rotary_emb.get_cos_sin(positions)
+        else:
+            if isinstance(attn_metadata, dict):
+                attn_metadata = attn_metadata[next(iter(attn_metadata))]
+            cos = attn_metadata.cos
+            sin = attn_metadata.sin
 
         for layer_idx in range(self.start_layer, self.end_layer):
             layer = self.layers[layer_idx]
@@ -660,6 +767,8 @@ class PanguProMoEModel(nn.Module):
                 positions,
                 hidden_states,
                 residual,
+                cos,
+                sin,
                 kv_caches[layer_idx - self.start_layer] if kv_caches is not None else None,
                 attn_metadata,
                 layer_id,
@@ -690,7 +799,7 @@ class PanguProMoEV2ForCausalLM(nn.Module, SupportsPP):
     }
 
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = ""):
-        patch_fused_moe_ops()
+        # patch_fused_moe_ops()
 
         super().__init__()
         config = vllm_config.model_config.hf_config
