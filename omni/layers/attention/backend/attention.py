@@ -586,7 +586,7 @@ class AscendAttentionBackendImpl(AttentionImpl):
                 return self.forward_sink(*args, **kwargs)
         # adapted for Pangu 72Bv2 TODO: Refactor the function
         elif "sink_key" in kwargs:
-            return self.forward_sink_pa_72b(*args, **kwargs)
+            return self.forward_sink_attention(*args, **kwargs)
         # other
         else:
             if self.use_tnd_pa:
@@ -1297,7 +1297,7 @@ class AscendAttentionBackendImpl(AttentionImpl):
             
         return output.view(num_tokens, self.hidden_size)
     
-    def forward_sink_pa_72b(
+    def forward_sink_attention(
             self,
             layer: AttentionLayer,
             query: torch.Tensor,
@@ -1313,7 +1313,7 @@ class AscendAttentionBackendImpl(AttentionImpl):
             v_head_size: Optional[int] = None,
     ) -> torch.Tensor:
         assert sink_key is not None, "sink_key must be provided"
-        
+        NZ_DIM = get_nz_dim()
         num_tokens = query.shape[0]
         if v_head_size == None:
             v_head_size = self.head_size
@@ -1469,6 +1469,7 @@ class AscendAttentionBackend(AttentionBackend):
         # adapted for Pangu 72Bv2, for different K and V head sizes
         else:
             if model_extra_config.operator_opt_config.use_tnd_pa:
+                NZ_DIM = get_nz_dim()
                 k_cache_shape = (num_blocks, num_kv_heads * head_size // NZ_DIM, block_size, NZ_DIM)
                 v_cache_shape = (num_blocks, num_kv_heads * v_head_size // NZ_DIM, block_size, NZ_DIM)
                 return (k_cache_shape, v_cache_shape)
@@ -1512,33 +1513,28 @@ class AscendAttentionBackend(AttentionBackend):
     tuple[torch.Tensor, ...]:
         # KVCache needs to store the shape of the reduced dimension [num_blocks, block_size, 1, kv_lora_rank] [num_blocks, block_size, 1, rope_dim]
         # The shape of the augmented dimension is [num_blocks, block_size, head_num, head_dim]
-        layer_kv_caches = torch.zeros(
-            kv_cache_shape,
-            dtype=dtype if not getattr(model_extra_config.operator_opt_config, "enable_c8", False) else torch.int8,
-            device=device,
-        )
-
-        if not int(os.getenv("NO_NPU_MOCK", "0")) and device != "cpu":
-            torch_npu.npu_format_cast(layer_kv_caches, 2)
-        return (layer_kv_caches[0], layer_kv_caches[1])
-    
-    @staticmethod
-    def init_kv_cache_each_layer_sink_attetion(kv_cache_shape, dtype, device, model_config: "ModelConfig", enable_graph_mode, v_channel) -> \
-    tuple[torch.Tensor, ...]:
-        # KVCache needs to store the shape of the reduced dimension [num_blocks, block_size, 1, kv_lora_rank] [num_blocks, block_size, 1, rope_dim]
-        # The shape of the augmented dimension is [num_blocks, block_size, head_num, head_dim]
-        k_cache_shape = kv_cache_shape[1:]
-        v_cache_shape = kv_cache_shape[1:]
-        *rest, last = v_cache_shape
-        v_cache_shape = (*rest, v_channel)
-
-        layer_k_cache = torch.zeros(k_cache_shape,
-                                    dtype=dtype if not model_extra_config.operator_opt_config.fa_quant else torch.int8,
-                                    device=device)
-        layer_v_cache = torch.zeros(v_cache_shape,
-                                    dtype=dtype if not model_extra_config.operator_opt_config.fa_quant else torch.int8,
-                                    device=device)
-        if not int(os.getenv("NO_NPU_MOCK", "0")) and device != "cpu":
-            torch_npu.npu_format_cast(layer_k_cache, 2)
-            torch_npu.npu_format_cast(layer_v_cache, 2)
-        return (layer_k_cache, layer_v_cache)
+        
+        # adapted for Pangu 72Bv2,  for different K and V head sizes
+        if isinstance(kv_cache_shape, tuple) and len(kv_cache_shape) == 2 and isinstance(kv_cache_shape[0], tuple):
+            k_cache_shape, v_cache_shape = kv_cache_shape
+            layer_k_cache = torch.zeros(k_cache_shape,
+                                        dtype=dtype,
+                                        device=device)
+            layer_v_cache = torch.zeros(v_cache_shape,
+                                        dtype=dtype,
+                                        device=device)
+            if not int(os.getenv("NO_NPU_MOCK", "0")) and device != "cpu":
+                layer_k_cache = torch_npu.npu_format_cast(layer_k_cache, 2)
+                layer_v_cache = torch_npu.npu_format_cast(layer_v_cache, 2)
+            
+            return (layer_k_cache, layer_v_cache)
+        else:
+            # Original implementation for same K and V head sizes
+            layer_kv_caches = torch.zeros(
+                kv_cache_shape,
+                dtype=dtype if not getattr(model_extra_config.operator_opt_config, "enable_c8", False) else torch.int8,
+                device=device,
+            )
+            if not int(os.getenv("NO_NPU_MOCK", "0")) and device != "cpu":
+                torch_npu.npu_format_cast(layer_kv_caches, 2)
+            return (layer_kv_caches[0], layer_kv_caches[1])

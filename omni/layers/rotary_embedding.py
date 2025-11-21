@@ -622,64 +622,12 @@ class QwenMRotaryEmbedding(GPUMRotaryEmbedding):
         key = torch.cat((key_rot, key_pass), dim=-1).reshape(key_shape)
         return query, key
 
-class PanguProMoERotaryEmbedding(torch.nn.Module):
+class PanguProMoERotaryEmbedding(RotaryEmbeddingTorchNpu):
     _compute_inv_freq = GPURotaryEmbedding._compute_inv_freq
 
-    def __init__(self,
-                 head_size: int,
-                 rotary_dim: int,
-                 max_position_embeddings: int = 2048,
-                 base: int = 10000,
-                 is_neox_style: bool = False,
-                 dtype: torch.dtype = None,
-                 q_hidden_size=8192):
-        super().__init__()
-        self.dtype = dtype if dtype is not None else torch.get_default_dtype()
-        self.rotary_dim = rotary_dim
-        self.max_position_embeddings = max_position_embeddings
-        self.max_len = self.max_position_embeddings
-        self.base = base
-        self.is_neox_style = is_neox_style
-        self.rotary_coeff = NEOX_ROTARY_COEFF if is_neox_style else rotary_dim
-
-        self.head_size = head_size
-        self.cos, self.sin = self._compute_cos_sin_cache()
-        self.cache_cos = None
-        self.cache_sin = None
-        self.cache_pos_shape = None
-
-        cache = self._compute_cos_sin_cache_alt()
-        cache = cache.to(dtype)
-        self.cos_sin_cache: torch.Tensor
-        self.register_buffer("cos_sin_cache", cache, persistent=False)
-
-    def _compute_cos_sin_cache_alt(self) -> torch.Tensor:
-        """Compute the cos and sin cache."""
-        inv_freq = self._compute_inv_freq(self.base)
-        t = torch.arange(self.max_position_embeddings, dtype=torch.float)
-
-        freqs = torch.einsum("i,j -> ij", t, inv_freq)
-        cos = freqs.cos()
-        sin = freqs.sin()
-        cache = torch.cat((cos, sin), dim=-1)
-        return cache
-
-    def _compute_cos_sin_cache(self) -> torch.Tensor:
-        """Compute the cos and sin cache."""
-        inv_freq = self._compute_inv_freq(self.base).npu()
-        t = torch.arange(self.max_len, device=inv_freq.device, dtype=inv_freq.dtype)
-        # Adapt: adapt for ascend rope
-        if self.is_neox_style:
-            freqs = torch.einsum("i,j->ij", t, inv_freq)
-            emb = torch.cat((freqs, freqs), dim=-1)
-        else:
-            freqs = torch.outer(t, inv_freq).float()
-            emb = torch.stack((freqs, freqs), dim=-1)
-        cos = torch.cos(emb).to(dtype=torch.get_default_dtype())
-        sin = torch.sin(emb).to(dtype=torch.get_default_dtype())
-
-        return cos, sin
-        # Adapt end.
+    def __init__(self, *args, **kwargs):
+        
+        super().__init__(*args, **kwargs)
 
     @staticmethod
     def compute_inv_freq(base: Union[int, float], rotary_dim: int) -> torch.Tensor:
@@ -697,23 +645,13 @@ class PanguProMoERotaryEmbedding(torch.nn.Module):
         freqs = torch.einsum("i,j -> ij", t, inv_freq)
         cos = freqs.cos()
         sin = freqs.sin()
-
         return cos, sin
     
     def get_cos_sin(self, positions: torch.Tensor, offsets: Optional[torch.Tensor] = None):
         positions = torch.add(positions, offsets) if offsets is not None else positions
-        # cos = self.cos[positions].view(-1, 1, 1, self.cos.shape[-1]) # bnsd
-        # sin = self.sin[positions].view(-1, 1, 1, self.sin.shape[-1])
         cos_sin = self.cos_sin_cache.index_select(0, positions)
         cos, sin = cos_sin.chunk(2, dim=-1)
         return cos, sin
-
-    # use small ops
-    def apply_rotary_pos_emb(self, x, cos, sin):
-        x1, x2 = torch.chunk(x, 2, -1)
-        x_new = torch.cat((-x2, x1), dim=-1)
-        output = cos * x + sin * x_new
-        return output
 
     def apply_rotary_emb_torch(
             self,
@@ -764,40 +702,6 @@ class PanguProMoERotaryEmbedding(torch.nn.Module):
             key_rot = self.apply_rotary_emb_torch(key_rot, cos, sin, self.is_neox_style)
             key = torch.cat((key_rot, key_pass), dim=-1).reshape(key_shape)
         return query, key
-
-    # use ascend_ops to deal with torch_npu.npu_apply_rotary_pos_emb last dim is not 128 bug
-    def _forward_ascend_ops_and_small_ops(self, position_ids, query, key):
-        cos = torch.index_select(self.cos, dim=0, index=position_ids)
-        sin = torch.index_select(self.sin, dim=0, index=position_ids)
-        query = query.view(*query.shape[:-1], -1, self.head_size).contiguous()
-        key = key.view(*key.shape[:-1], -1, self.head_size).contiguous()
-        cos = cos.unsqueeze(-2)
-        sin = sin.unsqueeze(-2)
-        q_embed = self.apply_rotary_pos_emb(query, cos, sin)
-        k_embed = self.apply_rotary_pos_emb(key, cos, sin)
-        return q_embed.flatten(-2), k_embed.flatten(-2)
-
-    # use torch_npu fused ops
-    def _forward_fused_ops(self, position_ids, query, key, cos=None, sin=None):
-        # adapt to TND format
-        if cos is None or sin is None:
-            cos = torch.index_select(self.cos, dim=0, index=position_ids.view(-1)).unsqueeze(1)
-            sin = torch.index_select(self.sin, dim=0, index=position_ids.view(-1)).unsqueeze(1)
-        else:
-            cos = cos.squeeze(2)
-            sin = sin.squeeze(2)
-        # head_dim use class variable, repair head_dim convert to symbol in dynamo
-        query = query.view(*query.shape[:-1], -1, self.head_size).contiguous()
-        key = key.view(*key.shape[:-1], -1, self.head_size).contiguous()
-
-        # npu_apply_rotary_pos_emb replace npu_rotary_mul, npu_rotary_mul will not support muti batch size
-        q_embed, k_embed = torch_npu.npu_apply_rotary_pos_emb(query, key, cos, sin, 'TND')
-
-        # Flatten results
-        q_embed_flat = q_embed.flatten(1,2)
-        k_embed_flat = k_embed.flatten(1,2)
-
-        return q_embed_flat, k_embed_flat
 
 
     def forward(self, position_ids, query, key, cos=None, sin=None):
