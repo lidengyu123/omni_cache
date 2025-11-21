@@ -142,6 +142,7 @@ class PanguEmbeddedAttention(nn.Module):
         self._init_rotary_emb(config,
                               rope_scaling=rope_scaling,
                               quant_config=quant_config)
+        self.rope_scaling = rope_scaling
 
         if hasattr(config, "interleaved_sliding_window"):
             interleaved_sliding_window = config.interleaved_sliding_window
@@ -195,7 +196,8 @@ class PanguEmbeddedAttention(nn.Module):
         qkv, _ = self.qkv_proj(hidden_states, x_transform=x_transform)
         q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
         if type(self.rotary_emb) is QwenMRotaryEmbedding:
-            q, k = self.rotary_emb(positions, q, k)
+            mrope_section = self.rope_scaling['mrope_section']
+            q, k = torch_npu.npu_mrope(positions, q, k, self.rotary_emb.cos_sin_cache, self.head_dim, mrope_section=mrope_section, rotary_mode='half')
         else:
             q, k = self.rotary_emb(positions, q, k, cos, sin)
         attn_output = self.attn(q, k, v)
