@@ -71,16 +71,14 @@ from omni.layers.moe.deepseek_moe import DeepseekMoE
 from omni.layers.moe.fused_moe.layer import FusedMoE
 from omni.layers.rotary_embedding import get_rope
 from omni.layers.vocab_parallel_embedding import ParallelLMHead, VocabParallelEmbedding
-
+from omni.models.config_loader.loader import model_extra_config
 from .fused_moe import patch_fused_moe_ops
 from omni.models.config_loader.loader import model_extra_config
 
 logger = init_logger(__name__)
 
 _ROUTER_SCALE = None
-
-IS_PRINT = False
-
+MAX_PREFETCH_SIZE = 56
 
 class CustomQKVRearrangeColumnParallelLinear(ColumnParallelFlashCommLinear):
     def __init__(
@@ -520,11 +518,11 @@ class PanguProMoEDecoderLayer(nn.Module):
         kv_cache: Optional[torch.Tensor] = None,
         attn_metadata: Optional[AttentionMetadata] = None,
         layer_id: Optional[int] = None,
+        next_attn_weights: Optional[dict] = None,
     ) -> torch.Tensor:
 
         if isinstance(attn_metadata, dict):
             attn_metadata = attn_metadata[self.layer_name]
-        is_prefill = attn_metadata is None or not attn_metadata.is_pd_seperate_d
 
         # Self Attention
         if residual is None:
@@ -540,6 +538,12 @@ class PanguProMoEDecoderLayer(nn.Module):
             kv_cache=kv_cache,
             attn_metadata=attn_metadata,
         )
+        
+        if model_extra_config.operator_opt_config.use_prefetch:
+            if self.is_moe:
+                torch_npu.npu_prefetch(self.mlp.gate.weight, hidden_states, MAX_PREFETCH_SIZE * 1024 * 1024)
+            else:
+                torch_npu.npu_prefetch(self.mlp.gate_up_proj.weight, hidden_states, MAX_PREFETCH_SIZE * 1024 * 1024)
 
         # Fully Connected
         if self.is_moe == True and not is_prefill and model_extra_config.operator_opt_config.use_super_kernel:
@@ -562,7 +566,7 @@ class PanguProMoEDecoderLayer(nn.Module):
         
         if self.is_moe == True:
             # omni placement do not support super kernel
-            hidden_states, residual = self.mlp(hidden_states, residual, attn_metadata, layer_id, None)
+            hidden_states, residual = self.mlp(hidden_states, residual, attn_metadata, layer_id, next_attn_weights)
             if isinstance(hidden_states, (tuple, list)):
                 assert len(hidden_states) == 2
                 hidden_states = hidden_states[0] + hidden_states[1]
@@ -642,16 +646,24 @@ class PanguProMoEModel(nn.Module):
             residual = intermediate_tensors["residual"]
 
 
-        for i in range(self.start_layer, self.end_layer):
-            layer = self.layers[i]
-            layer_id = i - 4
+        for layer_idx in range(self.start_layer, self.end_layer):
+            layer = self.layers[layer_idx]
+            layer_id = layer_idx - 4
+            if layer_idx < self.end_layer - 1:
+                next_attn_weights = {
+                    'qkv_proj_weight': self.layers[layer_idx + 1].self_attn.qkv_proj.weight,
+                    'o_proj_weight': self.layers[layer_idx + 1].self_attn.o_proj.weight,
+                }
+            else:
+                next_attn_weights = None
             hidden_states, residual = layer(
                 positions,
                 hidden_states,
                 residual,
-                kv_caches[i - self.start_layer] if kv_caches is not None else None,
+                kv_caches[layer_idx - self.start_layer] if kv_caches is not None else None,
                 attn_metadata,
                 layer_id,
+                next_attn_weights
             )
 
         if not get_pp_group().is_last_rank:
