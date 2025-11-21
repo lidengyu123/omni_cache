@@ -1,0 +1,94 @@
+diff --git a/vllm/entrypoints/openai/serving_chat.py b/vllm/entrypoints/openai/serving_chat.py
+index 03ec17201..3c0a3c514 100755
+--- a/vllm/entrypoints/openai/serving_chat.py
++++ b/vllm/entrypoints/openai/serving_chat.py
+@@ -243,6 +243,10 @@ class OpenAIServingChat(OpenAIServing):
+ 
+         raw_request_id = self._add_prefix(req_id_head) if req_id_head else request_id
+ 
++        logger.warning(f"raw request id is {raw_request_id}, vllm internal request id is {request_id}")
++        action = os.environ.get("ROLE", "")
++        logger.info(f"[Begin {action}] request_id: {request_id}")
++
+         request_metadata = RequestResponseMetadata(request_id=request_id)
+         if raw_request:
+             raw_request.status.request_metadata = request_metadata
+@@ -325,6 +329,7 @@ class OpenAIServingChat(OpenAIServing):
+             return self.chat_completion_stream_generator(
+                 request, result_generator,
+                 raw_request_id, # the real request ID to return to use_beam_search
++                request_id, # the internal vLLM requset ID
+                 model_name,
+                 conversation, tokenizer, request_metadata)
+ 
+@@ -472,7 +477,8 @@ class OpenAIServingChat(OpenAIServing):
+         self,
+         request: ChatCompletionRequest,
+         result_generator: AsyncIterator[RequestOutput],
+-        request_id: str,
++        request_id: str, # the real request ID to return to user
++        vllm_request_id: str, # the internal vLLM request ID
+         model_name: str,
+         conversation: list[ConversationMessage],
+         tokenizer: AnyTokenizer,
+@@ -558,6 +564,11 @@ class OpenAIServingChat(OpenAIServing):
+         last_delta_message = None
+         try:
+             async for res in result_generator:
++                finish_reason = res.outputs[0].finish_reason
++                if finish_reason is not None:
++                    action = os.environ.get("ROLE", "")
++                    logger.info(f"[End {action}] request_id: {vllm_request_id}")
++
+                 self.headers_map.setdefault(res.request_id, res.trace_headers)
+                 if res.prompt_token_ids is not None:
+                     num_prompt_tokens = len(res.prompt_token_ids)
+@@ -1008,6 +1019,11 @@ class OpenAIServingChat(OpenAIServing):
+         headers={}
+         try:
+             async for res in result_generator:
++                finish_reason = res.output[0].finish_reason
++                if finish_reason is not None:
++                    action = os.environ.get("ROLE", "")
++                    logger.info(f"[End {action}] request_id: {vllm_request_id}")
++
+                 final_res = res
+                 headers[res.request_id] = res.trace_headers
+         except asyncio.CancelledError:
+diff --git a/vllm/entrypoints/openai/serving_completion.py b/vllm/entrypoints/openai/serving_completion.py
+index ed047c288..edc2fb948 100755
+--- a/vllm/entrypoints/openai/serving_completion.py
++++ b/vllm/entrypoints/openai/serving_completion.py
+@@ -109,6 +109,9 @@ class OpenAIServingCompletion(OpenAIServing):
+         request_id = f"cmpl-{self._base_request_id(raw_request)}"
+         created_time = int(time.time())
+ 
++        action = os.environ.get("ROLE", "")
++        logger.info(f"[Begin {action}] request_id: {request_id}")
++
+         request_metadata = RequestResponseMetadata(request_id=request_id)
+         if raw_request:
+             raw_request.state.request_metadata = request_metadata
+@@ -241,6 +244,10 @@ class OpenAIServingCompletion(OpenAIServing):
+         final_res_batch: list[Optional[RequestOutput]] = [None] * num_prompts
+         try:
+             async for i, res in result_generator:
++                finish_reason = res.output[0].finish_reason
++                if finish_reason is not None:
++                    logger.info(f"[End {action}] request_id: {request_id}")
++
+                 final_res_batch[i] = res
+ 
+             for i, final_res in enumerate(final_res_batch):
+@@ -321,6 +328,11 @@ class OpenAIServingCompletion(OpenAIServing):
+ 
+         try:
+             async for prompt_idx, res in result_generator:
++                finish_reason = res.output[0].finish_reason
++                if finish_reason is not None:
++                    action = os.environ.get("ROLE", "")
++                    logger.info(f"[End {action}] request_id: {request_id}")
++
+                 prompt_token_ids = res.prompt_token_ids
+                 prompt_logprobs = res.prompt_logprobs
+                 prompt_text = res.prompt
