@@ -453,6 +453,10 @@ class PanguEmbeddedModel(nn.Module):
         params_dict = dict(self.named_parameters())
         loaded_params: set[str] = set()
         for name, loaded_weight in weights:
+            if name.startswith("language_model."):
+                name = name[len("language_model."):]
+            if "visual." in name:
+                continue
             if "rotary_emb.inv_freq" in name:
                 continue
             if ("rotary_emb.cos_cached" in name
