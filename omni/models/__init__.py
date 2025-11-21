@@ -44,7 +44,7 @@ def register_model():
     ModelRegistry.register_model(
         "DeepseekForCausalLM",
         "omni.models.deepseek.deepseek:DeepseekForCausalLM")
-
+    
     ModelRegistry.register_model(
         "DeepseekOCRForCausalLM",
         "omni.models.deepseek.deepseek_ocr:DeepseekOCRForCausalLM")
@@ -125,6 +125,10 @@ def register_model():
     ModelRegistry.register_model(
         "BailingMoeV2ForCausalLM",
         "omni.models.bailing.bailing:BailingMoeV2ForCausalLM")
+		
+    ModelRegistry.register_model(
+        "GlmForCausalLM",
+        "omni.models.glm.glm:GlmForCausalLM")
     
     ModelRegistry.register_model(
         "OpenPanguVLForConditionalGeneration",
@@ -150,3 +154,4 @@ def register_model():
         ModelRegistry.register_model(
             "DeepseekV3ForCausalLM",
             mock_model_class_factory(DeepseekV3ForCausalLM))
+
