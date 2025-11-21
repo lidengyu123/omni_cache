@@ -136,6 +136,10 @@ class NpuW8A8DynamicConfig(QuantizationConfig):
             return name.replace(".k_scale", ".attn.k_scale")
         if name.endswith(".v_scale"):
             return name.replace(".v_scale", ".attn.v_scale")
+        if name.endswith(".kv_cache_scale") and ".k_proj" in name:
+            return name.replace(".k_proj.kv_cache_scale", ".attn.k_scale")
+        if name.endswith(".kv_cache_scale") and ".v_proj" in name:
+            return name.replace(".v_proj.kv_cache_scale", ".attn.v_scale")
         # If no matches, return None
         return None
 
