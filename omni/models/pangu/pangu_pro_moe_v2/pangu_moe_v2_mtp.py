@@ -138,7 +138,9 @@ class PanguProMoEMultiTokenPredictorLayer(PanguProMoEDecoderLayer):
             hidden_states=hidden_states,
             kv_cache=kv_caches,
             attn_metadata=attn_metadata,
-            residual=None)
+            residual=None,
+            cos=None,
+            sin=None)
 
         if residual is not None:
             hidden_states = residual + hidden_states
