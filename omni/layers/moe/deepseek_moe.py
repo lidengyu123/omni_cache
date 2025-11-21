@@ -58,13 +58,13 @@ from omni.adaptors.vllm.distributed.communication_op import (
     all_gather_cross
 )
 from omni.adaptors.vllm.distributed.parallel_state import (
-    get_round_cross_group_from_list
+    get_round_cross_group_from_list,
+    get_local_world_group
 )
 from omni.layers.moe.fused_moe.layer import FusedMoE
 from omni.models.config_loader.loader import model_extra_config
 from omni.layers.moe.fused_moe.fused_moe import fused_experts_moe_dispatch_combine
 from omni.adaptors.vllm.utils import get_attr_by_names
-from omni.adaptors.vllm.distributed.parallel_state import get_local_world_group
 
 """NPU Stream Switch Names"""
 STREAM_SHARED_EXPERT = 'stream_shared_expert'
