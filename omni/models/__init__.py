@@ -154,4 +154,3 @@ def register_model():
         ModelRegistry.register_model(
             "DeepseekV3ForCausalLM",
             mock_model_class_factory(DeepseekV3ForCausalLM))
-
