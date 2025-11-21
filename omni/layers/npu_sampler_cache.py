@@ -122,7 +122,7 @@ class ProbCache:
                                             device=device,
                                             pin_memory=is_pin_memory_available())
         else:
-            self.topk_spec_token_ids = torch.zeros((num_req + 1, num_tokens, 1),
+            self.topk_spec_token_ids = torch.zeros((num_req + 1, num_tokens, vocab_size),
                                             dtype=torch.int32,
                                             device=device,
                                             pin_memory=is_pin_memory_available())

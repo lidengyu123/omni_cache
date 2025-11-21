@@ -1,3 +1,22 @@
+#
+# Copyright (c) 2025 Huawei Technologies Co., Ltd. All Rights Reserved.
+# This file is a part of the vllm-ascend project.
+#
+# This file is mainly Adapted from vllm-project/vllm/v1/spec_decode/eagle.py
+# Copyright 2023 The vLLM team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
 
 from typing import Dict, List, Optional
 import torch
@@ -224,34 +243,40 @@ class AscendSamplerV1(SamplerV1):
                 logits_or_prob = logits
                 is_logits = True
 
-            if do_sample:
-                p = sampling_metadata.top_p
-                k = sampling_metadata.top_k
-                if os.getenv("OMNI_DISABLE_NPU_TOP_K_TOP_P_SAMPLE", "0") == "1":
-                    probs, idx = apply_top_k_top_p(
-                        logits_or_prob, sampling_metadata.top_k, sampling_metadata.top_p, is_logits,
-                    )
+            p = sampling_metadata.top_p
+            k = sampling_metadata.top_k
+
+            if os.getenv("OMNI_DISABLE_NPU_TOP_K_TOP_P_SAMPLE", "0") == "1":
+                probs, idx = apply_top_k_top_p(
+                    logits_or_prob, k, p, is_logits,
+                )
+                if do_sample:
                     return self.do_sample(
                         probs, idx, sampling_metadata, spec_metadata,
                     )
-                logits = logits_or_prob.type(torch.bfloat16)
-                if p is not None:
-                    p = p.type(torch.bfloat16)
                 else:
-                    p = torch.ones(logits.shape[0], dtype=torch.bfloat16, device=logits.device)
-                if k is not None:
-                    k = k.type(torch.int32)
-                else:
-                    k = torch.ones((logits.shape[0],), dtype=torch.int32, device=logits.device) * logits.shape[1]
-                q = self.generate_random_sequence(
-                    logits, sampling_metadata, spec_metadata,
-                ).type(torch.float32)
+                    return probs, idx
+
+            logits = logits_or_prob.type(torch.bfloat16)
+            if p is not None:
+                p = p.type(torch.bfloat16)
+            else:
+                p = torch.ones(logits.shape[0], dtype=torch.bfloat16, device=logits.device)
+            if k is not None:
+                k = k.type(torch.int32)
+            else:
+                k = torch.ones((logits.shape[0],), dtype=torch.int32, device=logits.device) * logits.shape[1]
+            q = self.generate_random_sequence(
+                logits, sampling_metadata, spec_metadata,
+            ).type(torch.float32)
+
+            if do_sample:
                 res = torch_npu.npu_top_k_top_p_sample(logits, k, p, q)
                 return res[0]
             else:
-                return apply_top_k_top_p(
-                    logits_or_prob, sampling_metadata.top_k, sampling_metadata.top_p, is_logits
-                )
+                logits += 20
+                res = torch_npu.npu_top_k_top_p_sample(logits, k, p, q, is_need_logits=True)
+                return torch.nn.functional.softmax(res[1], dim=-1), None
         else:
             if do_sample:
                 return logits.argmax(dim=-1)

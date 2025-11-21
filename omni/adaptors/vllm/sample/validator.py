@@ -1,18 +1,52 @@
-import torch
-from typing import Any
-import torch_npu
+#
+# Copyright (c) 2025 Huawei Technologies Co., Ltd. All Rights Reserved.
+# This file is a part of the vllm-ascend project.
+#
+# This file is mainly Adapted from vllm-project/vllm/v1/spec_decode/eagle.py
+# Copyright 2023 The vLLM team.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
 
+from __future__ import annotations
+import torch
+import torch_npu
+from typing import Any, TYPE_CHECKING
+
+from vllm.config import VllmConfig
 from vllm.v1.outputs import SamplerOutput
+from vllm.v1.sample.metadata import SamplingMetadata
 from vllm.v1.sample.rejection_sampler import RejectionSampler as RejectionSamplerV1
 from vllm.v1.spec_decode.metadata import SpecDecodeMetadata
 
 from omni.layers.sampler import random_choice
 from omni.models.config_loader.loader import model_extra_config
 
+if TYPE_CHECKING:
+    from omni.adaptors.vllm.worker.npu_model_runner import NPUModelRunner
+
 class SimpleValidator(RejectionSamplerV1):
 
-    def __init__(self, runner, *args, **kwargs) -> None:
+    def __init__(
+        self,
+        vllm_config: VllmConfig,
+        device: torch.device,
+        runner: NPUModelRunner,
+        *args, **kwargs
+    ) -> None:
         super().__init__(*args, **kwargs)
+        self.vllm_config = vllm_config
+        self.device = device
         self.previous_frequency_penalties = []
         self.previous_repetition_penalties = []
         self.previous_presence_penalties = []
@@ -35,11 +69,11 @@ class SimpleValidator(RejectionSamplerV1):
             raise ("Logprobs gathered is not supported in current version")
         if self.minus_one is None:
             # prepare const on npu
-            self.minus_one = -torch.ones(1, 1, device=input_ids.device, dtype=input_ids.dtype)
+            self.minus_one = -torch.ones(1, 1, device=self.device, dtype=input_ids.dtype)
             self.minus_ones = -torch.ones(
                 (self.runner.max_num_reqs, self.runner.num_tokens_per_reqs_decode),
                 dtype=input_ids.dtype,
-                device=input_ids.device,
+                device=self.device,
             )
 
         batch_size = len(metadata.num_draft_tokens)
@@ -64,7 +98,7 @@ class SimpleValidator(RejectionSamplerV1):
             _, accepted_num = accepted.view(batch_size, -1).min(-1)
             accepted_num = accepted_num.to(torch.int32)
             offset = self.runner.arange_npu_int32[:metadata.max_spec_len + 1]
-            output_token_ids = torch.where(offset[None, :] <= accepted_num[:, None], all_sampled_tokens.view(batch_size, -1), self.minus_one)
+            output_token_ids = torch.where(offset[None, :] <= accepted_num[:, None], all_sampled_tokens.view(batch_size, -1), -1)
         else:
             output_token_ids = self.minus_ones[:batch_size, :metadata.max_spec_len + 1].clone()
             indices = last_accepted_index.clone()
@@ -98,17 +132,24 @@ class SparseRejectionSamplerValidator(RejectionSamplerV1):
 
     #TODO(fanyuda): support the feature combo of sparse rejection sampler and mixture of spec decoding
 
-    def __init__(self, main_sampler, topk, max_num_tokens, *args, **kwargs) -> None:
+    def __init__(
+        self,
+        vllm_config: VllmConfig,
+        device: torch.device,
+        runner: NPUModelRunner,
+        *args, **kwargs
+    ) -> None:
         super().__init__(*args, **kwargs)
+        self.vllm_config = vllm_config
+        self.device = device
         self.previous_frequency_penalties = []
         self.previous_repetition_penalties = []
         self.previous_presence_penalties = []
-        self.main_sampler = main_sampler
+        self.main_sampler = runner.sampler
         self.minus_one = None
-        self.topk = topk
-        self.max_num_tokens = max_num_tokens
+        self.topk = runner.topk
+        self.max_num_tokens = runner.decode_max_num_tokens
         self.arange = None
-        self.float_one = None
 
     def forward(self,
                 metadata: SpecDecodeMetadata,
@@ -120,18 +161,16 @@ class SparseRejectionSamplerValidator(RejectionSamplerV1):
         num_logprobs = sampling_metadata.max_num_logprobs
         if num_logprobs is not None:
             raise ("Logprobs gathered is not supported in current version")
-        if self.minus_one is None:
+        if self.arange is None:
             # prepare const on npu
-            self.minus_one = -torch.ones(1, 1, device=input_ids.device, dtype=input_ids.dtype)
-            self.float_one = torch.ones(1, device=logits.device, dtype=logits.dtype)
             self.arange = torch.arange(self.max_num_tokens, device=input_ids.device)
-
         batch_size = len(metadata.num_draft_tokens)
-        output_token_ids = torch.ones(
+        output_token_ids = torch.full(
             (batch_size, metadata.max_spec_len + 1),
+            -1,
             dtype=input_ids.dtype,
-            device=input_ids.device,
-        ) * self.minus_one[0]
+            device=self.device,
+        )
 
         key_tokens = input_ids[metadata.logits_indices]
 
@@ -147,74 +186,80 @@ class SparseRejectionSamplerValidator(RejectionSamplerV1):
         num_draft_tokens = metadata.cu_num_draft_tokens.clone()
         num_draft_tokens[1:] -= metadata.cu_num_draft_tokens[:-1]
 
-        last_accepted_index = metadata.bonus_logits_indices - num_draft_tokens
+        begin_indices = metadata.bonus_logits_indices - num_draft_tokens
         
-        accepted_num = torch.zeros_like(last_accepted_index)
-
-        main_probs = None
         vocab_size = logits.shape[1]
         num_tokens = logits.shape[0]
 
-        main_probs = torch.zeros_like(logits)
+        main_probs = torch.zeros_like(logits, dtype=torch.float32)
         if isinstance(output, tuple):
             probs, idx = output
-            main_probs.view(-1)[(idx + (self.arange[:logits.shape[0]] * vocab_size)[:, None]).view(-1)] = probs.view(-1)
+            if idx is not None:
+                main_probs.scatter_(1, idx, probs)
+            else:
+                main_probs = probs
         else:
             all_sampled_tokens = output.argmax(dim=-1)
-            main_probs[self.arange[:num_tokens], all_sampled_tokens] = self.float_one[0]
+            main_probs[self.arange[:num_tokens], all_sampled_tokens] = 1.
 
         if metadata.max_spec_len > 0:
             # decode phase
-            # Currently, we always assume that all the requests share the same number of speculated tokens
 
-            target_token_probs = main_probs.view(-1)[self.arange[:num_tokens] * vocab_size + key_tokens]
-            
+            target_token_probs = torch.gather(main_probs, 1, key_tokens.roll(-1, -1).unsqueeze(1)).squeeze(1)
             # flag to check whether numbers of spec tokens are all equal
-            if True:
-                topk_spec_token_probs = self.main_sampler.prob_cache.topk_spec_token_probs[:batch_size].view(-1, vocab_size)
+            if all(spec_len == metadata.max_spec_len for spec_len in metadata.num_draft_tokens):
+                mtp_probs = self.main_sampler.prob_cache.topk_spec_token_probs[:batch_size].flatten(0, 1)
             else:
-                # aribrary numbers of spec tokens
-                prob_indices = torch.arange(batch_size, device=logits.device) * metadata.max_spec_len
-                indices[1:] -= metadata.cu_num_draft_tokens[:-1]
-                indices = indices.repeat_interleave(
-                    repeats=num_draft_tokens + 1,
-                    dim=0,
-                    output_size=num_total_tokens,
-                ) + torch.arange(input_ids.numel(), device=input_ids.device)
-                topk_spec_token_probs = self.main_sampler.prob_cache.topk_spec_token_probs[:batch_size].view(-1, vocab_size)[indices]
-            
+                flat_valid_idx = torch.cat(
+                    [torch.arange(spec_len + 1) + i * self.main_sampler.prob_cache.topk_spec_token_probs.shape[1]
+                        for i, spec_len in enumerate(metadata.num_draft_tokens)]
+                )
+                mtp_probs = self.main_sampler.prob_cache.topk_spec_token_probs[:batch_size].flatten(0, 1)[flat_valid_idx]
             # last prob of each request is 0.0
-            draft_token_probs = topk_spec_token_probs.view(-1)[self.arange[:num_tokens] * vocab_size + key_tokens]
-
+            draft_token_probs = torch.gather(mtp_probs, 1, key_tokens.roll(-1, -1).unsqueeze(1)).squeeze(1)
             accepted_probs = target_token_probs / draft_token_probs
+
             # TODO put uniform to dsa stream
             accepted = torch.empty_like(accepted_probs).uniform_() < accepted_probs # boolean mask
             computed_msk = self.main_sampler.prob_cache.computed[:batch_size].repeat_interleave(
                 repeats=num_draft_tokens + 1, dim=0, output_size=num_total_tokens,
             )
             accepted &= computed_msk
+            accepted_num = torch.zeros_like(begin_indices)
+            if all(spec_len == metadata.max_spec_len for spec_len in metadata.num_draft_tokens):
+                accepted = accepted.view(batch_size, -1)
+                accepted[:, -1] = False
+                accepted_num = accepted.min(-1).indices
+                output_token_ids[:, :-1] = torch.where(
+                    accepted_num.unsqueeze(1) > self.arange[:metadata.max_spec_len].unsqueeze(0),
+                    key_tokens.view(batch_size, -1)[:, 1:],
+                    -1
+                )
+            else:
+                valid_flag = torch.ones(batch_size, dtype=bool, device=input_ids.device)
+                indices = begin_indices.clone()
+                end_indices = metadata.bonus_logits_indices - self.arange[:batch_size]
+                for spec_i in range(metadata.max_spec_len):
+                    valid_flag &= accepted[indices % accepted.numel()]
+                    valid_flag &= indices <= end_indices
+                    accepted_num += valid_flag
+                    output_token_ids[:, spec_i] = torch.where(
+                        valid_flag,
+                        key_tokens[indices % accepted.numel()],
+                        -1
+                    )
+                    indices += 1
+                mtp_probs[last_accepted_index] = 0.
 
-            valid_flag = torch.ones(batch_size, dtype=bool, device=input_ids.device)
+        begin_indices.add_(accepted_num)
+        last_accepted_index = begin_indices
 
-            indices = last_accepted_index.clone() - self.arange[:batch_size]
-            end_indices = metadata.bonus_logits_indices - self.arange[:batch_size]
-            for _ in range(metadata.max_spec_len):
-                valid_flag &= accepted[indices % accepted.numel()]
-                valid_flag &= indices <= end_indices
-                accepted_num += valid_flag
-                indices += 1
-
-        last_accepted_index += accepted_num
-
-        if metadata.max_spec_len > 0:
-            probs = main_probs[last_accepted_index] - topk_spec_token_probs[last_accepted_index]
-            probs /= probs.sum(dim=-1, keep_dim=True)
-            # do sample to get forward_tokens
-
+        recover_probs = main_probs[last_accepted_index] - mtp_probs[last_accepted_index]
+        forward_tokens = random_choice(recover_probs, sampling_metadata.generators, self.main_sampler.sampler_preparing_stream)
+        output_token_ids.scatter_(1, accepted_num.unsqueeze(1), forward_tokens.unsqueeze(1))
         self.main_sampler.revert_rejected_tokens(accepted_num, key_tokens, metadata)
         if self.main_sampler.penalty_cache is not None:
             self.main_sampler.save_token_ids(forward_tokens)
-
 
         sampler_output = SamplerOutput(
             sampled_token_ids = output_token_ids,
