@@ -9,7 +9,7 @@
         "merge_qkv": false,
         "gmm_nz": true,
         "unquant_bmm_nz": true,
-        "decode_moe_dispatch_combine": true,
+        "decode_moe_dispatch_combine": false,
         "use_super_kernel": true,
         "enable_c8": true,
         "use_tnd_pa":true,

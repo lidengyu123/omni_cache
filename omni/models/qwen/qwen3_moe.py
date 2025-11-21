@@ -510,6 +510,12 @@ class Qwen3MoeModel(nn.Module):
             ckpt_up_proj_name="up_proj",
             num_experts=self.config.num_experts)
 
+        kv_scale_mapping = {
+            "k_scale",
+            "v_scale",
+            "kv_cache_scale",
+        }
+
         params_dict = dict(self.named_parameters())
         loaded_params: set[str] = set()
         for name, loaded_weight in weights:
@@ -562,7 +568,7 @@ class Qwen3MoeModel(nn.Module):
                                 expert_id=expert_id)
                     break
                 else:
-                    if ("k_scale" in name) or ("v_scale" in name):
+                    if any(key in name for key in kv_scale_mapping):
                         name = self.quant_config.get_cache_scale(name)
                         loaded_weight = loaded_weight.view(-1)
                     if is_pp_missing_parameter(name, self):
