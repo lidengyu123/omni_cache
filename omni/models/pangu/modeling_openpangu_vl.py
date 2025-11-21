@@ -121,9 +121,11 @@ class OpenPanguVisionAttention(nn.Module):
         cos: torch.Tensor,
         sin: torch.Tensor,
     ) -> torch.Tensor:
+        x = x.view(-1, x.shape[-1])
         x, bias = self.qkv(x)
         if bias is not None:
             x = x + bias
+        x = x.unsqueeze(1)
         q, k, v = x.chunk(3, dim=2)
         batch_size = q.shape[1]
 
@@ -150,12 +152,12 @@ class OpenPanguVisionAttention(nn.Module):
             next_tockens=2147483647,
             sparse_mode=0)[0]
 
-        attn_out = rearrange(attn_out, "(b s) h d -> s b (h d)", b=batch_size).contiguous()
+        attn_out = rearrange(attn_out, "(b s) h d -> (s b) (h d)", b=batch_size).contiguous()
 
         output, bias = self.proj(attn_out)
         if bias is not None:
             output = output + bias
-        return output
+        return output.unsqueeze(1)
 
 
 class OpenPanguVisionMLP(nn.Module):
@@ -195,6 +197,7 @@ class OpenPanguVisionMLP(nn.Module):
         self.act_fn = act_fn
 
     def forward(self, x: torch.Tensor):
+        x = x.view(-1, x.shape[-1])
         if self.hidden_act == "silu":
             x, _ = self.gate_up_proj(x)
             x = torch_npu.npu_swiglu(x)
@@ -202,7 +205,7 @@ class OpenPanguVisionMLP(nn.Module):
             x, _ = self.up_proj(x)
             x = self.act_fn(x)
         x, _ = self.down_proj(x)
-        return x
+        return x.unsqueeze(1)
 
 
 class OpenPanguVisionBlock(nn.Module):
