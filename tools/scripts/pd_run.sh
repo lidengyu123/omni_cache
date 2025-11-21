@@ -50,6 +50,7 @@ KV_PARALLEL_SIZE=2
 KV_PRODUCER_DP_SIZE=1
 KV_PRODUCER_PP_SIZE=1
 VLLM_PP_LAYER_PARTITION="null"
+PRINT_SCREEN=False
 
 GPU_UTIL=0.9
 EXTRA_ARGS=""
@@ -279,6 +280,9 @@ parse_long_option() {
         --ray-max-worker-port)
             RAY_MAX_WORKER_PORT="$2"
             ;;
+       --print-screen)
+            PRINT_SCREEN="$2"
+            ;;
         --help)
             print_help
             ;;
@@ -440,6 +444,10 @@ echo "RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES: $RAY_EXPERIMENTAL_NOSET_
 echo "RAY_CGRAPH_get_timeout: $RAY_CGRAPH_get_timeout"
 echo "TASK_QUEUE_ENABLE: $TASK_QUEUE_ENABLE"
 echo "LLM_WAITING_OUT: $LLM_WAITING_OUT"
+echo "RAY_PORT: $RAY_PORT"
+echo "RAY_MIN_WORKER_PORT: $RAY_MIN_WORKER_PORT"
+echo "RAY_MAX_WORKER_PORT: $RAY_MAX_WORKER_PORT"
+echo "PRINT_SCREEN: $PRINT_SCREEN"
 echo "=================="
 
 # Execute Python script
@@ -468,7 +476,8 @@ common_operations() {
     --gpu-util "$GPU_UTIL" \
     --additional-config "$ADDITIONAL_CONFIG" \
     $mtp_args \
-    --extra-args "$EXTRA_ARGS"
+    --extra-args "$EXTRA_ARGS" \
+    --print-screen "$PRINT_SCREEN" 
 }
 
 start_ray_log_rotate(){
