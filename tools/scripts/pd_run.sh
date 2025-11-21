@@ -117,6 +117,7 @@ print_help() {
     echo "  --hccl-buffsize                  vLLM framework: HCCL_BUFFSIZE"
     echo "  --num-speculative-tokens         vLLM framework: Speculative decoding parameter, number of speculative tokens per step (default: $NUM_SPECULATIVE_TOKENS)"
     echo "  --pp-layer-partition             vLLM framework: pp layer partition (default: $VLLM_PP_LAYER_PARTITION)"
+    echo "  --print-screen             vLLM framework: this parameter only takes effect when the VLLM_LOGGING_CONFIG_PATH is active "
     exit 0
 }
 
