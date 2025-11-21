@@ -12,12 +12,12 @@ index 03ec17201..3c0a3c514 100755
 +
          request_metadata = RequestResponseMetadata(request_id=request_id)
          if raw_request:
-             raw_request.status.request_metadata = request_metadata
+             raw_request.state.request_metadata = request_metadata
 @@ -325,6 +329,7 @@ class OpenAIServingChat(OpenAIServing):
              return self.chat_completion_stream_generator(
                  request, result_generator,
-                 raw_request_id, # the real request ID to return to use_beam_search
-+                request_id, # the internal vLLM requset ID
+                 raw_request_id, # the real request ID to return to user
++                request_id, # the internal vLLM request ID
                  model_name,
                  conversation, tokenizer, request_metadata)
  
@@ -47,7 +47,7 @@ index 03ec17201..3c0a3c514 100755
          headers={}
          try:
              async for res in result_generator:
-+                finish_reason = res.output[0].finish_reason
++                finish_reason = res.outputs[0].finish_reason
 +                if finish_reason is not None:
 +                    action = os.environ.get("ROLE", "")
 +                    logger.info(f"[End {action}] request_id: {vllm_request_id}")
@@ -73,7 +73,7 @@ index ed047c288..edc2fb948 100755
          final_res_batch: list[Optional[RequestOutput]] = [None] * num_prompts
          try:
              async for i, res in result_generator:
-+                finish_reason = res.output[0].finish_reason
++                finish_reason = res.outputs[0].finish_reason
 +                if finish_reason is not None:
 +                    logger.info(f"[End {action}] request_id: {request_id}")
 +
@@ -84,7 +84,7 @@ index ed047c288..edc2fb948 100755
  
          try:
              async for prompt_idx, res in result_generator:
-+                finish_reason = res.output[0].finish_reason
++                finish_reason = res.outputs[0].finish_reason
 +                if finish_reason is not None:
 +                    action = os.environ.get("ROLE", "")
 +                    logger.info(f"[End {action}] request_id: {request_id}")
