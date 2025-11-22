@@ -1070,8 +1070,7 @@ class FusedMoE(torch.nn.Module):
                 return
             # if the re-deployed expert is on the current rank, then update the id of the expert
             else:
-                expert_id = ep_rank * self.local_num_experts + local_pos
-            expert_id -= ep_rank * self.local_num_experts
+                expert_id = local_pos
         else:
             expert_id = self._map_global_expert_id_to_local_expert_id(expert_id)
         if expert_id is None:
