@@ -59,6 +59,7 @@ class TaskConfig:
     enable_chunked_prefill: bool = False
     enable_graph_mode: bool = True
     enable_attn_ffn_disaggregation: bool = False
+    low_latency: bool = False
 
 
 @dataclass
@@ -68,6 +69,7 @@ class ModelParallelConfig:
     attn_sp_size: int = 1
     redundancy_shared_expert_num: int = 0
     attn_dies: int = 0
+    eh_proj_tp_size: int = 1
 
  
 @dataclass
@@ -121,6 +123,8 @@ class ModelOperatorOptConfig:
     ascend_operator_fusion_pass_set: str = '' #用于控制关闭算子融合，为空代表不关闭任何算子融合
 
     enable_mlp_seq_split: bool = False # 模型大 + 权重大 + 长序列场景下会OOM，需要切分长度时打开以避免OOM，默认切分大小为4096
+    decode_experts_pruning: bool = False
+    new_w4_op: bool = False # w4a8新算子
     enable_c8: bool = False # GQA使能C8
 
     def __post_init__(self):
@@ -263,7 +267,8 @@ def _load_best_practice_config():
     config_map = {
         (c["model"], c["hardware"], c["precision"], c["pd_disaggregation"],c["prefill_node_num"],c["decode_node_num"]): \
         (c["prefill_config_file"], c["decode_config_file"])
-        for c in configs_data if c.get("pd_disaggregation") is not None and c.get("attn_ffn_disaggregation") is None
+        for c in configs_data if c.get("pd_disaggregation") is not None and c.get("attn_ffn_disaggregation") is None \
+            and c.get("low_latency") is None
     }
 
     node_elasticly_config_map = {
@@ -278,15 +283,26 @@ def _load_best_practice_config():
         for c in configs_data if c.get("pd_disaggregation") is not None and c.get("attn_ffn_disaggregation") is not None
     }
 
-    return config_map, node_elasticly_config_map, afd_config_map
+    low_latency_map = {
+        (c["model"], c["hardware"], c["precision"], c["pd_disaggregation"],c["prefill_node_num"],c["decode_node_num"]): \
+        (c["prefill_config_file"], c["decode_config_file"])
+        for c in configs_data if c.get("pd_disaggregation") is not None and c.get("attn_ffn_disaggregation") is None \
+            and c.get("low_latency") is not None
+    }
+
+    return config_map, node_elasticly_config_map, afd_config_map, low_latency_map
 
 
 
 def _get_best_practice_config(task_config):
-    config_map, node_elasticly_config_map, afd_config_map = _load_best_practice_config()
+    config_map, node_elasticly_config_map, afd_config_map, low_latency_map = _load_best_practice_config()
 
     if task_config.enable_attn_ffn_disaggregation:
         best_practice_model_config_path = afd_config_map.get((task_config.model_name,
+            task_config.hardware_platform, task_config.quant_type, task_config.is_pd_disaggregation,
+            task_config.prefill_node_num,task_config.decode_node_num), None)
+    elif task_config.low_latency:
+        best_practice_model_config_path = low_latency_map.get((task_config.model_name,
             task_config.hardware_platform, task_config.quant_type, task_config.is_pd_disaggregation,
             task_config.prefill_node_num,task_config.decode_node_num), None)
     elif not task_config.enable_pd_elastic_scaling:
