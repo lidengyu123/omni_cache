@@ -1,5 +1,7 @@
 from omni.adaptors.vllm.utils import get_attr_by_names
+from vllm.logger import init_logger
 
+logger = init_logger(__name__)
 # The following patches are corresponding to vllm-0.9.0 
 def patch_pangu():
     from vllm.config import ModelConfig
@@ -212,7 +214,7 @@ def patch_pangu():
                       "deepseek_mtp"):
                     self.method = "deepseek_mtp"
                     if self.num_speculative_tokens > 1:
-                        print(
+                        logger.info(
                                 "All Deepseek MTP models only have " \
                                 "one layer. Might need some code changes " \
                                 "to support multiple layers."
@@ -221,7 +223,7 @@ def patch_pangu():
                       "qwen3_mtp"):
                     self.method = "qwen3_mtp"
                     if self.num_speculative_tokens > 1:
-                        print(
+                        logger.info(
                                 "All Qwen3 MTP models only have " \
                                 "one layer. Might need some code changes " \
                                 "to support multiple layers."
@@ -230,7 +232,7 @@ def patch_pangu():
                       "pangu_ultra_moe_mtp"):
                     self.method = "pangu_ultra_moe_mtp"
                     if self.num_speculative_tokens > 1:
-                        print(
+                        logger.info(
                                 "All Pangu Ultra MoE MTP models only have " \
                                 "one layer. Might need some code changes " \
                                 "to support multiple layers."
@@ -317,4 +319,4 @@ def patch_pangu():
     from omni.adaptors.vllm.entrypoints.openai.tool_parsers import register_tool
     register_reasoning()
     register_tool()
-    print("++++++++++++++++++++++patch_pangu++++++++++++++++++++++++++++")
+    logger.info("++++++++++++++++++++++patch_pangu++++++++++++++++++++++++++++")
