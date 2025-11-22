@@ -86,13 +86,13 @@
       export GLOO_SOCKET_IFNAME={{ansible_env.GLOO_SOCKET_IFNAME}}
       # export PYTHONPATH=${CODE_PATH}/omniinfer/infer_engines/sglang/python:${CODE_PATH}/omniinfer:$PYTHONPATH
       export ROLE=prefill
-      export ENDPOINT_PORT={{hostvars[inventory_hostname].api_port | int + 100}}
-      KV_EVENTS_CONFIG='{"enable_kv_cache_events":true,"publisher":"zmq","topic":"kv-events","endpoint":"tcp://*:'${ENDPOINT_PORT}'"}'
-      if [ ${USE_OMNI_PROXY} = "1" ]; then
-        EXTRA_ARGS="--max-num-batched-tokens 30000 --enforce-eager --enable-expert-parallel --disable-log-requests --max-num-seqs 16 --kv-events-config ${KV_EVENTS_CONFIG}"
-      else
-        #EXTRA_ARGS='--max-num-batched-tokens 30000 --enforce-eager --enable-expert-parallel --disable-log-requests --max-num-seqs 16 --no-enable-prefix-caching'
-      fi
+      # export ENDPOINT_PORT={{hostvars[inventory_hostname].api_port | int + 100}}
+      # KV_EVENTS_CONFIG='{"enable_kv_cache_events":true,"publisher":"zmq","topic":"kv-events","endpoint":"tcp://*:'${ENDPOINT_PORT}'"}'
+      # if [ ${USE_OMNI_PROXY} = "1" ]; then
+      #   EXTRA_ARGS="--max-num-batched-tokens 30000 --enforce-eager --enable-expert-parallel --disable-log-requests --max-num-seqs 16 --kv-events-config ${KV_EVENTS_CONFIG}"
+      # else
+      #   #EXTRA_ARGS='--max-num-batched-tokens 30000 --enforce-eager --enable-expert-parallel --disable-log-requests --max-num-seqs 16 --no-enable-prefix-caching'
+      # fi
 
       rm -rf .torchair_cache/
       python3 -m sglang.launch_server \
@@ -253,10 +253,10 @@
       unset https_proxy
       bash build.sh >> ${LOG_PATH}/install_nginx.log 2>&1
 
-
       if [ ${USE_OMNI_PROXY} = "1" ]; then
         cd /workspace/omniinfer/tools/scripts
         bash omni_proxy.sh \
+          --omni-proxy-schedule-algo default \
           --listen-port "$PROXY_NODE_PORT" \
           --prefill-endpoints "$prefill_result" \
           --decode-endpoints "$decode_result" \
@@ -266,7 +266,7 @@
           --core-num 4 \
           --start-core-index 0 \
           --omni-proxy-pd-policy parallel \
-          --omni-proxy-model-path $MODEL_PATH
+          --stream-ops off \
       else
         cd /workspace/omniinfer/tools/scripts
         bash global_proxy.sh \
