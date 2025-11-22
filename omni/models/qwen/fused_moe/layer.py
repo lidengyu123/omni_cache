@@ -996,6 +996,9 @@ class FusedMoE(torch.nn.Module):
                                        loaded_weight: torch.Tensor,
                                        tp_rank: int):
         # for per channel weight quantization
+
+        if loaded_weight.dim() > 1:
+            loaded_weight = loaded_weight.squeeze(-1)
         if shard_id == "w2":
             expert_data.copy_(loaded_weight)
         elif shard_id in ("w1", "w3"):

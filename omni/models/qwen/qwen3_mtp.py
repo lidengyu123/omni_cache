@@ -144,6 +144,7 @@ class Qwen3MultiTokenPredictorLayer(Qwen3MoeDecoderLayer):
             hidden_states=hidden_states,
             attn_metadata=attn_metadata,
             residual=None,
+            next_attn_weights=None
         )
 
         hidden_states, _ = self.shared_head.norm(encoded_states, residual)
