@@ -315,7 +315,7 @@ class ValidateSamplingParams(BaseHTTPMiddleware):
 
             if json_load.get("kv_transfer_params"):
                 max_tokens = json_load.get("max_tokens", None)
-                if not max_tokens:
+                if max_tokens is None:
                     json_load["max_tokens"] = int(os.getenv("DEFAULT_MAX_TOKENS", DEFAULT_MAX_MODEL_LEN))
                     request._body = json.dumps(json_load).encode("utf-8")
 
