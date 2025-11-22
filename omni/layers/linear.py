@@ -1126,12 +1126,12 @@ class ColumnParallelFlashCommLinear(FlashCommLinearBase):
         if is_weight_transposed:
             param.data = torch_npu.npu_format_cast(param.data.t_(), 29)
 
-    def forward(self, input_, x_transform=None, is_prefill=True):
+    def forward(self, input_, next_attn_weights=None, x_transform=None, is_prefill=True):
         bias = self.bias if not self.skip_bias_add else None
 
         # Matrix multiply.
         assert self.quant_method is not None
-        output = self.quant_method.apply(self, input_, bias, module_name=self.prefix, x_transform=x_transform, is_prefill=is_prefill)
+        output = self.quant_method.apply(self, input_, bias, module_name=self.prefix, x_transform=x_transform, is_prefill=is_prefill, next_attn_weights=next_attn_weights)
         output_bias = self.bias if self.skip_bias_add else None
         return output, output_bias
 
