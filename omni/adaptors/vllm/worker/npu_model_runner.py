@@ -55,6 +55,7 @@ from omni.adaptors.vllm.platform import NPUPlatform
 from omni.adaptors.vllm.spec_decode.post_drafter import PostDrafter
 from omni.adaptors.vllm.worker.cache_engine import CacheEngine
 from omni.adaptors.vllm.utils import get_attr_by_names
+import omni.adaptors.vllm.envs as omni_envs
 
 if TYPE_CHECKING:
     import xgrammar as xgr  # type: ignore[import-untyped]
@@ -484,6 +485,10 @@ class NPUModelRunner(GPUModelRunner):
         else:
             # The reduce_scatter in the TP communication domain after embedding, P goes through this
             graph_pad_size = _get_pad_size(num_input_tokens)
+
+        if omni_envs.ENABLE_MS_MODELS:
+            # no pad for MindSpore models
+            graph_pad_size = 0
 
         if graph_pad_size >= 0:
             if self.uses_mrope:
@@ -934,6 +939,11 @@ class NPUModelRunner(GPUModelRunner):
                     # if xn < n, then indices=[0,1,...,n-1], no need to slice.
                     logits = self.model.compute_logits(hidden_states, None)
                 else:
+                    if omni_envs.ENABLE_MS_MODELS:
+                        # hidden_states is a MindSpore tensor, sample_indices is a Torch tensor,
+                        # so sample_indices should be converted to a NumPy array.
+                        sample_indices = sample_indices.cpu().numpy()
+
                     logits = self.model.compute_logits(hidden_states[sample_indices], None)
             start_3 = time.time()
             # Apply structured output bitmasks if present

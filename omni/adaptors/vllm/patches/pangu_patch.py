@@ -1,7 +1,12 @@
 from omni.adaptors.vllm.utils import get_attr_by_names
+import omni.adaptors.vllm.envs as omni_envs
 
 # The following patches are corresponding to vllm-0.9.0 
 def patch_pangu():
+    if omni_envs.ENABLE_MS_MODELS:
+        # Skip for MindSpore models
+        return
+
     from vllm.config import ModelConfig
 
     @property

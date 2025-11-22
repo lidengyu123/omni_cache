@@ -59,7 +59,9 @@ env_variables: Dict[str, Callable[[], Any]] = {
     "TORCHAIR_CACHE_HOME":
     lambda: os.getenv("TORCHAIR_CACHE_HOME", os.path.join(os.getcwd(), ".torchair_cache")),
     "HOST_RAM_AVAILABLE_BYTES":
-    lambda: os.getenv("HOST_RAM_AVAILABLE_BYTES", '0')
+    lambda: os.getenv("HOST_RAM_AVAILABLE_BYTES", '0'),
+    "ENABLE_MS_MODELS":
+    lambda: bool(int(os.getenv("ENABLE_MS_MODELS", '0')))
 }
 
 # end-env-vars-definition

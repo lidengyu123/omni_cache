@@ -9,6 +9,12 @@ if os.getenv("PROFILING_NAMELIST", None):
     from omni.tools.profiler import apply_profiler_patches
 
 def register_model():
+    # register mindspore models when ENABLE_MS_MODELS=1
+    if int(os.getenv("ENABLE_MS_MODELS", '0')):
+        from vllm_mindspore.external.register import register_model
+        register_model()
+        return
+
     is_A2 = torch_npu.npu.get_device_name(0).startswith("Ascend910B")
     ModelRegistry.register_model(
         "DeepseekV2ForCausalLM",

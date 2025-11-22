@@ -50,6 +50,7 @@ from omni.adaptors.vllm.utils import (
     check_torchair_cache_exists, check_block_num_cache_exist, read_block_num_from_file, write_block_num_to_file, delete_torchair_cache_file, clear_var
 )
 from omni.models.config_loader.loader import model_extra_config, call_config_updater
+import omni.adaptors.vllm.envs as omni_envs
 
 
 __origin_get_device_properties__ = torch.npu.get_device_properties
@@ -370,6 +371,10 @@ class NPUWorker(WorkerBase):
         # Reset the seed to ensure that the random state is not affected by
         # the model initialization and profiling.
         set_random_seed(self.model_config.seed)
+
+        if omni_envs.ENABLE_MS_MODELS:
+            # MindSpore models need to compile the decode graph
+            self.model_runner._dummy_run(num_tokens=1)
 
     def get_model(self) -> nn.Module:
         return self.model_runner.get_model()
