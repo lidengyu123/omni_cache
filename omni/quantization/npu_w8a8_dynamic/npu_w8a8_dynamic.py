@@ -215,7 +215,7 @@ class NpuW8A8DynamicLinearMethod(FlashCommLinearMethodBase):
             if model_extra_config.operator_opt_config.use_prefetch and next_attn_weights is not None:
                 torch_npu.npu_prefetch(next_attn_weights['qkv_proj_weight'], x, model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024)
                 torch_npu.npu_prefetch(next_attn_weights['o_proj_weight'], x, model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024)
-                
+                 
             x = get_tp_group().all_gather(x, dim=0)
         elif x_transform == 'A2A':
             if is_prefill or (not scale_parallel):
@@ -404,6 +404,12 @@ class NpuW8A8DynamicFusedMoEMethod(FusedMoEMethodBase):
                 e_score_correction_bias=e_score_correction_bias,
                 indices_type=None
             )
+            if layer.planner is not None:
+                topk_ids = layer.apply_expert_load_balance(tokens=x,
+                                                           topk_ids=topk_ids,
+                                                           token_expert_scores=topk_weights,
+                                                           best_topk_ids=None)
+                global_num_experts = layer.w13_weight.shape[0] * layer.all2all_world_size
             topk_weights = topk_weights.to(x.dtype)
             topk_ids = topk_ids.int()
 
@@ -451,6 +457,13 @@ class NpuW8A8DynamicFusedMoEMethod(FusedMoEMethodBase):
                 per_token_scales=gathered_pertoken_scale
             )
             group_list = tokens_per_local_expert.to(torch.int64)
+        
+            if model_extra_config.task_config.enable_omni_placement:
+                layer.planner.record_activation(
+                    layer.moe_layer_idx,
+                    group_list,
+                    support_multi_stream=model_extra_config.operator_opt_config.moe_multi_stream_tune and (not is_prefill)
+                )
 
             gate_up_proj = torch_npu.npu_grouped_matmul(
                 [hidden_states_sorted_by_experts],
@@ -527,6 +540,12 @@ class NpuW8A8DynamicFusedMoEMethod(FusedMoEMethodBase):
                 e_score_correction_bias=e_score_correction_bias,
                 indices_type=None
             )
+            if layer.planner is not None:
+                topk_ids = layer.apply_expert_load_balance(tokens=x,
+                                                           topk_ids=topk_ids,
+                                                           token_expert_scores=topk_weights,
+                                                           best_topk_ids=None)
+                global_num_experts = layer.w13_weight.shape[0] * layer.all2all_world_size
             topk_ids = topk_ids.int()
 
             if model_extra_config.operator_opt_config.use_prefetch:
@@ -554,6 +573,13 @@ class NpuW8A8DynamicFusedMoEMethod(FusedMoEMethodBase):
                 global_bs=0
             )
             group_list = expert_token_nums.to(torch.int64)
+
+            if model_extra_config.task_config.enable_omni_placement:
+                layer.planner.record_activation(
+                    layer.moe_layer_idx,
+                    group_list,
+                    support_multi_stream=model_extra_config.operator_opt_config.moe_multi_stream_tune and (not is_prefill)
+                )
 
             gate_up_proj = torch_npu.npu_grouped_matmul(
                 [expand_x],

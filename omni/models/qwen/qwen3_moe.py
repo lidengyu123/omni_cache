@@ -70,9 +70,6 @@ from omni.models.config_loader.loader import model_extra_config
 from omni.adaptors.vllm.utils import get_attr_by_names
 from omni.layers.attention.layer import attention_init_c8
 
-if model_extra_config.task_config.enable_omni_placement:
-    from omni_placement.omni_planner import OmniPlanner
-
 logger = init_logger(__name__)
 SEQ_SPLIT_LENGTH = 4096
 
@@ -87,31 +84,13 @@ class Qwen3MoeSparseMoeBlock(nn.Module):
         super().__init__()
 
         self.n_routed_experts = config.num_experts
-        self.moe_prefix = f"{prefix}.experts"
-        self.planner = None
-        self.moe_layer_idx = None
-        self.expert_mapping = None
-        self.first_k_dense_replace = 0
-        self.redundancy_shared_expert_num = model_extra_config.parall_config.redundancy_shared_expert_num
-        if model_extra_config.task_config.enable_omni_placement:
-            self.planner = OmniPlanner(device="npu",
-                                       rank=get_world_group().rank_in_group,
-                                       world_size=get_world_group().world_size,
-                                       num_experts=self.n_routed_experts,
-                                       num_redundancy_shared_expert_rank=self.redundancy_shared_expert_num)
-            self.moe_layer_idx = OmniPlanner.get_deepseek_v3_moe_layer_idx(self.moe_prefix, first_k_dense_replace=self.first_k_dense_replace)
-            self.expert_mapping = self.planner.expert_mapping_on_current_layer(self.moe_layer_idx)
         self.experts = FusedMoE(num_experts=self.n_routed_experts,
                                 top_k=config.num_experts_per_tok,
                                 hidden_size=config.hidden_size,
                                 intermediate_size=config.moe_intermediate_size,
                                 renormalize=config.norm_topk_prob,
                                 quant_config=quant_config,
-                                prefix=f"{prefix}.experts",
-                                planner=self.planner,
-                                moe_layer_idx=self.moe_layer_idx,
-                                expert_mapping=self.expert_mapping,
-                                first_k_dense_replace=self.first_k_dense_replace)
+                                prefix=f"{prefix}.experts")
 
         self.gate = ReplicatedLinear(config.hidden_size,
                                      self.n_routed_experts,
