@@ -612,22 +612,37 @@ class OpenPanguVisionTransformer(nn.Module):
 
         hidden_states = hidden_states.unsqueeze(1)
         cos, sin = self.cal_cos_sin(rotary_pos_emb)
-        intermediates = []
         res = None
-        for layer_num, blk in enumerate(self.blocks):
-            if layer_num in self.fullatt_block_indexes:
-                cu_seqlens_now = cu_seqlens
-            else:
-                cu_seqlens_now = cu_window_seqlens
-            hidden_states, res = blk(hidden_states, res, cu_seqlens=cu_seqlens_now, cos=cos, sin=sin)
-            if layer_num in self.take_indices:
-                ln_hs, _ = self.final_layernorm(hidden_states, res)
-                intermediates.append(ln_hs)
-
-        image_embeddings_list = []
-        for idx, sl in enumerate(self.select_layer):
-            image_embeddings_list.append(self.merger[idx](intermediates[sl]))
-        hidden_states = sum(image_embeddings_list)
+        
+        if self.local_merger:
+            #enable merger parallel
+            for layer_num, blk in enumerate(self.blocks):
+                if layer_num in self.fullatt_block_indexes:
+                    cu_seqlens_now = cu_seqlens
+                else:
+                    cu_seqlens_now = cu_window_seqlens
+                hidden_states, res = blk(hidden_states, cu_seqlens=cu_seqlens_now, cos=cos, sin=sin)
+                if layer_num == self.take_indices[self.select_layer[self.merger_idx]]:
+                    local_feather, _ = self.final_layernorm(hidden_states, res)
+            hidden_states = self.local_merger(local_feather)
+            if self.world_size > 1:
+                hidden_states = tensor_model_parallel_all_reduce(hidden_states)
+        else:
+            intermediates = []
+            for layer_num, blk in enumerate(self.blocks):
+                if layer_num in self.fullatt_block_indexes:
+                    cu_seqlens_now = cu_seqlens
+                else:
+                    cu_seqlens_now = cu_window_seqlens
+                hidden_states, res = blk(hidden_states, cu_seqlens=cu_seqlens_now, cos=cos, sin=sin)
+                if layer_num in self.take_indices:
+                    ln_hs, _ = self.final_layernorm(hidden_states)
+                    intermediates.append(ln_hs)
+        
+            image_embeddings_list = []
+            for idx, sl in enumerate(self.select_layer):
+                image_embeddings_list.append(self.merger[idx](intermediates[sl]))
+            hidden_states = sum(image_embeddings_list)
 
         reverse_indices = torch.argsort(window_index)
         hidden_states = hidden_states[reverse_indices, :]
