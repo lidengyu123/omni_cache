@@ -795,7 +795,7 @@ class AscendTopKTopPSamplerV1(TopKTopPSampler):
         if k:
             k = k.type(torch.int32)
         else:
-            k = torch.zeros(logits.shape[0], type=torch.int32, device=logits.device)
+            k = torch.zeros((logits.shape[0],), type=torch.int32, device=logits.device)
         q = generate_random_sequence(logits, generators, self.dsa_stream).type(torch.float32)
         res = torch_npu.npu_top_k_top_p_sample(logits, k, p, q)
         return res[0]

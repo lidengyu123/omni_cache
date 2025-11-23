@@ -235,7 +235,7 @@ class AscendSamplerV1(SamplerV1):
                 if k:
                     k = k.type(torch.int32)
                 else:
-                    k = torch.zeros(logits.shape[0], type=torch.int32, device=logits.device)
+                    k = torch.zeros((logits.shape[0],), type=torch.int32, device=logits.device)
                 q = self.generate_random_sequence(
                     logits, sampling_metadata, spec_metadata,
                 ).type(torch.float32)
