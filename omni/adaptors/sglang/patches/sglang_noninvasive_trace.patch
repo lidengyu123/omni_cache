@@ -2,7 +2,6 @@ diff --git a/python/sglang/srt/managers/scheduler.py b/python/sglang/srt/manager
 index 5d2204c3f..b02e269d0 100644
 --- a/python/sglang/srt/managers/scheduler.py
 +++ b/python/sglang/srt/managers/scheduler.py
-
 @@ -2587,3 +2687,14 @@ def run_scheduler_process(
          traceback = get_exception_traceback()
          logger.error(f"Scheduler hit an exception: {traceback}")
