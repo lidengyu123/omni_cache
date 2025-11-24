@@ -837,7 +837,6 @@ class FusedMoE(torch.nn.Module):
         )
 
         self.global_num_experts = num_experts
-        if_a2_device = os.getenv("ASCEND_PLATFORM", "A3") == "A2"
         moe_dispatch_combine = os.environ.get('MOE_DISPATCH_COMBINE', '0') == '1'
         if moe_dispatch_combine:
             # 适配dispatch_combine算子
@@ -850,7 +849,7 @@ class FusedMoE(torch.nn.Module):
                 self.all2all_global_rank)
             self.moe_rs_group = get_pp_group().device_group
             self.moe_rs_group_rank = get_pp_group().rank_in_group
-            if if_a2_device and compilation_config.level != CompilationLevel.NO_COMPILATION:
+            if os.getenv("ASCEND_PLATFORM", "A3") == "A2" and compilation_config.level != CompilationLevel.NO_COMPILATION:
                 self.moe_rs_group_name = self.moe_all_to_all_group_name
             else:
                 self.moe_rs_group_name = self.moe_rs_group._get_backend(torch.device('npu')).get_hccl_comm_name(self.moe_rs_group_rank)
