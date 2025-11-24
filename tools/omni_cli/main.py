@@ -537,21 +537,21 @@ def omni_cli_start(
 
         if not skip_process_nz_config:
             start_server_cmd = f"""
-                # Exec the command
-                cd {_double_quotes(code_path)}/tools/scripts
-                if [[ -e "/usr/local/Ascend/ascend-toolkit" ]]; then python /workspace/omniinfer/tools/scripts/process_nz_config.py /usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/config/ascend910_93/aic-ascend910_93-ops-info.json; else python /workspace/omniinfer/tools/scripts/process_nz_config.py /usr/local/Ascend/latest/opp/built-in/op_impl/ai_core/tbe/config/ascend910_93/aic-ascend910_93-ops-info.json; fi 
-                echo "cd {_double_quotes(code_path)}/tools/scripts" >> {log_path}/omni_cli.log
-                {python_bin} {entry_py} {args_line} >> {log_path}/omni_cli.log 2>&1 &
-                echo "{python_bin} {entry_py} {args_line} >> {log_path}/omni_cli.log 2>&1 &" >> {log_path}/omni_cli.log
-                """
+# Exec the command
+cd {_double_quotes(code_path)}/tools/scripts
+if [[ -e "/usr/local/Ascend/ascend-toolkit" ]]; then python /workspace/omniinfer/tools/scripts/process_nz_config.py /usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/config/ascend910_93/aic-ascend910_93-ops-info.json; else python /workspace/omniinfer/tools/scripts/process_nz_config.py /usr/local/Ascend/latest/opp/built-in/op_impl/ai_core/tbe/config/ascend910_93/aic-ascend910_93-ops-info.json; fi 
+echo "cd {_double_quotes(code_path)}/tools/scripts" >> {log_path}/omni_cli.log
+{python_bin} {entry_py} {args_line} >> {log_path}/omni_cli.log 2>&1 &
+echo "{python_bin} {entry_py} {args_line} >> {log_path}/omni_cli.log 2>&1 &" >> {log_path}/omni_cli.log
+"""
         else:
             start_server_cmd = f"""
-                # Exec the command
-                cd {_double_quotes(code_path)}/tools/scripts
-                echo "cd {_double_quotes(code_path)}/tools/scripts" >> {log_path}/omni_cli.log
-                {python_bin} {entry_py} {args_line} >> {log_path}/omni_cli.log 2>&1 &
-                echo "{python_bin} {entry_py} {args_line} >> {log_path}/omni_cli.log 2>&1 &" >> {log_path}/omni_cli.log
-                """
+# Exec the command
+cd {_double_quotes(code_path)}/tools/scripts
+echo "cd {_double_quotes(code_path)}/tools/scripts" >> {log_path}/omni_cli.log
+{python_bin} {entry_py} {args_line} >> {log_path}/omni_cli.log 2>&1 &
+echo "{python_bin} {entry_py} {args_line} >> {log_path}/omni_cli.log 2>&1 &" >> {log_path}/omni_cli.log
+"""
 
         with tempfile.NamedTemporaryFile(
             "w", delete=False,
@@ -1262,7 +1262,7 @@ def main():
         metavar='config_path',
         help="Start in normal mode (default) with config file"
     )
-    start_group.add_argument("--run_dev", action="store_true", help="Start in developer mode: Start the service, without ranktable and proxy")
+    start_group.add_argument("--run-dev", action="store_true", help="Start in developer mode: Start the service, without ranktable and proxy")
 
     # STOP command configuration
     subparsers.add_parser("stop", help="Stop the omni service")
