@@ -23,6 +23,7 @@
 """Inference-only Qwen3MoE model compatible with HuggingFace weights."""
 from collections.abc import Iterable
 from typing import Any, Optional, Union, List, Tuple
+import os
 
 import torch
 import torch_npu
@@ -132,7 +133,11 @@ class Qwen3MoeSparseMoeBlock(nn.Module):
                                            is_prefill=is_prefill)
         final_hidden_states = final_hidden_states
 
-        return final_hidden_states.view(orig_shape)
+        if is_prefill or \
+            model_extra_config.operator_opt_config.decode_moe_dispatch_combine or \
+            model_extra_config.operator_opt_config.decode_flash_comm_1:
+            return final_hidden_states.view(orig_shape)
+        return final_hidden_states
 
 
 class Qwen3MoeAttention(nn.Module):
@@ -233,8 +238,13 @@ class Qwen3MoeAttention(nn.Module):
         kv_cache: Tuple[torch.Tensor, torch.Tensor],
         attn_metadata: AttentionMetadata,
     ) -> torch.Tensor:
-        is_prefill = attn_metadata is None or not attn_metadata.is_pd_seperate_d
-        qkv, _ = self.qkv_proj(hidden_states, x_transform='AG', is_prefill = is_prefill)
+        is_prefill = os.environ.get("ROLE", "") == "prefill"
+        if is_prefill or \
+            model_extra_config.operator_opt_config.decode_moe_dispatch_combine or \
+            model_extra_config.operator_opt_config.decode_flash_comm_1:
+            qkv, _ = self.qkv_proj(hidden_states, x_transform='AG', is_prefill = is_prefill)
+        else:
+            qkv, _ = self.qkv_proj(hidden_states, is_prefill = is_prefill)
         q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
 
         q_by_head = q.view(*q.shape[:-1], q.shape[-1] // self.head_dim,
@@ -277,7 +287,12 @@ class Qwen3MoeAttention(nn.Module):
             ).transpose(0, 1).contiguous().view(local_s, -1)
             output,_ = self.o_proj.forward(attn_output)
         else:
-            output, _ = self.o_proj(attn_output, reduce_type="RS")
+            if is_prefill or \
+                model_extra_config.operator_opt_config.decode_moe_dispatch_combine or \
+                model_extra_config.operator_opt_config.decode_flash_comm_1:
+                output, _ = self.o_proj(attn_output, reduce_type="RS")
+            else:
+                output, _ = self.o_proj(attn_output, reduce_type="AR")
         return output
 
 
@@ -365,7 +380,7 @@ class Qwen3MoeDecoderLayer(nn.Module):
         attn_metadata = forward_context.attn_metadata
         if isinstance(attn_metadata, dict):
             attn_metadata = attn_metadata[next(iter(attn_metadata))]
-        is_prefill = attn_metadata is None or not attn_metadata.is_pd_seperate_d
+        is_prefill = os.environ.get("ROLE", "") == "prefill"
         if is_prefill and model_extra_config.operator_opt_config.enable_mlp_seq_split:
             local_length = hidden_states.shape[0]
             reduce_length = torch.tensor(local_length, dtype=torch.int64, device="npu")
@@ -460,10 +475,13 @@ class Qwen3MoeModel(nn.Module):
             hidden_states = intermediate_tensors["hidden_states"]
             residual = intermediate_tensors["residual"]
 
-        # 采用FlashComm1.0, 通过slice使用hidden_states转为DP
         aux_hidden_states = []
-        hidden_states = self.get_tp_slice(hidden_states)
-
+        is_prefill = os.environ.get("ROLE", "") == "prefill"
+        if is_prefill or \
+            model_extra_config.operator_opt_config.decode_moe_dispatch_combine or \
+            model_extra_config.operator_opt_config.decode_flash_comm_1:
+            # 采用FlashComm1.0, 通过slice使用hidden_states转为DP
+            hidden_states = self.get_tp_slice(hidden_states)
         for i in range(self.start_layer, self.end_layer):
             if i in self.aux_hidden_state_layers:
                 aux_hidden_states.append(hidden_states + residual)
@@ -479,7 +497,12 @@ class Qwen3MoeModel(nn.Module):
                 "hidden_states": hidden_states,
                 "residual": residual
             })
-        hidden_states, _ = self.norm(hidden_states, residual, y_transform='AG')
+        if is_prefill or \
+            model_extra_config.operator_opt_config.decode_moe_dispatch_combine or \
+            model_extra_config.operator_opt_config.decode_flash_comm_1:
+            hidden_states, _ = self.norm(hidden_states, residual, y_transform='AG')
+        else:
+            hidden_states, _ = self.norm(hidden_states, residual)
         if len(aux_hidden_states) > 0:
             return aux_hidden_states, hidden_states
         return hidden_states
