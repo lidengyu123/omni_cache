@@ -462,7 +462,7 @@ common_operations() {
     mtp_args="--enable-mtp --num-speculative-tokens $NUM_SPECULATIVE_TOKENS"
   fi
   local print_screen_args =""
-  if [ "$PRINT_SCREEN" = 1 ]; then
+  if [ "$PRINT_SCREEN" -eq 1 ]; then
     print_screen_args="--print-screen"
   fi
 
