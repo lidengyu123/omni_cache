@@ -282,7 +282,7 @@
           --access-log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_access.log \
           --core-num 4 \
           --start-core-index 0 \
-          --omni-proxy-pd-policy parallel >> ${LOG_PATH}/install_nginx.log 2>&1
+          --omni-proxy-pd-policy parallel >> ${LOG_PATH}/nginx_error.log 2>&1
       else
         bash global_proxy.sh \
           --listen-port "$PROXY_NODE_PORT" \
@@ -337,7 +337,6 @@
       -e DECODE_DATA_PARALLEL_SIZE=$DECODE_DATA_PARALLEL_SIZE
       -e API_PORT=$API_PORT
       -e HOST_IP=$HOST_IP
-      -e USE_OMNI_PROXY = $USE_OMNI_PROXY
       -e NODE_RANK=$NODE_RANK
       -e IP=$IP
       -e NNODES=$NNODES
