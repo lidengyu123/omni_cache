@@ -29,7 +29,8 @@ enum req_metrics_tokens_var {
     VAR_PROMPT_NUM_TOKENS,
     VAR_DECODED_TOKENS,
     VAR_MAX_TOKENS,
-    VAR_MAX_MATCH_DEPTH,
+    VAR_MAX_PREFILL_MATCH_DEPTH,
+    VAR_MAX_DECODE_MATCH_DEPTH,
     VAR_PREFILL_UPSTREAM_IDX,
     VAR_DECODE_UPSTREAM_IDX,
 };
@@ -93,7 +94,7 @@ static ngx_int_t update_traceparent_header(ngx_http_request_t *r, const u_char *
     }
 
     if (target) {
-        // update trace header 
+        // update trace header
         if (target->value.len == trace_value_len) {
             ngx_memcpy(target->value.data, trace_value, trace_value_len);
         } else {
@@ -103,7 +104,7 @@ static ngx_int_t update_traceparent_header(ngx_http_request_t *r, const u_char *
             target->value.data = p;
             target->value.len = trace_value_len;
         }
-    } 
+    }
     return NGX_OK;
 }
 
@@ -205,25 +206,39 @@ static void omni_proxy_post_tokenized(omni_req_t *req)
     ngx_shmtx_lock(&g_state->shmtx);
     /* snapshot radix_tree pointers */
     uint16_t num_prefill = g_state->num_prefill_endpoints;
-    omni_radix_tree_t *local_trees[MAX_PREFILL_UPSTREAMS];
-    ngx_memzero(local_trees, sizeof(omni_radix_tree_t *) * MAX_PREFILL_UPSTREAMS);
-    uint16_t cnt = 0;
-    for (int i = 0; i < MAX_PREFILL_UPSTREAMS && cnt < num_prefill; i++) {
+    omni_radix_tree_t *local_prefill_trees[MAX_PREFILL_UPSTREAMS];
+    ngx_memzero(local_prefill_trees, sizeof(omni_radix_tree_t *) * MAX_PREFILL_UPSTREAMS);
+    uint16_t prefill_cnt = 0;
+    for (int i = 0; i < MAX_PREFILL_UPSTREAMS && prefill_cnt < num_prefill; i++) {
         omni_upstream_prefill_t *prefill = &g_state->prefill_states[i];
         if (prefill->comm.status != STATUS_ENABLE) {
             continue;
         }
-        cnt++;
-        local_trees[i] = prefill->radix_tree;
+        prefill_cnt++;
+        local_prefill_trees[i] = prefill->radix_tree;
+    }
+
+    uint16_t num_decode = g_state->num_decode_endpoints;
+    omni_radix_tree_t *local_decode_trees[MAX_DECODE_UPSTREAMS];
+    ngx_memzero(local_decode_trees, sizeof(omni_radix_tree_t *) * MAX_DECODE_UPSTREAMS);
+    uint16_t decode_cnt = 0;
+    for (int i = 0; i < MAX_DECODE_UPSTREAMS && decode_cnt < num_decode; i++) {
+        omni_upstream_decode_t *decode = &g_state->decode_states[i];
+        if (decode->comm.status != STATUS_ENABLE) {
+            continue;
+        }
+        decode_cnt++;
+        local_decode_trees[i] = decode->radix_tree;
     }
     ngx_shmtx_unlock(&g_state->shmtx);
 
     /* 2) Compute matches without holding g_state lock */
-    uint32_t local_match_depths[MAX_PREFILL_UPSTREAMS];
-    ngx_uint_t computed_max = 0;
+    // Prefill Matching
+    uint32_t local_prefill_match_depths[MAX_PREFILL_UPSTREAMS];
+    ngx_uint_t computed_max_prefill = 0;
 
     for (uint16_t i = 0, cnt = 0; i < MAX_PREFILL_UPSTREAMS && cnt < num_prefill; i++) {
-        omni_radix_tree_t *tree = local_trees[i];
+        omni_radix_tree_t *tree = local_prefill_trees[i];
         ngx_uint_t match_depth = 0;
         if (tree != NULL) {
             cnt++;
@@ -231,31 +246,65 @@ static void omni_proxy_post_tokenized(omni_req_t *req)
                                                             (uint64_t *)req->tokenizer_req.block_hashes,
                                                             req->tokenizer_req.block_hashes_len);
         }
-        local_match_depths[i] = (uint32_t)match_depth;
+        local_prefill_match_depths[i] = (uint32_t)match_depth;
         ngx_log_error(NGX_LOG_INFO,
                       omni_get_http_request(req)->connection->log,
                       0,
                       "[APC_MATCHING-%d] prefill[%ui] match_depth=%ui",
                       req->slot_index,
                       i,
-                      local_match_depths[i]);
+                      local_prefill_match_depths[i]);
 
-        if ((ngx_uint_t)match_depth > computed_max)
-            computed_max = match_depth;
+        if ((ngx_uint_t)match_depth > computed_max_prefill)
+            computed_max_prefill = match_depth;
     }
 
     ngx_log_error(NGX_LOG_INFO,
                   omni_get_http_request(req)->connection->log,
                   0,
-                  "[APC_MATCHING-%d] computed num_prefill=%ui, max_match_depth=%ui",
+                  "[APC_MATCHING-%d] computed num_prefill=%ui, max_prefill_match_depth=%ui",
                   req->slot_index,
                   num_prefill,
-                  computed_max);
+                  computed_max_prefill);
+    
+    // Decode Matching
+    uint32_t local_decode_match_depths[MAX_DECODE_UPSTREAMS];
+    ngx_uint_t computed_max_decode = 0;
+    for (uint16_t i = 0, cnt = 0; i < MAX_DECODE_UPSTREAMS && cnt < num_decode; i++) {
+        omni_radix_tree_t *tree = local_decode_trees[i];
+        ngx_uint_t match_depth = 0;
+        if (tree != NULL) {
+            cnt++;
+            match_depth = omni_radix_tree_match_optimistic(tree,
+                                                            (uint64_t *)req->tokenizer_req.block_hashes,
+                                                            req->tokenizer_req.block_hashes_len);
+        }
+        local_decode_match_depths[i] = (uint32_t)match_depth;
+        ngx_log_error(NGX_LOG_INFO,
+                      omni_get_http_request(req)->connection->log,
+                      0,
+                      "[APC_MATCHING-%d] decode[%ui] match_depth=%ui",
+                      req->slot_index,
+                      i,
+                      local_decode_match_depths[i]);
 
+        if ((ngx_uint_t)match_depth > computed_max_decode)
+            computed_max_decode = match_depth;
+    }
+
+    ngx_log_error(NGX_LOG_INFO,
+                  omni_get_http_request(req)->connection->log,
+                  0,
+                  "[APC_MATCHING-%d] computed num_decode=%ui, max_decode_match_depth=%ui",
+                  req->slot_index,
+                  num_decode,
+                  computed_max_decode);
 
     /* 3) write results to shared request */
-    ngx_memcpy(req->match_depths, local_match_depths, sizeof(local_match_depths));
-    req->max_match_depth = (uint32_t)computed_max;
+    ngx_memcpy(req->prefill_match_depths, local_prefill_match_depths, sizeof(local_prefill_match_depths));
+    req->max_prefill_match_depth = (uint32_t)computed_max_prefill;
+    ngx_memcpy(req->decode_match_depths, local_decode_match_depths, sizeof(local_decode_match_depths));
+    req->max_decode_match_depth = (uint32_t)computed_max_decode;
 
     /* Finally perform phase transition and timestamp updates */
     omni_phase_transition_all(req, 0, PHASE_PREFILL_WAITING_SCHEDULE);
@@ -266,13 +315,6 @@ static void omni_proxy_post_tokenized(omni_req_t *req)
     gettimeofday(&tv, NULL);
     ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                     "<<<Action: Enter state P waiting; Timestamp:%d.%06d; RequestID:%s", tv.tv_sec, tv.tv_usec, req->request_id);
-
-
-    if (g_state->pd_policy == PD_PARALLEL)
-    {
-        omni_add_req_to_group(req->slot_index, &local_state.groups[PHASE_DECODE_WAITING_SCHEDULE]);
-        req->metrics.time_enter_wait_decode = ngx_current_msec;
-    }
 }
 
 static void omni_proxy_req_body_handler(ngx_http_request_t *r)
@@ -383,13 +425,26 @@ static inline void omni_proxy_cleanup_req(omni_req_t *req)
                           ds->num_running,
                           ds->num_tokens);
         }
-        omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[phase]);
-
+        if (phase == PHASE_PREFILL_WAITING_SCHEDULE) {
+            if (req->has_prefill_sched) {
+                omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[PHASE_PREFILL_SCHEDULED]);
+            } else {
+                omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[PHASE_PREFILL_WAITING_SCHEDULE]);
+            }
+        } else if (phase == PHASE_DECODE_WAITING_SCHEDULE) {
+            if (req->has_decode_sched) {
+                omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[PHASE_DECODE_SCHEDULED]);
+            } else {
+                omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[PHASE_DECODE_WAITING_SCHEDULE]);
+            }
+        } else {
+            omni_remove_req_from_group_by_req_index(req->slot_index, &g_state->groups[phase]);
+        }
         ngx_shmtx_unlock(&g_state->shmtx);
 
         omni_remove_req_from_group_by_req_index(req->slot_index, &local_state.groups[phase]);
-        local_state.req_in_groups--;
     }
+    local_state.req_in_groups--;
 }
 
 static void omni_proxy_main_req_cleanup(void *data)
@@ -457,6 +512,9 @@ static ngx_int_t omni_proxy_handler(ngx_http_request_t *r)
                   req->slot_index, g_state->pd_policy);
 
     req->metrics.time_received = ngx_current_msec;
+
+    g_state->decode_pod_size = olcf->decode_pod_size;
+    g_state->prefill_pod_size = olcf->prefill_pod_size;
 
     struct timeval tv;
     gettimeofday(&tv, NULL);
@@ -527,7 +585,7 @@ static ngx_int_t ngx_http_prefill_post_subrequest(ngx_http_request_t *subr, void
             /*update Traceparent from P node*/
             if (header[i].key.len == sizeof(x_trace_headers)-1 &&
             ngx_strncasecmp(header[i].key.data, x_trace_headers, sizeof(x_trace_headers)-1) == 0){
-                ngx_log_error(NGX_LOG_NOTICE, r->connection->log, 0, "****Find Traceparent return from P****; Traceparent:%s", header[i].value.data);
+                ngx_log_error(NGX_LOG_INFO, r->connection->log, 0, "****Find Traceparent return from P****; Traceparent:%s", header[i].value.data);
                 u_char *trace_value = header[i].value.data;
                 size_t trace_value_len = header[i].value.len;
                 u_char *saved = ngx_pnalloc(r->pool, trace_value_len);
@@ -537,7 +595,7 @@ static ngx_int_t ngx_http_prefill_post_subrequest(ngx_http_request_t *subr, void
             /*update Start_time_ns from P node*/
             if (header[i].key.len == sizeof(x_start_time_ns)-1 &&
             ngx_strncasecmp(header[i].key.data, x_start_time_ns, sizeof(x_start_time_ns)-1) == 0){
-                ngx_log_error(NGX_LOG_NOTICE, r->connection->log, 0, "****Find Start_time_ns return from P****; Start_time_ns:%s", header[i].value.data);
+                ngx_log_error(NGX_LOG_INFO, r->connection->log, 0, "****Find Start_time_ns return from P****; Start_time_ns:%s", header[i].value.data);
                 u_char *trace_value = header[i].value.data;
                 size_t trace_value_len = header[i].value.len;
                 u_char *saved = ngx_pnalloc(r->pool, trace_value_len);
@@ -761,27 +819,127 @@ static ngx_int_t ngx_http_prefill_post_subrequest(ngx_http_request_t *subr, void
                       us->num_queue);
     }
 
-    // check policy
-    if (g_state->pd_policy == PD_SEQUENTIAL)
-    {
-        ngx_atomic_fetch_add(&us->num_running, -1);
-        ngx_atomic_fetch_add(&us->comm.ref, -1);
-        ngx_atomic_fetch_add(&us->num_tokens, -req->metrics.prompt_num_tokens);
+    ngx_atomic_fetch_add(&us->num_running, -1);
+    ngx_atomic_fetch_add(&us->comm.ref, -1);
+    ngx_atomic_fetch_add(&us->num_tokens, -req->metrics.prompt_num_tokens);
 
+    // check policy
+    if (g_state->pd_policy == PD_SEQUENTIAL) {
         omni_phase_transition_all(req, PHASE_PREFILLING, PHASE_DECODE_WAITING_SCHEDULE);
         req->metrics.time_enter_wait_decode = ngx_current_msec;
         struct timeval tv;
         gettimeofday(&tv, NULL);
         ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                     "<<<Action: Enter state D waiting; Timestamp:%d.%06d; RequestID:%s", tv.tv_sec, tv.tv_usec, req->request_id);
+    } else {
+        omni_remove_req_from_group_by_req_index(req->slot_index, &omni_get_local_state()->groups[PHASE_PREFILLING]);
+
+        ngx_shmtx_lock(&g_state->shmtx);
+        omni_remove_req_from_group_by_req_index(req->slot_index, &omni_get_global_state()->groups[PHASE_PREFILLING]);
+        omni_req_leave_phase(req, PHASE_PREFILLING);
+        ngx_shmtx_unlock(&g_state->shmtx);
     }
 
     return NGX_DONE;
 }
 
+static ngx_int_t omni_proxy_prepare_bootstrap_info(ngx_http_request_t *r, omni_req_context_t *ctx)
+{
+    omni_req_t *req = ctx->req;
+    omni_global_state_t *gs = omni_get_global_state();
+
+    ctx->bootstrap_host.data = NULL;
+    ctx->bootstrap_host.len = 0;
+    ctx->bootstrap_port.data = NULL;
+    ctx->bootstrap_port.len = 0;
+    ctx->bootstrap_room.data = NULL;
+    ctx->bootstrap_room.len = 0;
+
+    if (req == NULL || gs == NULL) {
+        ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
+                      "prefill: missing request or global state when preparing bootstrap info");
+        return NGX_ERROR;
+    }
+
+    if (req->prefill_upstream_endpoint_idx >= MAX_PREFILL_UPSTREAMS) {
+        ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
+                      "prefill: invalid prefill upstream index %ui when preparing bootstrap info",
+                      req->prefill_upstream_endpoint_idx);
+        return NGX_ERROR;
+    }
+
+    omni_upstream_prefill_t *prefill = &gs->prefill_states[req->prefill_upstream_endpoint_idx];
+    const char *ip = prefill->comm.address.ip;
+    if (ip != NULL && ip[0] != '\0') {
+        size_t len = ngx_strlen(ip);
+        ctx->bootstrap_host.data = ngx_pnalloc(r->pool, len + 1);
+        if (ctx->bootstrap_host.data == NULL)
+        {
+            ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
+                          "prefill: failed to allocate bootstrap host buffer");
+            return NGX_ERROR;
+        }
+        ngx_memcpy(ctx->bootstrap_host.data, ip, len);
+        ctx->bootstrap_host.data[len] = '\0';
+        ctx->bootstrap_host.len = len;
+    } else {
+        ctx->bootstrap_host.data = (u_char *)"";
+        ctx->bootstrap_host.len = 0;
+    }
+
+    if (prefill->comm.address.port > 0) {
+        ctx->bootstrap_port.data = ngx_pnalloc(r->pool, NGX_INT_T_LEN + 1);
+        if (ctx->bootstrap_port.data == NULL) {
+            ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
+                          "prefill: failed to allocate bootstrap port buffer");
+            return NGX_ERROR;
+        }
+        /* get port from setting later */
+        ctx->bootstrap_port.len = ngx_sprintf(ctx->bootstrap_port.data, "%d", 8998)
+                                   - ctx->bootstrap_port.data;
+        ctx->bootstrap_port.data[ctx->bootstrap_port.len] = '\0';
+    } else {
+        ctx->bootstrap_port.data = NULL;
+        ctx->bootstrap_port.len = 0;
+    }
+
+    ctx->bootstrap_room.data = ngx_pnalloc(r->pool, NGX_INT64_LEN + 1);
+    if (ctx->bootstrap_room.data == NULL) {
+        ngx_log_error(NGX_LOG_ERR, r->connection->log, 0,
+                      "prefill: failed to allocate bootstrap room buffer");
+        return NGX_ERROR;
+    }
+    uint64_t room_id = (((uint64_t)ngx_random()) << 32) | (uint64_t)ngx_random();
+    room_id &= 0x7FFFFFFFFFFFFFFFULL;
+    ctx->bootstrap_room.len = ngx_sprintf(ctx->bootstrap_room.data, "%uL", room_id)
+                              - ctx->bootstrap_room.data;
+    ctx->bootstrap_room.data[ctx->bootstrap_room.len] = '\0';
+
+    return NGX_OK;
+}
+
 static ngx_int_t ngx_http_prefill_wakeup(omni_req_t *req)
 {
     ngx_http_request_t *r = omni_get_http_request(req);
+    omni_req_context_t *ctx = omni_get_req_ctx(r);
+
+    if (g_state->pd_policy == PD_PARALLEL) {
+        if (omni_proxy_prepare_bootstrap_info(r, ctx) != NGX_OK) {
+            return NGX_HTTP_INTERNAL_SERVER_ERROR;
+        }
+        omni_add_req_to_group(req->slot_index, &omni_get_local_state()->groups[PHASE_DECODE_WAITING_SCHEDULE]);
+
+        ngx_shmtx_lock(&g_state->shmtx);
+        omni_add_req_to_group(req->slot_index, &omni_get_global_state()->groups[PHASE_DECODE_WAITING_SCHEDULE]);
+        omni_req_enter_phase(req, PHASE_DECODE_WAITING_SCHEDULE);
+        ngx_shmtx_unlock(&g_state->shmtx);
+
+        req->metrics.time_enter_wait_decode = ngx_current_msec;
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
+                    "<<<Action: Enter state D waiting; Timestamp:%d.%06d; RequestID:%s", tv.tv_sec, tv.tv_usec, req->request_id);
+    }
 
     size_t prelen = PREFILL_URI_LEN + r->uri.len;
     if (r->args.len)
@@ -828,7 +986,6 @@ static ngx_int_t ngx_http_prefill_wakeup(omni_req_t *req)
     sr->method = r->method;
     sr->method_name = r->method_name;
 
-    omni_req_context_t *ctx = omni_get_req_ctx(r);
     ngx_http_set_ctx(sr, ctx, ngx_http_omni_proxy_module);
 
     omni_proxy_prepare_prefill_subrequest(r, sr, ctx);
@@ -1496,6 +1653,14 @@ static void omni_update_local_waiting(omni_worker_local_state_t *local_state,
     {
         omni_req_info_t *info = &group->requests[i];
         omni_req_t *req = omni_info_to_req(info);
+        if (omni_req_is_in_phase(req, PHASE_PREFILL_WAITING_SCHEDULE) && req->has_prefill_sched) {
+            omni_req_leave_phase(req, PHASE_PREFILL_WAITING_SCHEDULE);
+            omni_req_enter_phase(req, PHASE_PREFILL_SCHEDULED);
+        }
+        if (omni_req_is_in_phase(req, PHASE_DECODE_WAITING_SCHEDULE) && req->has_decode_sched) {
+            omni_req_leave_phase(req, PHASE_DECODE_WAITING_SCHEDULE);
+            omni_req_enter_phase(req, PHASE_DECODE_SCHEDULED);
+        }
         if (req->in_use && omni_req_is_in_phase(req, to))
         {
             omni_remove_from_group_by_req_info(info, group);
@@ -1663,6 +1828,8 @@ static void *ngx_http_omni_create_loc_conf(ngx_conf_t *cf)
     conf->max_tokens_weight = NGX_CONF_UNSET_UINT;
     conf->prefill_starvation_timeout = NGX_CONF_UNSET_UINT;
     conf->schedule_algo = NGX_CONF_UNSET_UINT;
+    conf->prefill_pod_size = NGX_CONF_UNSET_UINT;
+    conf->decode_pod_size = NGX_CONF_UNSET_UINT;
     conf->health_status_enabled = NGX_CONF_UNSET;
     conf->stream_ops = (ngx_prefill_stream_op_e) NGX_CONF_UNSET_UINT;
 
@@ -1694,6 +1861,9 @@ static char *ngx_http_omni_merge_loc_conf(ngx_conf_t *cf, void *parent, void *ch
     ngx_conf_merge_uint_value(conf->max_tokens_weight, prev->max_tokens_weight, 0);
     ngx_conf_merge_uint_value(conf->prefill_starvation_timeout, prev->prefill_starvation_timeout, 400);
     ngx_conf_merge_uint_value(conf->schedule_algo, prev->schedule_algo, 0);
+
+    ngx_conf_merge_uint_value(conf->prefill_pod_size, prev->prefill_pod_size, 1);
+    ngx_conf_merge_uint_value(conf->decode_pod_size, prev->decode_pod_size, 1);    
 
     if (conf->metrics_enabled == NGX_CONF_UNSET)
     {
@@ -1858,7 +2028,17 @@ static ngx_int_t omni_upstream_add(bool is_prefill, ngx_cycle_t *cycle, ngx_http
                     if (g_state->prefill_states[j].radix_tree == NULL) {
                         ngx_http_upstream_rr_peer_unlock(peers, peer);
                         ngx_log_error(NGX_LOG_EMERG, cycle->log, 0,
-                                      "Failed to create radix hash_tree, idx=%ui", cnt);
+                                      "Failed to create prefill radix hash_tree, idx=%ui", cnt);
+                        return NGX_ERROR;
+                    }
+                }
+
+                if (!is_prefill && local_state.loc_conf->vllm_kv_port_offset != NGX_CONF_UNSET) {
+                    g_state->decode_states[j].radix_tree = omni_radix_tree_init(g_state->shm);
+                    if (g_state->decode_states[j].radix_tree == NULL) {
+                        ngx_http_upstream_rr_peer_unlock(peers, peer);
+                        ngx_log_error(NGX_LOG_EMERG, cycle->log, 0,
+                                      "Failed to create decode radix hash_tree, idx=%ui", cnt);
                         return NGX_ERROR;
                     }
                 }
@@ -2162,13 +2342,27 @@ static void omni_proxy_kv_event_handler(struct omni_zmq_handler_s *handler,
     ngx_log_error(NGX_LOG_INFO, ngx_cycle->log, 0, "[Worker %d] Received KV event batch with %d events",
         ngx_worker, batch->events_count);
 
-    omni_upstream_prefill_t *prefill = &g_state->prefill_states[handler->index];
-    // assert(!prefill->radix_tree==null)
-    if (!prefill->radix_tree)
+    omni_radix_tree_t *target_radix_tree = NULL;
+
+    if (handler->index < MAX_PREFILL_UPSTREAMS){
+        omni_upstream_prefill_t *prefill = &g_state->prefill_states[handler->index];
+        target_radix_tree = prefill->radix_tree;
+    } else {
+        omni_upstream_decode_t *decode = &g_state->decode_states[handler->index - MAX_PREFILL_UPSTREAMS];
+        target_radix_tree = decode->radix_tree;
+    }
+    // assert(target_radix_tree==null)
+    if (!target_radix_tree)
     {
-        ngx_log_error(NGX_LOG_EMERG, ngx_cycle->log, 0,
-                      "omni_proxy_kv_event_handler: Radix tree for prefill %d is not initialized; shared state corrupted. Aborting.",
-                      handler->index);
+        if (handler->index < MAX_PREFILL_UPSTREAMS){
+            ngx_log_error(NGX_LOG_EMERG, ngx_cycle->log, 0,
+                "omni_proxy_kv_event_handler: Radix tree for prefill %d is not initialized; shared state corrupted. Aborting.",
+                handler->index);
+        } else {
+            ngx_log_error(NGX_LOG_EMERG, ngx_cycle->log, 0,
+                "omni_proxy_kv_event_handler: Radix tree for decode %d is not initialized; shared state corrupted. Aborting.",
+                handler->index - MAX_PREFILL_UPSTREAMS);
+        }
 
         free_kv_event_batch(batch);
 
@@ -2177,7 +2371,7 @@ static void omni_proxy_kv_event_handler(struct omni_zmq_handler_s *handler,
         ngx_shmtx_unlock(&g_state->shmtx);
 
         /* Ensure failure is loud in both debug and release builds */
-        assert(prefill->radix_tree != NULL && "omni_proxy_kv_event_handler: radix_tree for prefill not initialized");
+        assert(target_radix_tree != NULL && "omni_proxy_kv_event_handler: radix_tree not initialized");
         abort();
         return;
     }
@@ -2197,7 +2391,7 @@ static void omni_proxy_kv_event_handler(struct omni_zmq_handler_s *handler,
             int64_t parent_block_hash = event->data.block_stored.parent_block_hash;
             if (block_hashes_count > 0 && block_hashes != NULL)
             {
-                omni_radix_tree_add_chain(prefill->radix_tree,
+                omni_radix_tree_add_chain(target_radix_tree,
                                           (uint64_t *)block_hashes,
                                           (ngx_uint_t)block_hashes_count);
             }
@@ -2212,17 +2406,29 @@ static void omni_proxy_kv_event_handler(struct omni_zmq_handler_s *handler,
                 for (size_t k = 0; k < count; ++k)
                 {
                     uint64_t h = (uint64_t)hashes[k];
-                    if (omni_radix_tree_remove(prefill->radix_tree, h) == NGX_OK)
+                    if (omni_radix_tree_remove(target_radix_tree, h) == NGX_OK)
                     {
-                        ngx_log_error(NGX_LOG_INFO, ngx_cycle->log, 0,
-                                      "Removed block hash %" PRIu64 " from radix tree (prefill %d)",
-                                      h, handler->index);
+                        if (handler->index < MAX_PREFILL_UPSTREAMS){
+                            ngx_log_error(NGX_LOG_INFO, ngx_cycle->log, 0,
+                                "Removed block hash %" PRIu64 " from radix tree (prefill %d)",
+                                h, handler->index);
+                        } else {
+                            ngx_log_error(NGX_LOG_INFO, ngx_cycle->log, 0,
+                                "Removed block hash %" PRIu64 " from radix tree (decode %d)",
+                                h, handler->index - MAX_PREFILL_UPSTREAMS);                           
+                        }
                     }
                     else
                     {
-                        ngx_log_error(NGX_LOG_DEBUG, ngx_cycle->log, 0,
-                                      "Block hash %" PRIu64 " not found in radix tree (prefill %d)",
-                                      h, handler->index);
+                        if (handler->index < MAX_PREFILL_UPSTREAMS){
+                            ngx_log_error(NGX_LOG_DEBUG, ngx_cycle->log, 0,
+                                "Block hash %" PRIu64 " not found in radix tree (prefill %d)",
+                                h, handler->index);
+                        } else {
+                            ngx_log_error(NGX_LOG_DEBUG, ngx_cycle->log, 0,
+                                "Block hash %" PRIu64 " not found in radix tree (decode %d)",
+                                h, handler->index - MAX_PREFILL_UPSTREAMS);
+                        }
                     }
                 }
             }
@@ -2231,11 +2437,16 @@ static void omni_proxy_kv_event_handler(struct omni_zmq_handler_s *handler,
         case KV_EVENT_ALL_BLOCKS_CLEARED:
         {
             // Re-initialize the radix tree for this upstream
-            omni_radix_tree_destroy(prefill->radix_tree);
-            prefill->radix_tree = omni_radix_tree_init(g_state->shm);
-            if (prefill->radix_tree == NULL) {
+            omni_radix_tree_destroy(target_radix_tree);
+            target_radix_tree = omni_radix_tree_init(g_state->shm);
+            if (target_radix_tree == NULL) {
                 ngx_log_error(NGX_LOG_EMERG, ngx_cycle->log, 0,
                               "Failed to create radix hash_tree in KV_EVENT_ALL_BLOCKS_CLEARED");
+            }
+            if (handler->index < MAX_PREFILL_UPSTREAMS){
+                g_state->prefill_states[handler->index].radix_tree = target_radix_tree;
+            } else {
+                g_state->decode_states[handler->index - MAX_PREFILL_UPSTREAMS].radix_tree = target_radix_tree;
             }
             break;
         }
@@ -2256,20 +2467,20 @@ static ngx_int_t omni_proxy_init_kv_listener(ngx_cycle_t *cycle)
 
     ngx_core_conf_t *ccf = (ngx_core_conf_t *)ngx_get_conf(ngx_cycle->conf_ctx, ngx_core_module);
 
-    uint16_t cnt = 0;
-    for (int i = 0; i < MAX_PREFILL_UPSTREAMS && cnt < g_state->num_prefill_endpoints; i++) {
+    uint16_t prefill_cnt = 0;
+    for (int i = 0; i < MAX_PREFILL_UPSTREAMS && prefill_cnt < g_state->num_prefill_endpoints; i++) {
         omni_upstream_prefill_t *prefill = &g_state->prefill_states[i];
         if (prefill->comm.status != STATUS_ENABLE) {
             continue;
         }
-        cnt++;
+        prefill_cnt++;
 
-        if (cnt % ccf->worker_processes == ngx_worker)
+        if (prefill_cnt % ccf->worker_processes == ngx_worker)
         {
             if (prefill->radix_tree == NULL)
             {
                 ngx_log_error(NGX_LOG_EMERG, cycle->log, 0,
-                              "radix hash_tree is NULL, idx=%d", i);
+                              "prefill radix hash_tree is NULL, idx=%d", i);
                 return NGX_ERROR;
             }
 
@@ -2292,6 +2503,51 @@ static ngx_int_t omni_proxy_init_kv_listener(ngx_cycle_t *cycle)
                 return NGX_ERROR;
             }
             kv_handler->index = i;
+            ngx_int_t ret = omni_zmq_handler_init(cycle, kv_handler, addr, topic, omni_proxy_kv_event_handler);
+            if (ret != NGX_OK) {
+                return ret;
+            }
+            kv_handler->next = local_state.kv_handler_list;
+            local_state.kv_handler_list = kv_handler;
+        }
+    }
+
+    uint16_t decode_cnt = 0;
+    for (int i = 0; i < MAX_DECODE_UPSTREAMS && decode_cnt < g_state->num_decode_endpoints; i++) {
+        omni_upstream_decode_t *decode = &g_state->decode_states[i];
+        if (decode->comm.status != STATUS_ENABLE) {
+            continue;
+        }
+        decode_cnt++;
+
+        if (decode_cnt % ccf->worker_processes == ngx_worker)
+        {
+            if (decode->radix_tree == NULL)
+            {
+                ngx_log_error(NGX_LOG_EMERG, cycle->log, 0,
+                              "decode radix hash_tree is NULL, idx=%d", i);
+                return NGX_ERROR;
+            }
+
+            printf("Start radix tree unit test...\n");
+            omni_radix_tree_test(decode->radix_tree);
+            printf("Radix tree unit test done.\n");
+
+            u_char *buf = ngx_palloc(cycle->pool, 64);
+            u_char *last = ngx_snprintf((u_char *)buf, 64, "%s:%d",
+                                        decode->comm.address.ip,
+                                        decode->comm.address.port + local_state.loc_conf->vllm_kv_port_offset);
+
+            printf("address: %s\n", buf);
+            ngx_str_t addr = {last - buf, buf};
+
+            ngx_str_t topic = ngx_string(""); 
+            omni_zmq_handler_t *kv_handler = ngx_pcalloc(cycle->pool, sizeof(omni_zmq_handler_t));
+            if (kv_handler == NULL) {
+                ngx_log_error(NGX_LOG_EMERG, cycle->log, 0, "kv_handler alloc fail, idx=%d", MAX_PREFILL_UPSTREAMS + i);
+                return NGX_ERROR;
+            }
+            kv_handler->index = MAX_PREFILL_UPSTREAMS + i;
             ngx_int_t ret = omni_zmq_handler_init(cycle, kv_handler, addr, topic, omni_proxy_kv_event_handler);
             if (ret != NGX_OK) {
                 return ret;
@@ -2525,8 +2781,11 @@ static ngx_int_t omni_req_uint_var_get(ngx_http_request_t *r,
         case VAR_MAX_TOKENS:
             value = ctx->metrics.max_tokens;
             break;
-        case VAR_MAX_MATCH_DEPTH:
-            value = ctx->max_match_depth;
+        case VAR_MAX_PREFILL_MATCH_DEPTH:
+            value = ctx->max_prefill_match_depth;
+            break;
+        case VAR_MAX_DECODE_MATCH_DEPTH:
+            value = ctx->max_decode_match_depth;
             break;
         case VAR_PREFILL_UPSTREAM_IDX:
             value = ctx->prefill_upstream_endpoint_idx;
@@ -2631,8 +2890,10 @@ static ngx_http_variable_t ngx_http_omni_variables[] = {
      VAR_DECODED_TOKENS, NGX_HTTP_VAR_CHANGEABLE, 0},
     {ngx_string("max_tks"), NULL, omni_req_uint_var_get,
      VAR_MAX_TOKENS, NGX_HTTP_VAR_CHANGEABLE, 0},
-    {ngx_string("max_match"), NULL, omni_req_uint_var_get,
-     VAR_MAX_MATCH_DEPTH, NGX_HTTP_VAR_CHANGEABLE, 0},
+    {ngx_string("prefill_max_match"), NULL, omni_req_uint_var_get,
+     VAR_MAX_PREFILL_MATCH_DEPTH, NGX_HTTP_VAR_CHANGEABLE, 0},
+    {ngx_string("decode_max_match"), NULL, omni_req_uint_var_get,
+     VAR_MAX_DECODE_MATCH_DEPTH, NGX_HTTP_VAR_CHANGEABLE, 0},
     {ngx_string("prefill_idx"), NULL, omni_req_uint_var_get,
      VAR_PREFILL_UPSTREAM_IDX, NGX_HTTP_VAR_CHANGEABLE, 0},
     {ngx_string("decode_idx"), NULL, omni_req_uint_var_get,
@@ -2745,7 +3006,7 @@ static ngx_command_t omni_proxy_commands[] = {
      NGX_HTTP_LOC_CONF_OFFSET,
      offsetof(ngx_http_omni_loc_conf_t, decode_max_num_seqs),
      NULL},
-    
+
     {ngx_string("omni_proxy_max_tokens_weight"),
      NGX_HTTP_LOC_CONF | NGX_CONF_TAKE1,
      ngx_conf_set_num_slot,
@@ -2773,6 +3034,20 @@ static ngx_command_t omni_proxy_commands[] = {
      NGX_HTTP_LOC_CONF_OFFSET,
      offsetof(ngx_http_omni_loc_conf_t, schedule_algo),
      ngx_http_omni_schedule_algos},
+    
+    {ngx_string("prefill_pod_size"),
+     NGX_HTTP_LOC_CONF | NGX_CONF_TAKE1,
+     ngx_conf_set_num_slot,
+     NGX_HTTP_LOC_CONF_OFFSET,
+     offsetof(ngx_http_omni_loc_conf_t, prefill_pod_size),
+     NULL},
+    
+    {ngx_string("decode_pod_size"),
+     NGX_HTTP_LOC_CONF | NGX_CONF_TAKE1,
+     ngx_conf_set_num_slot,
+     NGX_HTTP_LOC_CONF_OFFSET,
+     offsetof(ngx_http_omni_loc_conf_t, decode_pod_size),
+     NULL},
 
     {ngx_string("stream_ops"),
      NGX_HTTP_LOC_CONF | NGX_CONF_TAKE1,

@@ -59,6 +59,7 @@ class TaskConfig:
     enable_chunked_prefill: bool = False
     enable_graph_mode: bool = True
     enable_attn_ffn_disaggregation: bool = False
+    low_latency: bool = False
 
 
 @dataclass
@@ -68,6 +69,7 @@ class ModelParallelConfig:
     attn_sp_size: int = 1
     redundancy_shared_expert_num: int = 0
     attn_dies: int = 0
+    eh_proj_tp_size: int = 1
 
  
 @dataclass
@@ -94,6 +96,8 @@ class ModelOperatorOptConfig:
     use_prefetch: bool = True # 是否开启预取
     expert_gate_up_prefetch: int = 50 # 默认预取大小为 50Mb；如果是权重是BF16型，设置为 30Mb
     expert_down_prefetch: int = 28 # 当权重是w8a8且ep_size > 64 时，默认预取大小为 28Mb，否则为0
+    dense_mlp_prefetch: int = 56 # 默认预取大小为 56Mb
+    lm_head_prefetch: int = 135 # 默认预取大小为 135Mb
     attn_prefetch: int = 96 # 默认预取大小为 96Mb
     shared_expert_gate_up_prefetch: int = 28
     shared_expert_down_prefetch: int = 14
@@ -110,15 +114,19 @@ class ModelOperatorOptConfig:
     use_tnd_pa: bool = False  # 稠密模型使用新CANN包FIA算子，以TND+PA格式计算attention
 
     enable_dsa: bool = False # 使能mla = Indexer + select FA
+    enable_indexer_quant: bool = False # 使能indexer量化
     max_split_token_ratio_threshold: float = 0.8 # Split hidden_states in prefill if token duplication ratio exceeds threshold, to avoid GMM OOM.
     max_split_token_count_threshold: int = 32768 # Split hidden_states in prefill if token duplication count exceeds threshold, to avoid GMM OOM.
    
     enable_topktoppsample_op: bool = False # 使用topktoppsample算子
 
     enable_scale_parallel: bool = False #用于qwen235b的scale_parallel优化启用开关，默认关闭
-    inplace_add_rms_norm_fustion_pass: bool = False
+    ascend_operator_fusion_pass_set: str = '' #用于控制关闭算子融合，为空代表不关闭任何算子融合
 
     enable_mlp_seq_split: bool = False # 模型大 + 权重大 + 长序列场景下会OOM，需要切分长度时打开以避免OOM，默认切分大小为4096
+    decode_experts_pruning: bool = False
+    new_w4_op: bool = False # w4a8新算子
+    enable_c8: bool = False # GQA使能C8
 
     def __post_init__(self):
 
@@ -260,7 +268,8 @@ def _load_best_practice_config():
     config_map = {
         (c["model"], c["hardware"], c["precision"], c["pd_disaggregation"],c["prefill_node_num"],c["decode_node_num"]): \
         (c["prefill_config_file"], c["decode_config_file"])
-        for c in configs_data if c.get("pd_disaggregation") is not None and c.get("attn_ffn_disaggregation") is None
+        for c in configs_data if c.get("pd_disaggregation") is not None and c.get("attn_ffn_disaggregation") is None \
+            and c.get("low_latency") is None
     }
 
     node_elasticly_config_map = {
@@ -275,15 +284,26 @@ def _load_best_practice_config():
         for c in configs_data if c.get("pd_disaggregation") is not None and c.get("attn_ffn_disaggregation") is not None
     }
 
-    return config_map, node_elasticly_config_map, afd_config_map
+    low_latency_map = {
+        (c["model"], c["hardware"], c["precision"], c["pd_disaggregation"],c["prefill_node_num"],c["decode_node_num"]): \
+        (c["prefill_config_file"], c["decode_config_file"])
+        for c in configs_data if c.get("pd_disaggregation") is not None and c.get("attn_ffn_disaggregation") is None \
+            and c.get("low_latency") is not None
+    }
+
+    return config_map, node_elasticly_config_map, afd_config_map, low_latency_map
 
 
 
 def _get_best_practice_config(task_config):
-    config_map, node_elasticly_config_map, afd_config_map = _load_best_practice_config()
+    config_map, node_elasticly_config_map, afd_config_map, low_latency_map = _load_best_practice_config()
 
     if task_config.enable_attn_ffn_disaggregation:
         best_practice_model_config_path = afd_config_map.get((task_config.model_name,
+            task_config.hardware_platform, task_config.quant_type, task_config.is_pd_disaggregation,
+            task_config.prefill_node_num,task_config.decode_node_num), None)
+    elif task_config.low_latency:
+        best_practice_model_config_path = low_latency_map.get((task_config.model_name,
             task_config.hardware_platform, task_config.quant_type, task_config.is_pd_disaggregation,
             task_config.prefill_node_num,task_config.decode_node_num), None)
     elif not task_config.enable_pd_elastic_scaling:
