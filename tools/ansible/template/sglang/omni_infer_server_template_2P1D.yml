@@ -38,7 +38,7 @@
   vars:
     TRACE_PATH: "/data/trace_path"
     TRACE_SYNC_PATH: "/data/trace_sync_path"
-    
+
     docker_run_cmd: |
       docker run -it --shm-size=500g \
         -e CODE_PATH=$CODE_PATH \
