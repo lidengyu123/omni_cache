@@ -59,7 +59,9 @@ from omni.adaptors.vllm.distributed.communication_op import (
 )
 from omni.adaptors.vllm.distributed.parallel_state import (
     get_round_cross_group_from_list,
-    get_mlp_tp_group
+    get_mlp_tp_group,
+    get_local_world_group,
+    GroupCoordinator
 )
 from omni.layers.moe.fused_moe.layer import FusedMoE
 from omni.models.config_loader.loader import model_extra_config
@@ -152,21 +154,22 @@ class ParallelDeepseekMLP(nn.Module):
             quant_config: Optional[QuantizationConfig] = None,
             reduce_results: bool = True,
             prefix: str = "",
+            comm_group: Optional[GroupCoordinator] = get_mlp_tp_group()
     ) -> None:
         super().__init__()
         self.prefix = prefix
         self.gate_up_proj = AscendMergedColumnParallelLinear(
             hidden_size, [intermediate_size] * 2,
-            tp_size=get_mlp_tp_group().world_size,
-            tp_rank=get_mlp_tp_group().rank_in_group,
+            tp_size=comm_group.world_size,
+            tp_rank=comm_group.rank_in_group,
             bias=False,
             quant_config=quant_config,
             prefix=f"{prefix}.gate_up_proj")
         self.down_proj = AscendRowParallelLinear(intermediate_size,
                                            hidden_size,
                                            bias=False,
-                                           tp_size=get_mlp_tp_group().world_size,
-                                           tp_rank=get_mlp_tp_group().rank_in_group,
+                                           tp_size=comm_group.world_size,
+                                           tp_rank=comm_group.rank_in_group,
                                            quant_config=quant_config,
                                            reduce_results=False,
                                            prefix=f"{prefix}.down_proj")
@@ -175,6 +178,7 @@ class ParallelDeepseekMLP(nn.Module):
                              "Only silu is supported for now.")
         self.act_fn_obj = SiluAndMul()
         self.quant_symbol = True if quant_config else False
+        self.comm_group = comm_group
 
     def act_fn(self, x, quant_symbol):
         if quant_symbol and isinstance(x, tuple):
@@ -183,16 +187,18 @@ class ParallelDeepseekMLP(nn.Module):
         return self.act_fn_obj(x, quant_symbol)
 
 
-    def forward(self, x, residual, attn_metadata, layerid=None):
-        x = get_mlp_tp_group().all_gather(x, dim=0)
+    def forward(self, x, residual=None, attn_metadata=None, layerid=None):
+        x = self.comm_group.all_gather(x, dim=0)
 
         gate_up, _ = self.gate_up_proj.forward(x)
         x = self.act_fn(gate_up, self.quant_symbol)
         x, _ = self.down_proj.forward(x)
 
         # P and D are both cut, and are concave at the node (16)
-        x = get_mlp_tp_group().reduce_scatter(x)
-        return x, residual
+        x = self.comm_group.reduce_scatter(x)
+        if residual is not None:
+            return x, residual
+        return x
 
 def DynamicPruningUnsorted(topk_weights: torch.Tensor, 
                            topk_ids: torch.Tensor, 
@@ -355,13 +361,14 @@ class DeepseekMoE(nn.Module):
                 self.gate_up_prefetch_size = model_extra_config.operator_opt_config.shared_expert_gate_up_prefetch * 1024 * 1024
                 self.down_prefetch_size = model_extra_config.operator_opt_config.shared_expert_down_prefetch * 1024 * 1024
                 if self.enable_share_expert_tp:
-                    self.shared_experts = ParallelDeepSeekMLP(
+                    self.shared_experts = ParallelDeepseekMLP(
                         hidden_size=config.hidden_size,
                         intermediate_size=intermediate_size,
                         hidden_act=config.hidden_act,
                         quant_config=quant_config,
                         reduce_results=False,
                         prefix=f"{prefix}.shared_experts",
+                        comm_group=get_local_world_group()
                     )
                 else:
                     self.shared_experts = ReplicatedDeepseekMLP(
