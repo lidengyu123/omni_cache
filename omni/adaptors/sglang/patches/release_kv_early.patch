@@ -96,3 +96,4 @@ index 7eba576c5..652ab82ee 100644
  
      @classmethod
      def from_cli_args(cls, args: argparse.Namespace):
+     
