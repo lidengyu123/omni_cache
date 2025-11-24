@@ -263,10 +263,12 @@
       enabled=1
       gpgcheck=0" > /etc/yum.repos.d/openeuler.repo
       
+      bash build.sh >> ${LOG_PATH}/install_nginx.log 2>&1
+      cd /workspace/omniinfer/omni/accelerators/
+      bash build.sh >> ${LOG_PATH}/install_nginx.log 2>&1
       unset http_proxy
       unset https_proxy
-      cd /workspace/omniinfer/tools/scripts
-      bash build.sh >> ${LOG_PATH}/install_nginx.log 2>&1
+
 
       if [ ${USE_OMNI_PROXY} = "1" ]; then
         cd /workspace/omniinfer/tools/scripts
@@ -284,6 +286,7 @@
           --omni-proxy-pd-policy parallel >> ${LOG_PATH}/nginx_error.log 2>&1
       else
         bash global_proxy.sh \
+        cd /workspace/omniinfer/tools/scripts
           --listen-port "$PROXY_NODE_PORT" \
           --prefill-servers-list "$prefill_result" \
           --decode-servers-list "$decode_result" \
