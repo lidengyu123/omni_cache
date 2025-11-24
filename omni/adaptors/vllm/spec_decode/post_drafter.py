@@ -65,7 +65,6 @@ class PostDrafter(EagleProposer):
         self.mark_static = False
         self.rejection_sampler = runner.rejection_sampler
         self.use_rejection_sampler = runner.use_rejection_sampler
-        self.topk = runner.topk
 
         # eagle proposer set dtype as int32, while we need int64
         self.input_ids = torch.zeros(self.max_num_tokens,
@@ -239,14 +238,8 @@ class PostDrafter(EagleProposer):
                                 mtp_probs = torch.zeros_like(output)
                                 mtp_probs[self.arange[:batch_size], all_sampled_tokens] = 1
 
-                            if self.topk > 0:
-                                mtp_topk_token_probs = mtp_probs[:, -self.topk:]
-                                mtp_selected_indices = random_choice(mtp_topk_token_probs, {}, self.dsa_stream)
-                                self.rejection_sampler.main_sampler.prob_cache.update_sparse_rejection_sampler(None, mtp_topk_token_probs, mtp_selected_indices, i)
-                                draft_forward_tokens = mtp_selected_indices
-                            else:
-                                draft_forward_tokens = random_choice(mtp_probs, {}, self.dsa_stream)
-                                self.rejection_sampler.main_sampler.prob_cache.update_sparse_rejection_sampler(None, mtp_probs, None, i)
+                            draft_forward_tokens = random_choice(mtp_probs, {}, self.dsa_stream)
+                            self.rejection_sampler.main_sampler.prob_cache.update_sparse_rejection_sampler(None, mtp_probs, None, i)
                             draft_forward_tokens_list.append(draft_forward_tokens)
                         else:
                             draft_forward_tokens = drafter_logits[last_accepted_index].argmax(dim=-1)

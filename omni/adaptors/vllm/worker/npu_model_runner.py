@@ -130,13 +130,11 @@ class NPUModelRunner(GPUModelRunner):
         if vllm_config.additional_config is not None:
             self.use_rejection_sampler = vllm_config.additional_config.get("use_rejection_sampler", False)
             self.use_penalty = vllm_config.additional_config.get("use_penalty", False)
-            self.topk = vllm_config.additional_config.get("rejection_sampler_topk", -1)
             self.total_step = vllm_config.additional_config.get("multi_step", 1)
             self.use_process_before_sample = vllm_config.additional_config.get("use_process_before_sample", False)
         else:
             self.use_rejection_sampler = False
             self.use_penalty = False
-            self.topk = -1
             self.total_step = 1
             self.use_process_before_sample = False
         self.curr_step = 0

@@ -126,7 +126,7 @@ class AscendSamplerV1(SamplerV1):
         self.sampling_eps = torch.ones((1,), device=runner.device, dtype=torch.float32) * _SAMPLING_EPS
         self.sampler_preparing_stream = torch.npu.Stream()
         self.penalty_cache = PenaltyCache(runner.max_num_reqs, runner.input_batch.vocab_size, runner.device) if runner.use_penalty else None
-        self.prob_cache = ProbCache(runner.max_num_reqs, runner.num_tokens_per_reqs_decode, runner.topk, runner.input_batch.vocab_size, runner.device) if runner.use_rejection_sampler else None
+        self.prob_cache = ProbCache(runner.max_num_reqs, runner.num_tokens_per_reqs_decode, runner.input_batch.vocab_size, runner.device) if runner.use_rejection_sampler else None
         self.topk_topp_sampler = AscendTopKTopPSamplerV1()
 
     def expand_sampling_metadata(

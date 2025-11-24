@@ -147,7 +147,6 @@ class SparseRejectionSamplerValidator(RejectionSamplerV1):
         self.previous_presence_penalties = []
         self.main_sampler = runner.sampler
         self.minus_one = None
-        self.topk = runner.topk
         self.max_num_tokens = runner.decode_max_num_tokens
         self.arange = None
 
@@ -259,7 +258,7 @@ class SparseRejectionSamplerValidator(RejectionSamplerV1):
         output_token_ids.scatter_(1, accepted_num.unsqueeze(1), forward_tokens.unsqueeze(1))
         self.main_sampler.revert_rejected_tokens(accepted_num, key_tokens, metadata)
         if self.main_sampler.penalty_cache is not None:
-            self.main_sampler.save_token_ids(forward_tokens)
+            self.main_sampler.penalty_cache.save_token_ids(forward_tokens)
 
         sampler_output = SamplerOutput(
             sampled_token_ids = output_token_ids,
@@ -267,29 +266,3 @@ class SparseRejectionSamplerValidator(RejectionSamplerV1):
         )
 
         return sampler_output, forward_tokens, last_accepted_index, accepted_num
-
-    def _reject_sampling(self, generators, target_probs, topk_spec_token_ids, topk_spec_token_probs) -> torch.Tensor:
-        if self.topk > 0:
-            draft_probs = torch.zeros_like(target_probs)
-            draft_probs = self.recover_sparse_prob(draft_probs, topk_spec_token_probs, topk_spec_token_ids)
-        else:
-            draft_probs = topk_spec_token_probs
-        recovered_probs = target_probs - draft_probs
-
-        sampled_token_ids = random_choice(recovered_probs, generators, self.main_sampler.sampler_preparing_stream)
-        return sampled_token_ids
-
-    def recover_sparse_prob(self, recovered_prob: torch.Tensor, prob: torch.Tensor, idx: torch.Tensor) -> torch.Tensor:
-        batch_size, idx_size = prob.shape
-        i_indices = self.arange[:batch_size].unsqueeze(1).expand(-1, idx_size)
-        j_indices = idx
-
-        recovered_prob[i_indices.flatten(), j_indices.flatten()] = prob.flatten()
-        return recovered_prob
-
-    def recover_prob_topk(self, prob: torch.Tensor, idx: torch.Tensor, vocab_size: int, topk: int) -> torch.Tensor:
-        prob = prob[:, -topk:]
-        idx = idx[:, -topk:]
-
-        recovered_prob = torch.zeros((prob.shape[0], vocab_size), device=prob.device)
-        return self.recover_sparse_prob(recovered_prob, prob, idx)
