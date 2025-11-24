@@ -28,6 +28,7 @@ from vllm.model_executor.layers.quantization import register_quantization_config
 from vllm.model_executor.layers.quantization.base_config import (
     QuantizationConfig, QuantizeMethodBase
 )
+from vllm.model_executor.layers.quantization.kv_cache import BaseKVCacheMethod
 from vllm.model_executor.layers.quantization.utils.quant_utils import (
     is_layer_skipped
 )
@@ -136,6 +137,7 @@ class NpuW8A8DynamicConfig(QuantizationConfig):
             return name.replace(".k_scale", ".attn.k_scale")
         if name.endswith(".v_scale"):
             return name.replace(".v_scale", ".attn.v_scale")
+        
         if name.endswith(".kv_cache_scale") and ".k_proj" in name:
             return name.replace(".k_proj.kv_cache_scale", ".attn.k_scale")
         if name.endswith(".kv_cache_scale") and ".v_proj" in name:
@@ -298,7 +300,7 @@ class NpuW8A8DynamicFusedMoEMethod(FusedMoEMethodBase):
 
         if NpuW8A8DynamicFusedMoEMethod.ONES_SCALE is None:
             NpuW8A8DynamicFusedMoEMethod.ONES_SCALE = torch.ones(
-                (layer.local_num_experts, layer.intermediate_size_per_partition), dtype=torch.float32, device='npu'
+                (num_experts, layer.intermediate_size_per_partition), dtype=torch.float32, device='npu'
             )
             torch._dynamo.mark_static(NpuW8A8DynamicFusedMoEMethod.ONES_SCALE)
 
@@ -407,6 +409,12 @@ class NpuW8A8DynamicFusedMoEMethod(FusedMoEMethodBase):
                 e_score_correction_bias=e_score_correction_bias,
                 indices_type=None
             )
+            if layer.planner is not None:
+                topk_ids = layer.apply_expert_load_balance(tokens=x,
+                                                           topk_ids=topk_ids,
+                                                           token_expert_scores=topk_weights,
+                                                           best_topk_ids=None)
+                global_num_experts = layer.w13_weight.shape[0] * layer.all2all_world_size
             topk_weights = topk_weights.to(x.dtype)
             topk_ids = topk_ids.int()
 
@@ -454,6 +462,13 @@ class NpuW8A8DynamicFusedMoEMethod(FusedMoEMethodBase):
                 per_token_scales=gathered_pertoken_scale
             )
             group_list = tokens_per_local_expert.to(torch.int64)
+        
+            if model_extra_config.task_config.enable_omni_placement:
+                layer.planner.record_activation(
+                    layer.moe_layer_idx,
+                    group_list,
+                    support_multi_stream=model_extra_config.operator_opt_config.moe_multi_stream_tune and (not is_prefill)
+                )
 
             gate_up_proj = torch_npu.npu_grouped_matmul(
                 [hidden_states_sorted_by_experts],
@@ -530,6 +545,12 @@ class NpuW8A8DynamicFusedMoEMethod(FusedMoEMethodBase):
                 e_score_correction_bias=e_score_correction_bias,
                 indices_type=None
             )
+            if layer.planner is not None:
+                topk_ids = layer.apply_expert_load_balance(tokens=x,
+                                                           topk_ids=topk_ids,
+                                                           token_expert_scores=topk_weights,
+                                                           best_topk_ids=None)
+                global_num_experts = layer.w13_weight.shape[0] * layer.all2all_world_size
             topk_ids = topk_ids.int()
 
             if model_extra_config.operator_opt_config.use_prefetch:
@@ -557,6 +578,13 @@ class NpuW8A8DynamicFusedMoEMethod(FusedMoEMethodBase):
                 global_bs=0
             )
             group_list = expert_token_nums.to(torch.int64)
+
+            if model_extra_config.task_config.enable_omni_placement:
+                layer.planner.record_activation(
+                    layer.moe_layer_idx,
+                    group_list,
+                    support_multi_stream=model_extra_config.operator_opt_config.moe_multi_stream_tune and (not is_prefill)
+                )
 
             gate_up_proj = torch_npu.npu_grouped_matmul(
                 [expand_x],
