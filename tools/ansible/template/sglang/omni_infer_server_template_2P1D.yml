@@ -285,8 +285,8 @@
           --start-core-index 0 \
           --omni-proxy-pd-policy parallel >> ${LOG_PATH}/nginx_error.log 2>&1
       else
-        bash global_proxy.sh \
         cd /workspace/omniinfer/tools/scripts
+        bash global_proxy.sh \
           --listen-port "$PROXY_NODE_PORT" \
           --prefill-servers-list "$prefill_result" \
           --decode-servers-list "$decode_result" \
