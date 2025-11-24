@@ -22,13 +22,14 @@ Distribution::Distribution(size_t num_deploy_experts_per_rank, size_t rank,
                            size_t world_size, const char *infoStr,
                            HcclCommInitType type) {
     // 构建 HCCL 通信域
+    HcclCommConfig config;
+    HcclCommConfigInit(&config);
+    config.hcclBufferSize = 100;
+    config.hcclOpExpansionMode = 1;
     if (type == HcclCommInitType::RootInfoString) {
         HcclRootInfo rootInfo;
         memcpy(rootInfo.internal, infoStr, HCCL_ROOT_INFO_BYTES);
-        HcclCommConfig config;
-        HcclCommConfigInit(&config);
-        config.hcclBufferSize = 100;
-        config.hcclOpExpansionMode = 1;
+        strcpy(config.hcclCommName, "eplb_comm");
         HCCLCHECK(HcclCommInitRootInfoConfig(world_size, &rootInfo, rank,
                                              &config, &hcclComm_));
     } else {
@@ -49,7 +50,18 @@ Distribution::Distribution(size_t num_deploy_experts_per_rank, size_t rank,
         exit(0);
     }
 
-    warmup();
+    warmup(hcclComm_);
+
+    strcpy(config.hcclCommName, "eplb_fastrecover_comm");
+    uint32_t *rankIds = (uint32_t *)malloc(world_size_ * sizeof(uint32_t));
+    for (int i = 0; i < world_size_; i++) {
+        rankIds[i] = i;
+    }
+    HCCLCHECK(HcclCreateSubCommConfig(&hcclComm_, world_size_, rankIds, 1010,
+                                      rank_, &config, &fastrecover_hcclComm_));
+    free(rankIds);
+    ACLCHECK(aclrtCreateStream(&fastrecover_stream_));
+    std::cout << "[fast recover] sub comm create done. " << std::endl;
 
     void *data_ptr;
     host_round_status_.resize(world_size_ * round_info_length_, 0);
@@ -79,8 +91,10 @@ Distribution::Distribution(size_t num_deploy_experts_per_rank, size_t rank,
 Distribution::~Distribution() {
     // 销毁HCCL通信域
     HCCLCHECK(HcclCommDestroy(hcclComm_));
+    HCCLCHECK(HcclCommDestroy(fastrecover_hcclComm_));
     aclrtDestroyStream(stream_);
     aclrtDestroyStream(memcopy_stream_);
+    aclrtDestroyStream(fastrecover_stream_);
     device_round_status_.release();
     device_cur_round_status_.release();
     for (int i = 0; i < queue_size_; ++i) {
@@ -247,8 +261,7 @@ void Distribution::allgather(void *src_addr, void *recv_addr, size_t length,
 
 void Distribution::set_stream(aclrtStream stream) { stream_ = stream; }
 
-void Distribution::warmup() {
-
+void Distribution::warmup(HcclComm hcclComm) {
     aclrtStream stream;
     ACLCHECK(aclrtCreateStream(&stream));
 
@@ -263,16 +276,16 @@ void Distribution::warmup() {
 
     if (rank_ == 0) {
         HCCLCHECK(HcclSend(data_ptr, length, NAME2DATATYPE.at(dtype),
-                           (world_size_ - 1), hcclComm_, stream));
+                           (world_size_ - 1), hcclComm, stream));
     } else if (rank_ == (world_size_ - 1)) {
         HCCLCHECK(HcclRecv(data_ptr, length, NAME2DATATYPE.at(dtype), 0,
-                           hcclComm_, stream));
+                           hcclComm, stream));
     }
 
     ACLCHECK(aclrtSynchronizeStream(stream));
 
     HCCLCHECK(HcclAllGather(data_ptr, recv_buf, length, NAME2DATATYPE.at(dtype),
-                            hcclComm_, stream));
+                            hcclComm, stream));
 
     ACLCHECK(aclrtSynchronizeStream(stream));
 
@@ -299,4 +312,99 @@ void Distribution::printCommInfo() {
     std::cout << "HCCL Communicator Info:\n";
     std::cout << "  Rank: " << rank << std::endl;
     std::cout << "  Size: " << size << std::endl;
+}
+
+void Distribution::eRep_allocate_buffs(size_t buf_size) {
+    ACLCHECK(
+        aclrtMalloc(&eRep_send_buff_, buf_size, ACL_MEM_MALLOC_HUGE_FIRST));
+    ACLCHECK(
+        aclrtMalloc(&eRep_recv_buff_, buf_size, ACL_MEM_MALLOC_HUGE_FIRST));
+    ACLCHECK(aclrtMemset(eRep_send_buff_, buf_size, 0, buf_size));
+    ACLCHECK(aclrtMemset(eRep_recv_buff_, buf_size, 0, buf_size));
+    ACLCHECK(aclrtMallocHost(&eRep_send_dram_, buf_size));
+    ACLCHECK(aclrtMallocHost(&eRep_recv_dram_, buf_size));
+    if (!eRep_send_dram_ || !eRep_recv_dram_) {
+        throw std::runtime_error("eRep_allocate_buffs allocation failed");
+    }
+    memset(eRep_send_dram_, 0, buf_size);
+    memset(eRep_recv_dram_, 0, buf_size);
+}
+
+void Distribution::eRep_release_buffs() {
+    aclrtFree(eRep_send_buff_);
+    aclrtFree(eRep_recv_buff_);
+    aclrtFree(eRep_send_dram_);
+    aclrtFree(eRep_recv_dram_);
+}
+
+bool Distribution::stream_sync() {
+    int ret = HcclBarrier(fastrecover_hcclComm_, fastrecover_stream_);
+    if (ret != HCCL_SUCCESS) {
+        std::cout << "[fast_recover] HcclBarrier fail ret: " << ret
+                  << std::endl;
+        return false;
+    }
+    return true;
+}
+
+bool Distribution::send_expert(void *dram, size_t len, size_t t_rank) {
+    int ret = 0;
+    ret =
+        aclrtMemcpy(eRep_send_buff_, len, dram, len, ACL_MEMCPY_HOST_TO_DEVICE);
+    if (ret != ACL_SUCCESS) {
+        std::cout << "[fast_recover] aclrtMemcpy fail ret: " << ret
+                  << std::endl;
+        return false;
+    }
+
+    ret = HcclSend(eRep_send_buff_, len, HCCL_DATA_TYPE_INT8, t_rank,
+                   fastrecover_hcclComm_, fastrecover_stream_);
+    if (ret != HCCL_SUCCESS) {
+        std::cout << "[fast_recover] HcclSend fail ret: " << ret << std::endl;
+        return false;
+    }
+
+    ret = aclrtSynchronizeStream(fastrecover_stream_);
+    if (ret != ACL_SUCCESS) {
+        std::cout << "[fast_recover] aclrtSynchronizeStream fail ret: " << ret
+                  << std::endl;
+        return false;
+    }
+    return true;
+}
+
+bool Distribution::recv_expert(void *dram, size_t len, size_t t_rank) {
+    int ret = 0;
+    ret = HcclRecv(eRep_recv_buff_, len, HCCL_DATA_TYPE_INT8, t_rank,
+                   fastrecover_hcclComm_, fastrecover_stream_);
+    if (ret != HCCL_SUCCESS) {
+        std::cout << "[fast_recover] HcclRecv fail ret: " << ret << std::endl;
+        return false;
+    }
+
+    ret = aclrtSynchronizeStream(fastrecover_stream_);
+    if (ret != ACL_SUCCESS) {
+        std::cout << "[fast_recover] aclrtSynchronizeStream fail ret: " << ret
+                  << std::endl;
+        return false;
+    }
+
+    ret =
+        aclrtMemcpy(dram, len, eRep_recv_buff_, len, ACL_MEMCPY_DEVICE_TO_HOST);
+    if (ret != ACL_SUCCESS) {
+        std::cout << "[fast_recover] aclrtMemcpy fail ret: " << ret
+                  << std::endl;
+        return false;
+    }
+    return true;
+}
+
+bool Distribution::task_callback() {
+    int ret = HcclCommDestroy(hcclComm_);
+    if (ret != HCCL_SUCCESS) {
+        std::cout << "[fast_recover] HcclCommDestroy fail ret: " << ret
+                  << std::endl;
+        return false;
+    }
+    return true;
 }

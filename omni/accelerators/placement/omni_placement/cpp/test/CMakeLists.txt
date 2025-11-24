@@ -104,6 +104,7 @@ set(UNIT_TEST_SOURCES
     ../expert_activation.cpp
     ../tensor.cpp
     ../moe_weights.cpp
+    ../fast_recover.cpp
     ../expert_load_balancer.cpp)
 
 add_executable(unit_tests ${UNIT_TEST_SOURCES})
@@ -152,6 +153,7 @@ if(enable_tests_with_npu)
       ../expert_activation.cpp
       ../tensor.cpp
       ../moe_weights.cpp
+      ../fast_recover.cpp
       ../expert_load_balancer.cpp)
 
   add_executable(unit_tests_with_npu ${UNIT_TESTS_WITH_NPU_SOURCES})

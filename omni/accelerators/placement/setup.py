@@ -41,6 +41,7 @@ class PathManager:
             "omni_placement/cpp/tensor.cpp",
             "omni_placement/cpp/moe_weights.cpp",
             "omni_placement/cpp/distribution.cpp",
+            "omni_placement/cpp/fast_recover.cpp",
             "omni_placement/cpp/utils.cpp"
         ]
 

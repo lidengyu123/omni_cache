@@ -7,6 +7,7 @@
 #define PLACEMENT_H
 
 #include "expert_activation.h"
+#include "fast_recover.h"
 #include "moe_weights.h"
 #include "placement_mapping.h"
 #include "placement_optimizer.h"
@@ -53,7 +54,7 @@ class Placement {
     std::atomic<bool> sub_thread_is_changing_{false};
     // 权重分布式通信变量
     Distribution *dist_ptr_ = nullptr;
-    std::vector<bool> is_layer_update;
+    FastRecover *fast_recover_ = nullptr;
     bool enable_dynamic_ = false;
 
   public:
@@ -94,12 +95,6 @@ class Placement {
     // Thread control related operations
     void start_thread();
     void stop_thread();
-    void reset_layer_update() {
-        for (size_t idx = 0; idx < is_layer_update.size(); ++idx) {
-            is_layer_update[idx] = false;
-        }
-    }
-    std::vector<bool> get_layer_update() const { return is_layer_update; }
     ClusterActivation *get_activations() const { return activations_; }
     PlacementMapping *get_mapping() const { return mapping_; }
     PlacementOptimizer *get_optimizer() const { return optimizer_; }
@@ -134,6 +129,7 @@ class Placement {
         std::vector<ChangeInstruction> changeInstructions_this_rank);
     void placement_handle_one_batch(
         std::vector<ChangeInstruction> changeInstructions);
+    void update_map(std::vector<ChangeInstruction> changeInstructions);
     bool check_instructions(std::vector<ChangeInstruction> insts);
     void reorder_instructions(std::vector<ChangeInstruction> in,
                               std::vector<ChangeInstruction> &out);

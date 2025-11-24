@@ -52,6 +52,7 @@ PlacementMapping::PlacementMapping(
     ACLCHECK(aclrtCreateStream(&stream_));
 
     // Init selector
+    is_layer_update_.resize(num_layers_, false);
     init_selector(selector_ptr);
 }
 
@@ -289,7 +290,7 @@ bool PlacementMapping::checkUpdateIsValied(size_t layer_id, int expert_id,
                                  "]  checkUpdateIsValied");
     size_t offset = get_num_experts() * layer_id + expert_id;
     expert_id_deployed_nums_host_[offset] += ops;
-    if (expert_id_deployed_nums_host_[offset] < 0) {
+    if (expert_id_deployed_nums_host_[offset] <= 0) {
         std::cout << "[Error] rank[" << rank_
                   << "] on Deployed Mapping Update !!!!!!!!!! with\t layer_id["
                   << layer_id << "] expert_id[" << expert_id << "] nums["
@@ -299,15 +300,18 @@ bool PlacementMapping::checkUpdateIsValied(size_t layer_id, int expert_id,
     return true;
 }
 
-void PlacementMapping::update_pos_to_ep(int layer_id, int offset,
+bool PlacementMapping::update_pos_to_ep(int layer_id, int offset,
                                         int expert_id) {
+    bool ret = true;
     if (pos_to_ep_[offset] != -1) {
-        checkUpdateIsValied(layer_id, pos_to_ep_[offset], -1);
+        ret = checkUpdateIsValied(layer_id, pos_to_ep_[offset], -1);
     }
     if (expert_id != -1) {
-        checkUpdateIsValied(layer_id, expert_id, 1);
+        ret = checkUpdateIsValied(layer_id, expert_id, 1);
     }
     pos_to_ep_[offset] = expert_id;
+    is_layer_update_[layer_id] = true;
+    return ret;
 }
 
 int PlacementMapping::getGlobalPositionOffset(
@@ -326,8 +330,7 @@ void PlacementMapping::init_selector(size_t selector_ptr) {
     selector_host_.resize(size, 0);
     selector_ = Tensor((uint64_t)selector_ptr, size, sizeof(int32_t), "int32_t",
                        "selector");
-    std::vector<bool> tmp(num_layers_, true);
-    update_selector(tmp);
+    update_selector(true);
 }
 
 void PlacementMapping::update_selector_layer(
@@ -406,7 +409,7 @@ void PlacementMapping::update_selector_layer(int layer_id) {
     }
 }
 
-void PlacementMapping::update_selector(std::vector<bool> is_layer_update) {
+void PlacementMapping::update_selector(bool isFirst) {
 
     std::vector<int> finish_table(num_experts_, 0);
     std::vector<std::vector<int32_t>> same_host_candidates(
@@ -420,7 +423,7 @@ void PlacementMapping::update_selector(std::vector<bool> is_layer_update) {
     }
 
     for (int layer_id = 0; layer_id < num_layers_; ++layer_id) {
-        if (is_layer_update[layer_id])
+        if (is_layer_update_[layer_id] || isFirst)
             if (enable_rank_round_robin_) {
                 update_selector_layer(layer_id, finish_table,
                                       same_host_candidates, distant_candidates);
@@ -432,4 +435,44 @@ void PlacementMapping::update_selector(std::vector<bool> is_layer_update) {
     selector_.to_device(selector_host_.data(), stream_);
     expert_id_deployed_nums_.to_device(expert_id_deployed_nums_host_.data(),
                                        stream_);
+}
+
+void PlacementMapping::eRep_map_init(
+    std::vector<std::vector<std::vector<int>>> &eRep_map, int rank_per_host) {
+    const int experts_per_host = num_deploy_experts_per_device_ * rank_per_host;
+    for (int global_pos = 0; global_pos < pos_to_ep_.size(); ++global_pos) {
+        const int expert_id = pos_to_ep_[global_pos];
+        if (expert_id < 0)
+            continue;
+
+        const int layer_id = global_pos / num_deploy_experts_;
+        const int rank_id =
+            (global_pos % num_deploy_experts_) / num_deploy_experts_per_device_;
+        const int host_id = rank_id / rank_per_host;
+        const int pos_in_host =
+            (global_pos % experts_per_host) + layer_id * experts_per_host;
+
+        eRep_map[layer_id][expert_id][ERepPosInfo::host] = host_id;
+        eRep_map[layer_id][expert_id][ERepPosInfo::pos] = pos_in_host;
+    }
+}
+
+bool PlacementMapping::has_idle_pos(int layer, int rank, int &idle_pos) {
+    int start_pos =
+        layer * num_deploy_experts_ + rank * num_deploy_experts_per_device_;
+    int end_pos = start_pos + num_deploy_experts_per_device_;
+    int layer_start = layer * num_deploy_experts_;
+
+    for (int pos = start_pos; pos < end_pos; pos++) {
+        int expert_id = pos_to_ep_[pos];
+        if (expert_id < 0 ||
+            std::count(pos_to_ep_.begin() + layer_start,
+                       pos_to_ep_.begin() + (layer + 1) * num_deploy_experts_,
+                       expert_id) > 1) {
+            idle_pos = pos - start_pos;
+            return true;
+        }
+    }
+    idle_pos = -1;
+    return false;
 }

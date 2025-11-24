@@ -83,10 +83,12 @@ enum class HcclCommInitType { RootInfoString, RankTableFile };
 class Distribution {
   private:
     HcclComm hcclComm_;
+    HcclComm fastrecover_hcclComm_;
     uint32_t rank_;
     uint32_t world_size_;
     aclrtStream stream_;
     aclrtStream memcopy_stream_;
+    aclrtStream fastrecover_stream_;
     size_t expert_size_;
     void *recv_buff_ = nullptr;
     std::vector<TransDesc *> completed_sync_queue_;
@@ -102,6 +104,10 @@ class Distribution {
     size_t hccl_batch_idx_;
     size_t expert_weight_num_ = 0;
     size_t num_deploy_experts_per_rank_;
+    void *eRep_send_buff_ = nullptr;
+    void *eRep_recv_buff_ = nullptr;
+    void *eRep_send_dram_ = nullptr;
+    void *eRep_recv_dram_ = nullptr;
 
   public:
     Distribution(size_t rank, const char *rankTableFile);
@@ -111,7 +117,7 @@ class Distribution {
     void allgather(void *src_addr, void *recv_addr, size_t length,
                    std::string dtype);
     void printCommInfo();
-    void warmup();
+    void warmup(HcclComm hcclComm);
     void set_stream(aclrtStream stream);
     void allocate_recv_buffs(size_t expert_size);
     void release_recv_buffs();
@@ -146,5 +152,11 @@ class Distribution {
     void reset_buff_cur() { recv_buff_cur_ = 0; }
     uint32_t get_buff_cur() { return recv_buff_cur_; }
     size_t queue_size() { return queue_size_; }
+    void eRep_allocate_buffs(size_t buf_size);
+    void eRep_release_buffs();
+    bool stream_sync();
+    bool send_expert(void *dram, size_t len, size_t t_rank);
+    bool recv_expert(void *dram, size_t len, size_t t_rank);
+    bool task_callback();
 };
 #endif // ACL_CHECK_H

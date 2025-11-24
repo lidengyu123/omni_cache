@@ -22,6 +22,9 @@
 #include <iomanip>
 #include <sstream>
 
+#define SHAKE_HAND_5_MS 5
+#define SHAKE_HAND_WAIT_400_TIMES 400
+
 std::string getTimestamp() {
     // 获取当前时间点
     auto now = std::chrono::system_clock::now();
@@ -116,7 +119,6 @@ Placement::Placement(int rank, int world_size, int hccl_comm_world_size,
     // Initialize components immediately
     initialize_components(root_info);
     activations_->set_params(num_experts_);
-    is_layer_update.resize(num_layers_, false);
 
     // Start a separate thread to check shared memory weights
     // start_thread(); // 快速验证
@@ -134,8 +136,13 @@ void Placement::initialize_components(char *root_info) {
     dist_ptr_ = new Distribution(num_deploy_experts_per_rank_, rank_,
                                  hccl_comm_world_size_, root_info,
                                  HcclCommInitType::RootInfoString);
-    moe_weight_ = new MoEWeights(num_deploy_experts_, rank_, world_size_);
+    moe_weight_ =
+        new MoEWeights(num_experts_, num_deploy_experts_, rank_, world_size_);
     optimizer_ = new PlacementOptimizer(mapping_, activations_);
+    fast_recover_ =
+        new FastRecover(moe_weight_, mapping_, dist_ptr_, rank_, world_size_,
+                        num_layers_, num_experts_, num_deploy_experts_,
+                        num_deploy_experts_per_rank_, num_devices_per_host_);
 }
 
 /**
@@ -366,6 +373,23 @@ bool Placement::check_instructions(std::vector<ChangeInstruction> insts) {
     return true;
 }
 
+void Placement::update_map(std::vector<ChangeInstruction> changeInstructions) {
+    size_t instNum = changeInstructions.size();
+    for (size_t idx = 0; idx < instNum; idx++) {
+        ChangeInstruction inst = changeInstructions[idx];
+        int layer = inst.layer_idx;
+        int tgt_position_offset = mapping_->getGlobalPositionOffset(
+            layer, inst.target_global_position);
+        if (inst.type == OperationType::REMOVE) {
+            mapping_->update_pos_to_ep(layer, tgt_position_offset, -1);
+            continue;
+        } else if (inst.type == OperationType::ADD) {
+            mapping_->update_pos_to_ep(layer, tgt_position_offset,
+                                       inst.source_expert_id);
+        }
+    }
+}
+
 void Placement::placement_handle_one_batch(
     std::vector<ChangeInstruction> changeInstructions) {
     size_t instNum = changeInstructions.size();
@@ -379,19 +403,8 @@ void Placement::placement_handle_one_batch(
             break;
         }
         ChangeInstruction inst = changeInstructions[idx];
-        int layer = inst.layer_idx;
-        int tgt_position_offset = mapping_->getGlobalPositionOffset(
-            layer, inst.target_global_position);
-        is_layer_update[layer] = true;
-        if (inst.type == OperationType::REMOVE) {
-            mapping_->update_pos_to_ep(layer, tgt_position_offset, -1);
-            continue;
-        } else if (inst.type == OperationType::ADD) {
-            mapping_->update_pos_to_ep(layer, tgt_position_offset,
-                                       inst.source_expert_id);
-        }
-
-        if (inst.source_rank != rank_ && inst.target_rank != rank_)
+        if (inst.source_rank != rank_ && inst.target_rank != rank_ ||
+            inst.type == OperationType::REMOVE)
             continue;
 
         bool need_enqueue_recv_buff =
@@ -470,8 +483,13 @@ void Placement::placement_handle_instrucions(
         }
 
         if (need_split_batch) {
-            dist_ptr_->sync_round_shakehand(cur_round, cur_batch);
+            while (!dist_ptr_->sync_round_shakehand(cur_round, cur_batch)) {
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(SHAKE_HAND_5_MS));
+            }
             placement_handle_one_batch(changeInstructions_one_batch);
+            dist_ptr_->sync_round_shakehand(cur_round, cur_batch);
+            update_map(changeInstructions_one_batch);
             cur_batch++;
             memset(rank_used, 0, sizeof(rank_used));
             memset(rank_src_used, 0, sizeof(rank_src_used));
@@ -480,7 +498,11 @@ void Placement::placement_handle_instrucions(
             need_split_batch = false;
         }
 
-        if (need_wait_main) {
+        if (need_wait_main && !should_stop_) {
+            if (fast_recover_->has_fastrecover_event()) {
+                should_stop_ = true;
+                break;
+            }
             bool expected = false;
             bool desired = true;
             bool rst =
@@ -488,9 +510,19 @@ void Placement::placement_handle_instrucions(
             if (!rst)
                 std::cout << "[handle ins][err] buf ready flag error 1."
                           << "\n";
-
+            int wait_main_cnt = 0;
+            bool isFirst = true;
             while (buf_ready_flag_.load()) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                std::this_thread::sleep_for(
+                    std::chrono::milliseconds(SHAKE_HAND_5_MS));
+                dist_ptr_->sync_round_shakehand(-1, -1);
+                wait_main_cnt++;
+                if (wait_main_cnt > SHAKE_HAND_WAIT_400_TIMES && isFirst) {
+                    std::cout
+                        << "[handle ins][err] main thread is blocked exceed 2s!"
+                        << "\n";
+                    isFirst = false;
+                }
             }
 
             need_wait_main = false;
@@ -520,6 +552,7 @@ void Placement::placement_manager(aclrtContext currentContext) {
         dist_ptr->init_hccl_buffs(moe_weight_->get_expert_itemnum());
     }
 
+    fast_recover_->init();
     // 获取更新的 Mapping
     PlacementMapping *mapping = get_mapping();
 
@@ -601,8 +634,8 @@ void do_placement_optimizer(Placement &placement) {
     PlacementMapping *mapping = placement.get_mapping();
     if (!placement.is_redundant_share_expert_rank())
         dist_ptr->copy_from_queue_to_hbm();
-    mapping->update_selector(placement.get_layer_update());
-    placement.reset_layer_update();
+    mapping->update_selector(false);
+    mapping->reset_layer_update();
 
     bool expected = true;
     bool desired = false;

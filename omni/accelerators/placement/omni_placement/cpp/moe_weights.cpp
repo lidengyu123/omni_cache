@@ -102,6 +102,17 @@ MoEWeights::MoEWeights(size_t num_experts, size_t rank, size_t world_size)
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 }
 
+MoEWeights::MoEWeights(size_t num_experts, size_t num_deploy_experts,
+                       size_t rank, size_t world_size)
+    : rank_(rank), world_size_(world_size), num_experts_(num_experts),
+      num_deploy_experts_(num_deploy_experts) {
+    shm_ptr_ = nullptr;
+    count_ptr_ = nullptr;
+    num_deploy_experts_per_rank_ = num_deploy_experts_ / world_size_;
+    shm_unlink(shm_name_.c_str());
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+}
+
 MoEWeights::MoEWeights(size_t num_experts, size_t rank, size_t world_size,
                        const char *rankTableFile)
     : rank_(rank), world_size_(world_size), num_experts_(num_experts) {
@@ -186,7 +197,6 @@ void MoEWeights::init_weights(
     }
 
     std::cout << "The Bytes of one Experts is: " << expert_size << std::endl;
-    size_t total_size = num_layers_ * num_experts_ * expert_size;
 
     // TODO: 根据Queue Size 先分配一块显存
     is_initilized_ = true;
@@ -195,13 +205,6 @@ void MoEWeights::init_weights(
         lock.unlock();
         return;
     }
-
-    init_shared_memory(total_size); // TODO: 不需要 初始化SHM
-    replicate_to_shared_memory();   // Initial copy to shared memory
-
-    // 拷贝完成计数
-    CountData *count_ptr = static_cast<CountData *>(count_ptr_);
-    count_ptr->completed_processes.fetch_add(1);
 }
 
 size_t MoEWeights::get_expert_size() {
@@ -223,23 +226,25 @@ bool MoEWeights::isShmInitialized() const {
     } else {
         CountData *count_ptr = static_cast<CountData *>(count_ptr_);
         size_t count = count_ptr->completed_processes.load();
-        return count == world_size_;
+        return count == rank_per_host_;
     }
 }
 
-// // 创建或附加共享内存
+// 创建或附加共享内存
 void *MoEWeights::create_or_attach_shmem(const std::string &name, size_t size) {
+    size_t alignment = 64;
+    size_t extra = alignment - 1;
+    size += extra;
     int fd = shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0666);
     bool is_creator;
     if (fd >= 0) {
         is_creator = true;
-        if (ftruncate(fd, shm_size_) == -1) {
+        if (ftruncate(fd, size) == -1) {
             close(fd);
             shm_unlink(name.c_str());
             throw std::runtime_error("ftruncate failed");
         }
     } else if (errno == EEXIST) {
-        // 共享内存已存在，直接打开
         fd = shm_open(name.c_str(), O_RDWR, 0666);
         if (fd == -1) {
             throw std::runtime_error("Failed to open existing shared memory");
@@ -249,30 +254,27 @@ void *MoEWeights::create_or_attach_shmem(const std::string &name, size_t size) {
         throw std::runtime_error("shm_open failed");
     }
 
-    size_t total_size = size + sizeof(CountData); // 加入计数符号位
-    void *ptr =
-        mmap(NULL, total_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    void *ptr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     close(fd);
     if (ptr == MAP_FAILED)
         throw std::runtime_error("mmap failed");
 
-    count_ptr_ = ptr;
-    ptr = static_cast<void *>(static_cast<char *>(ptr) + sizeof(CountData));
+    uintptr_t addr = (uintptr_t)ptr;
+    uintptr_t aligned_addr = (addr + alignment - 1) & ~(alignment - 1);
 
+    count_ptr_ = (void *)aligned_addr;
+    ptr = (void *)(aligned_addr + alignment);
     CountData *count_ptr = static_cast<CountData *>(count_ptr_);
     if (is_creator) {
         count_ptr->completed_processes.store(0);
         count_ptr->init_flag.store(999);
     } else {
-        // 非创建 进程等待完成初始化操作
         size_t check_shm_unrelease = 0;
         while (true) {
             if (count_ptr->init_flag.load() == 999) {
                 break;
             }
             std::this_thread::sleep_for(std::chrono::seconds(1));
-
-            // 异常退出导致共享内存未被正常释放提示
             ++check_shm_unrelease;
             if (check_shm_unrelease > 20) {
                 std::cout << "Noticed: A Long SHM Init time cost: "
@@ -286,15 +288,18 @@ void *MoEWeights::create_or_attach_shmem(const std::string &name, size_t size) {
 }
 
 // Initialize shared memory
-void MoEWeights::init_shared_memory(size_t shm_size) {
+void MoEWeights::init_shared_memory(int exp_num, int rank_per_host) {
+    rank_per_host_ = rank_per_host;
+    expert_size_ = get_expert_size();
     assert(sizeof(CountData) <= 64 && "sizeof(CountData) is larger than 64");
-    shm_size_ = shm_size + 64 - sizeof(CountData);
+    backup_expert_num_ = exp_num;
+    shm_size_ = exp_num * expert_size_;
     shm_ptr_ =
-        static_cast<void *>(create_or_attach_shmem(shm_name_, shm_size_));
+        static_cast<void *>(create_or_attach_shmem(shm_name_, shm_size_ + 64));
 }
 
-bool is_within_bounds(char *shm_ptr, size_t shm_size, char *shm_ptr_current,
-                      size_t cp_size) {
+bool MoEWeights::is_within_bounds(char *shm_ptr, size_t shm_size,
+                                  char *shm_ptr_current, size_t cp_size) {
     // 检查指针有效性
     if (shm_ptr == nullptr || shm_ptr_current == nullptr) {
         return false;
@@ -324,40 +329,70 @@ bool is_within_bounds(char *shm_ptr, size_t shm_size, char *shm_ptr_current,
     return true; // 在范围内
 }
 
-// 1. Helper to copy weights to shared memory
-void MoEWeights::replicate_to_shared_memory() {
+void MoEWeights::replicate_to_shared_memory(int rank_per_host) {
     // 确保共享内存指针已初始化
     assert(shm_ptr_ != nullptr && "Shared memory pointer is not initialized");
-
     char *shm_ptr = static_cast<char *>(shm_ptr_);
     char *shm_ptr_current = nullptr;
-    int layer_idx = -1;
-    int expert_id = 0;
+    int layer_id = -1;
+    int expert_id = -1;
 
-    // 遍历两层结构: num_layers -> experts_per_layer
+    int rank_offset = (rank_ % rank_per_host) * num_deploy_experts_per_rank_;
     for (const auto &layer : npu_weights_) {
-        layer_idx++;
+        layer_id++;
+        int layer_offset =
+            layer_id * num_deploy_experts_per_rank_ * rank_per_host;
         assert(layer.size() > 0);
+        int local_pos = -1;
         for (const auto &expert_weights : layer) {
-            expert_id = expert_weights.get_expert_id();
-            assert(expert_id >= 0 && (size_t)expert_id < num_experts_);
-            size_t expert_size = expert_weights.get_total_size();
-            shm_ptr_current =
-                shm_ptr + (layer_idx * num_experts_ + expert_id) *
-                              expert_size; // FIXME: 所有专家默认字节大小都一样
-
-            // 检查共享内存地址拷贝范围是否合法
-            if (not is_within_bounds(shm_ptr, shm_size_, shm_ptr_current,
-                                     expert_size)) {
-                throw std::runtime_error(
-                    "Target memory (shm_ptr_current) is unvalided!");
-            }
+            local_pos++;
+            int ep_offset = layer_offset + rank_offset + local_pos;
+            shm_ptr_current = eRep_get_dram(ep_offset);
             aclError ret = expert_weights.to_host(shm_ptr_current);
             if (ret != ACL_SUCCESS) {
                 throw std::runtime_error("aclrtMemcpy failed, error code: " +
                                          std::to_string(ret));
             }
-            shm_ptr_current += expert_size;
         }
     }
+}
+
+char *MoEWeights::eRep_get_dram(int backup_pos) {
+    char *shm_ptr = static_cast<char *>(shm_ptr_);
+    char *expert_ptr = shm_ptr + backup_pos * get_expert_size();
+    if (!is_within_bounds(shm_ptr, shm_size_, expert_ptr, expert_size_)) {
+        throw std::runtime_error("in eRep_recv_expert Target memory "
+                                 "(shm_ptr_current) is unvalided! backup_pos:" +
+                                 std::to_string(backup_pos));
+    }
+    return expert_ptr;
+}
+
+void MoEWeights::eRep_load_expert(int layer, int backup_pos, int idle_pos) {
+    ExpertWeights expert = getExpert(layer, idle_pos);
+    char *expert_ptr = eRep_get_dram(backup_pos);
+    expert.to_device(expert_ptr);
+    return;
+}
+
+bool MoEWeights::eRep_send_expert(Distribution *dist_ptr, int backup_pos,
+                                  int t_rank) {
+    char *expert_ptr = eRep_get_dram(backup_pos);
+    return dist_ptr->send_expert(expert_ptr, get_expert_size(), t_rank);
+}
+
+bool MoEWeights::eRep_recv_expert(Distribution *dist_ptr, int backup_pos,
+                                  int t_rank) {
+    char *expert_ptr = eRep_get_dram(backup_pos);
+    memset(expert_ptr, 0, get_expert_size());
+    bool ret = dist_ptr->recv_expert(expert_ptr, get_expert_size(), t_rank);
+    return ret;
+}
+
+bool MoEWeights::eRep_recv_expert_hbm(Distribution *dist_ptr, int npu_ep_pos,
+                                      int t_rank, int layer) {
+    bool ret = eRep_recv_expert(dist_ptr, backup_expert_num_ - 1, t_rank);
+    eRep_load_expert(layer, backup_expert_num_ - 1, npu_ep_pos);
+
+    return ret;
 }

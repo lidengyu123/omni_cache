@@ -84,6 +84,7 @@ class PlacementPathManager(PathManagerBase):
             "omni/accelerators/placement/omni_placement/cpp/tensor.cpp",
             "omni/accelerators/placement/omni_placement/cpp/moe_weights.cpp",
             "omni/accelerators/placement/omni_placement/cpp/distribution.cpp",
+            "omni/accelerators/placement/omni_placement/cpp/fast_recover.cpp",
             "omni/accelerators/placement/omni_placement/cpp/utils.cpp"
         ]
         self.check()

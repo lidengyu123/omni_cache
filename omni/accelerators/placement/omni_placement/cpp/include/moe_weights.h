@@ -111,12 +111,16 @@ class MoEWeights {
     std::string shm_name_ = "/omni_moe_weights"; // Shared memory name
     void *shm_ptr_;                              // Pointer to shared DRAM
     size_t shm_size_;                            // Total size in bytes
+    size_t backup_expert_num_;
+    size_t expert_size_;
 
     size_t rank_;
     size_t world_size_; // 总进程数，用于分析共享内存的拷贝是否全部完成
     size_t num_layers_;
     size_t num_experts_;
+    size_t num_deploy_experts_;
     size_t num_deploy_experts_per_rank_;
+    int rank_per_host_;
     mutable std::mutex mtx_;
     bool is_initilized_ = false;
     // Initialize shared memory
@@ -136,6 +140,8 @@ class MoEWeights {
     MoEWeights(size_t num_experts);
     MoEWeights(size_t num_experts, size_t world_size);
     MoEWeights(size_t num_experts, size_t rank, size_t world_size);
+    MoEWeights(size_t num_experts, size_t num_deploy_experts, size_t rank,
+               size_t world_size);
     MoEWeights(size_t num_experts, size_t rank, size_t world_size,
                const char *rankTableFile);
     MoEWeights(size_t num_experts, size_t rank, size_t world_size,
@@ -180,5 +186,16 @@ class MoEWeights {
         init_shared_memory(shm_size);
     } // 仅供Unitest调用
     size_t get_expert_size();
+    bool is_within_bounds(char *shm_ptr, size_t shm_size, char *shm_ptr_current,
+                          size_t cp_size);
+    void eRep_load_expert(int layer, int backup_pos, int idle_pos);
+    void init_shared_memory(int exp_num, int rank_per_host);
+    void init_shared_memory(int size) { return; }
+    void replicate_to_shared_memory(int rank_per_host);
+    char *eRep_get_dram(int backup_pos);
+    bool eRep_send_expert(Distribution *dist_ptr, int backup_pos, int t_rank);
+    bool eRep_recv_expert(Distribution *dist_ptr, int backup_pos, int t_rank);
+    bool eRep_recv_expert_hbm(Distribution *dist_ptr, int npu_ep_pos,
+                              int t_rank, int layer);
 };
 #endif // MOEWEIGHTS_H

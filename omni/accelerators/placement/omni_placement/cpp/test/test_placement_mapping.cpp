@@ -157,7 +157,7 @@ TEST_F(PlacementMappingTest, InvalidInputHandling) {
 // Test update_selector (for enable_rank_round_robin = false)
 TEST_F(PlacementMappingTest, UpdateSelector) {
     std::vector<bool> all_layers_update(num_layers_, true);
-    pm_->update_selector(all_layers_update);
+    pm_->update_selector(true);
 
     size_t selector_len =
         num_layers_ * max_redundant_per_expert_ * num_experts_;

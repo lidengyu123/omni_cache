@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+enum ERepPosInfo { host = 0, pos = 1, bak_host = 2, bak_pos = 3, len = 4 };
 /**
  * @class PlacementMapping
  * @brief Manages the mapping and placement of expert models across distributed
@@ -44,6 +45,7 @@ class PlacementMapping {
 
     Tensor selector_;
     std::vector<int32_t> selector_host_;
+    std::vector<bool> is_layer_update_;
 
     int32_t *placement_pattern_;  // DRAM pointer to placement pattern data
     int placement_pattern_dtype_; // Data type of placement pattern tensor
@@ -156,7 +158,7 @@ class PlacementMapping {
     int get_max_redundant_per_expert() const {
         return max_redundant_per_expert_;
     }
-    void update_selector(std::vector<bool> is_layer_update);
+    void update_selector(bool isFirst);
     void update_selector_layer(
         int layer_id, std::vector<int> finish_table,
         std::vector<std::vector<int32_t>> same_host_candidates,
@@ -165,7 +167,33 @@ class PlacementMapping {
     Tensor get_selector() { return selector_; }
     void set_rank(int rank) { rank_ = rank; }
     void init_selector(size_t selector_ptr);
-    void update_pos_to_ep(int layer_id, int position_offset, int expert_id);
+    bool update_pos_to_ep(int layer_id, int position_offset, int expert_id);
+    void eRep_map_init(std::vector<std::vector<std::vector<int>>> &eRep_map,
+                       int rank_per_host);
+    bool has_idle_pos(int layer, int rank, int &idle_pos);
+    void print_map() {
+        std::cout << "map size: " << pos_to_ep_.size() << std::endl;
+        std::cout << "map values: ";
+        std::string log_info = "";
+        for (int32_t layer_id = 0; layer_id < num_layers_; ++layer_id) {
+            for (int32_t position_id_this_layer = 0;
+                 position_id_this_layer < num_deploy_experts_;
+                 ++position_id_this_layer) {
+                int offset =
+                    getGlobalPositionOffset(layer_id, position_id_this_layer);
+                log_info += std::to_string(position_id_this_layer) + ":" +
+                            std::to_string(pos_to_ep_[offset]) + ", ";
+            }
+            log_info += "\n";
+            break;
+        }
+        std::cout << log_info << std::endl;
+    }
+    void reset_layer_update() {
+        for (size_t idx = 0; idx < is_layer_update_.size(); ++idx) {
+            is_layer_update_[idx] = false;
+        }
+    }
 };
 
 #endif // PLACEMENT_MAPPING_H
