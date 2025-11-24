@@ -64,6 +64,7 @@ from omni.layers.linear import (RowParallelFlashCommLinear,
                                               QKVParallelFlashCommLinear)
 from omni.layers.rotary_embedding import get_rope
 from omni.layers.attention.backend.attention import AscendAttentionState
+from omni.layers.attention.layer import attention_init_c8
 
 from omni.layers.utils import ConditionalTNGScope
 from omni.models.config_loader.loader import model_extra_config
@@ -214,14 +215,29 @@ class Qwen3MoeAttention(nn.Module):
             base=rope_theta,
             rope_scaling=rope_scaling,
         )
-        self.attn = Attention(
-            self.num_heads,
-            self.head_dim,
-            self.scaling,
-            num_kv_heads=self.num_kv_heads,
-            cache_config=cache_config,
-            quant_config=quant_config,
-            prefix=f"{prefix}.attn")
+
+        if model_extra_config.operator_opt_config.enable_c8:
+            Attention.__init__ = attention_init_c8
+            self.attn = Attention(
+                self.num_heads,
+                self.head_dim,
+                self.scaling,
+                num_kv_heads=self.num_kv_heads,
+                cache_config=cache_config,
+                quant_config=quant_config,
+                prefix=f"{prefix}.attn",
+                total_num_kv_heads=self.total_num_kv_heads
+            )
+        else:
+            self.attn = Attention(
+                self.num_heads,
+                self.head_dim,
+                self.scaling,
+                num_kv_heads=self.num_kv_heads,
+                cache_config=cache_config,
+                quant_config=quant_config,
+                prefix=f"{prefix}.attn"
+            )
         
         self.q_norm = RMSNorm(self.head_dim, eps=rms_norm_eps)
         self.k_norm = RMSNorm(self.head_dim, eps=rms_norm_eps)
@@ -398,8 +414,8 @@ class Qwen3MoeModel(nn.Module):
 
         config = config
         cache_config = cache_config
-        quant_config = quant_config
 
+        self.quant_config = quant_config
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab_size
         self.config = config
@@ -500,6 +516,12 @@ class Qwen3MoeModel(nn.Module):
             ckpt_up_proj_name="up_proj",
             num_experts=self.config.num_experts)
 
+        kv_scale_mapping = {
+            "k_scale",
+            "v_scale",
+            "kv_cache_scale",
+        }
+
         params_dict = dict(self.named_parameters())
         loaded_params: set[str] = set()
         for name, loaded_weight in weights:
@@ -552,7 +574,9 @@ class Qwen3MoeModel(nn.Module):
                                 expert_id=expert_id)
                     break
                 else:
-
+                    if any(key in name for key in kv_scale_mapping):
+                        name = self.quant_config.get_cache_scale(name)
+                        loaded_weight = loaded_weight.view(-1)
                     if is_pp_missing_parameter(name, self):
                         continue
                     if name not in params_dict:
