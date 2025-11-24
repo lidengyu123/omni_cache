@@ -327,7 +327,7 @@ if __name__ == "__main__":
     parser.add_argument("--chat-template", type=str, help="Path of chat template")
     parser.add_argument("--tool-parser-plugin", type=str, help="Path of reasoning parser")
     parser.add_argument("--dtype", type=str, help="Data type of model")
-    parser.add_argument("--print-screen", type=bool, default=False)
+    parser.add_argument("--print-screen", default=False, action="store_true")
 
     args = parser.parse_args()
     if not args.num_dp:

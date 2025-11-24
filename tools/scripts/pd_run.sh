@@ -461,7 +461,9 @@ common_operations() {
   if [ "$NUM_SPECULATIVE_TOKENS" -ne 0 ]; then
     mtp_args="--enable-mtp --num-speculative-tokens $NUM_SPECULATIVE_TOKENS"
   fi
-
+  if [ "PRINT_SCREEN = "True" ]; then
+    print_screen_args ="--print-screen"
+  fi
   python start_api_servers.py \
     --num-servers "$NUM_SERVERS" \
     --num-dp "$NUM_DP" \
@@ -480,8 +482,8 @@ common_operations() {
     --gpu-util "$GPU_UTIL" \
     --additional-config "$ADDITIONAL_CONFIG" \
     $mtp_args \
-    --extra-args "$EXTRA_ARGS" \
-    --print-screen "$PRINT_SCREEN" 
+    $print_screen_args \
+    --extra-args "$EXTRA_ARGS" 
 }
 
 start_ray_log_rotate(){
