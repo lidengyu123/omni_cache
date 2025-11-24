@@ -70,8 +70,6 @@ from omni.models.config_loader.loader import model_extra_config
 from omni.adaptors.vllm.utils import get_attr_by_names
 from omni.adaptors.vllm.compilation.compile_config import NPUCompilationConfig
 from omni.layers.attention.layer import attention_init_c8
-if model_extra_config.task_config.enable_omni_placement:
-    from omni_placement.omni_planner import OmniPlanner
 
 logger = init_logger(__name__)
 SEQ_SPLIT_LENGTH = 4096
@@ -228,11 +226,10 @@ class Qwen3MoeAttention(nn.Module):
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
         kv_cache: Tuple[torch.Tensor, torch.Tensor],
-        attn_metadata: AttentionMetadata,
-        next_attn_weights: Optional[dict]
+        attn_metadata: AttentionMetadata
     ) -> torch.Tensor:
         is_prefill = attn_metadata is None or not attn_metadata.is_pd_seperate_d
-        qkv, _ = self.qkv_proj(hidden_states, x_transform='AG', is_prefill = is_prefill, next_attn_weights=next_attn_weights)
+        qkv, _ = self.qkv_proj(hidden_states, x_transform='AG', is_prefill = is_prefill)
         q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
 
         q_by_head = q.view(*q.shape[:-1], q.shape[-1] // self.head_dim,
@@ -335,37 +332,34 @@ class Qwen3MoeDecoderLayer(nn.Module):
         hidden_states: torch.Tensor,
         residual: Optional[torch.Tensor],
         kv_cache: Optional[torch.Tensor],
-        attn_metadata: Optional[AttentionMetadata],
-        next_attn_weights: Optional[dict]
+        attn_metadata: Optional[AttentionMetadata]
     ) -> torch.Tensor:
         if isinstance(attn_metadata, dict):
             attn_metadata = attn_metadata[self.layer_name]
+        is_prefill = attn_metadata is None or not attn_metadata.is_pd_seperate_d
         # Self Attention
         if residual is None:
             residual = hidden_states
-            if model_extra_config.operator_opt_config.use_prefetch:
-                QKV_PREFETCH_SIZE = model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024
-                torch_npu.npu_prefetch(self.self_attn.qkv_proj.weight, residual , QKV_PREFETCH_SIZE)
             hidden_states = self.input_layernorm(hidden_states)
         else:
             hidden_states, residual = self.input_layernorm(
                 hidden_states, residual)
+
+        if model_extra_config.operator_opt_config.use_prefetch and not is_prefill:
+            torch_npu.npu_prefetch(self.self_attn.qkv_proj.weight, hidden_states, model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024)
+            torch_npu.npu_prefetch(self.self_attn.o_proj.weight, hidden_states, model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024)
+
         hidden_states = self.self_attn(
             positions=positions,
             hidden_states=hidden_states,
             kv_cache=kv_cache,
-            attn_metadata=attn_metadata,
-            next_attn_weights=next_attn_weights
+            attn_metadata=attn_metadata
         )
 
         # Fully Connected
         hidden_states, residual = self.post_attention_layernorm(
             hidden_states, residual)
-        forward_context: ForwardContext = get_forward_context()
-        attn_metadata = forward_context.attn_metadata
-        if isinstance(attn_metadata, dict):
-            attn_metadata = attn_metadata[next(iter(attn_metadata))]
-        is_prefill = attn_metadata is None or not attn_metadata.is_pd_seperate_d
+    
         if is_prefill and model_extra_config.operator_opt_config.enable_mlp_seq_split:
             local_length = hidden_states.shape[0]
             reduce_length = torch.tensor(local_length, dtype=torch.int64, device="npu")
@@ -469,14 +463,11 @@ class Qwen3MoeModel(nn.Module):
             if i in self.aux_hidden_state_layers:
                 aux_hidden_states.append(hidden_states + residual)
             layer = self.layers[i]
-            # prefetch: qkv_proj o_proj next weights
-            next_attn_weights = self._get_next_attn_weights(i)
             hidden_states, residual = layer(positions,
                                             hidden_states,
                                             residual,
                                             kv_caches[i] if kv_caches is not None else None,
-                                            attn_metadata,
-                                            next_attn_weights
+                                            attn_metadata
                                             )
 
         if not get_pp_group().is_last_rank:
@@ -488,15 +479,6 @@ class Qwen3MoeModel(nn.Module):
         if len(aux_hidden_states) > 0:
             return aux_hidden_states, hidden_states
         return hidden_states
-
-    def _get_next_attn_weights(self, layer_index):
-        next_attn_weights = None
-        if layer_index < self.end_layer - 1:
-            next_attn_weights = {
-                'qkv_proj_weight': self.layers[layer_index + 1].self_attn.qkv_proj.weight,
-                'o_proj_weight': self.layers[layer_index + 1].self_attn.o_proj.weight,
-            }
-        return next_attn_weights
     
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         stacked_params_mapping = [

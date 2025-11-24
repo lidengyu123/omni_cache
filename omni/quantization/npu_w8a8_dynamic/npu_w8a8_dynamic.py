@@ -196,8 +196,7 @@ class NpuW8A8DynamicLinearMethod(FlashCommLinearMethodBase):
             bias: Optional[torch.Tensor] = None,
             module_name: Optional[str] = "",
             x_transform: Optional[str] = None,
-            is_prefill: Optional[bool] = True,
-            next_attn_weights: Optional[dict] = None,
+            is_prefill: Optional[bool] = True
     ) -> torch.Tensor:
         if isinstance(x, Dict):
             x, x_scale = x["x_int8"], x["pertoken_scale"]
@@ -211,11 +210,6 @@ class NpuW8A8DynamicLinearMethod(FlashCommLinearMethodBase):
             else:
                 with torchair.scope.npu_stream_switch('scale'):  # CANN包多流接口
                     x_scale = get_scale_parallel_group().all_gather(x_scale, dim=0)
-
-            if model_extra_config.operator_opt_config.use_prefetch and next_attn_weights is not None:
-                torch_npu.npu_prefetch(next_attn_weights['qkv_proj_weight'], x, model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024)
-                torch_npu.npu_prefetch(next_attn_weights['o_proj_weight'], x, model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024)
-                 
             x = get_tp_group().all_gather(x, dim=0)
         elif x_transform == 'A2A':
             if is_prefill or (not scale_parallel):
