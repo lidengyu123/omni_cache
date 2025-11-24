@@ -127,13 +127,13 @@ class AscendMLABackend(AttentionBackend):
             layer_indexer_k_nope = torch.zeros(
                             kv_cache_shape[:-2] +
                             (1, 128, ),
-                            dtype=dtype,
+                            dtype= dtype if not model_extra_config.operator_opt_config.enable_indexer_quant else torch.int8,
                             pin_memory=True,
                             device=device)
             layer_indexer_k_nope_scale = torch.zeros(
                             kv_cache_shape[:-2] +
                             (1, 1, ),
-                            dtype=torch.float32,
+                            dtype=torch.float16,
                             pin_memory=True,
                             device=device)
             # if use omni_cache, only keep k_indexer in decoder side
@@ -548,11 +548,14 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                     self.runner.max_num_tokens)
 
                 # Prepare kv index for prefill get kv_latent from kv_cache
-                kv_index_list = []
-                if block_table is not None and block_table.numel() > 0:
-                    for seq_lens, block_tables in zip(seq_kvlen_group, block_groups):
-                        kv_index = self.get_kv_index(seq_lens, block_tables)
-                        kv_index_list.append(kv_index)
+                if self.runner.attn_state == AscendAttentionState.ChunkedPrefill:
+                    kv_index_list = []
+                    if block_table is not None and block_table.numel() > 0:
+                        for seq_lens, block_tables in zip(seq_kvlen_group, block_groups):
+                            kv_index = self.get_kv_index(seq_lens, block_tables)
+                            kv_index_list.append(kv_index)
+                else:
+                    kv_index_list = None
 
                 seq_qlen_group = [list(itertools.accumulate(sub_list)) for sub_list in seq_qlen_group]
                 seq_kvlen_group = [list(itertools.accumulate(sub_list)) for sub_list in seq_kvlen_group]
