@@ -232,7 +232,6 @@ class DeepseekMoE(nn.Module):
         n_routed_experts_names = ['num_routed_experts', 'n_routed_experts', 'num_experts']
         self.n_routed_experts = get_attr_by_names(config, n_routed_experts_names, 256)
         self.redundancy_shared_expert_num = model_extra_config.parall_config.redundancy_shared_expert_num
-        self.enable_share_expert_tp = model_extra_config.parall_config.enable_share_expert_tp
         self.quant_symbol = quant_config is not None
         self.is_init_gate = False
         if os.getenv("ASCEND_PLATFORM", "A3")=="A2":
@@ -360,7 +359,7 @@ class DeepseekMoE(nn.Module):
                     self.expert_mapping = self.planner.expert_mapping_on_current_layer(self.moe_layer_idx, is_prefill=False)
                 self.gate_up_prefetch_size = model_extra_config.operator_opt_config.shared_expert_gate_up_prefetch * 1024 * 1024
                 self.down_prefetch_size = model_extra_config.operator_opt_config.shared_expert_down_prefetch * 1024 * 1024
-                if self.enable_share_expert_tp:
+                if model_extra_config.parall_config.enable_share_expert_tp:
                     self.shared_experts = ParallelDeepseekMLP(
                         hidden_size=config.hidden_size,
                         intermediate_size=intermediate_size,
