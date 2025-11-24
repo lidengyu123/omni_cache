@@ -82,7 +82,7 @@
 
       . ~/.bashrc
 
-      # export PROFILING_NAMELIST=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/sglang_trace_namelist_engine_step.yml
+      # export PROFILING_NAMELIST_ENGINE_STEP=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/sglang_trace_namelist_engine_step.yml
       # export PROFILING_NAMELIST_TIME_ANALYSIS=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/time_analysis_namelist.yml
       # export OMNILOGGER_ARGS="$TRACE_PATH,P{{ kv_rank }},01"
 
@@ -136,7 +136,7 @@
 
       . ~/.bashrc
 
-      # export PROFILING_NAMELIST=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/sglang_trace_namelist_engine_step.yml
+      # export PROFILING_NAMELIST_ENGINE_STEP=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/sglang_trace_namelist_engine_step.yml
       # export PROFILING_NAMELIST_TIME_ANALYSIS=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/time_analysis_namelist.yml
       # export OMNILOGGER_ARGS="$TRACE_PATH,P{{ kv_rank }},01"
 

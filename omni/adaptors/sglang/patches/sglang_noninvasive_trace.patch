@@ -9,7 +9,7 @@ index 5d2204c3f..925f3d02e 100644
 +
 +import os
 +## apply patches for engine_step
-+if os.getenv("PROFILING_NAMELIST", None):
++if os.getenv("PROFILING_NAMELIST_ENGINE_STEP", None):
 +    print("Profiler patch environmental variable is enable, applying profiler patches for engine_step.")    
 +    from omni.adaptors.sglang.patches.profiler_patches import apply_profiler_patches_engine_step
 +
