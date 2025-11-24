@@ -265,7 +265,7 @@
       gpgcheck=0" > /etc/yum.repos.d/openeuler.repo
       
       bash build.sh >> ${LOG_PATH}/install_nginx.log 2>&1
-      cd /workspace/omniinfer/omni/accelerators/
+      cd /workspace/omniinfer/omni/accelerators/sched/omni_proxy
       bash build.sh >> ${LOG_PATH}/install_nginx.log 2>&1      
       unset http_proxy
       unset https_proxy
