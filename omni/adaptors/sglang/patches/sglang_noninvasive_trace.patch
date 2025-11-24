@@ -14,7 +14,7 @@ index 5d2204c3f..925f3d02e 100644
 +    from omni.adaptors.sglang.patches.profiler_patches import apply_profiler_patches_engine_step
 +
 +# ## apply patches for others
-+if os.getenv("PROFILING_PART_NAMELIST", None):
++if os.getenv("PROFILING_NAMELIST_TIME_ANALYSIS", None):
 +    print("Profiler patch environmental variable is enable, applying profiler patches for others.")
 +    from omni.adaptors.sglang.patches.profiler_patches import apply_profiler_patches_time_analysis
 \ No newline at end of file
