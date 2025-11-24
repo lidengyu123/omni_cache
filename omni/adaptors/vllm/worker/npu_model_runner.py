@@ -1229,15 +1229,16 @@ class NPUModelRunner(GPUModelRunner):
         self.finished_recving = set()
         self.loading_kv_failure = set()
         
-        from vllm.v1.outputs import LogprobsTensors
-        num_prompt_logprobs_dict = self.input_batch.num_prompt_logprobs
         prompt_logprobs_dict = {}
-        for req_id, num_prompt_logprobs in num_prompt_logprobs_dict.items():
-            prompt_logprobs_dict[req_id] = LogprobsTensors(
-                logprob_token_ids=hidden_states.cpu(),
-                logprobs=hidden_states.cpu(),
-                selected_token_ranks=positions[:hidden_states.shape[0]].cpu()
-            )
+        if scheduler_output.scheduled_new_reqs[0].sampling_params.prompt_logprobs:
+            from vllm.v1.outputs import LogprobsTensors
+            num_prompt_logprobs_dict = self.input_batch.num_prompt_logprobs
+            for req_id, num_prompt_logprobs in num_prompt_logprobs_dict.items():
+                prompt_logprobs_dict[req_id] = LogprobsTensors(
+                    logprob_token_ids=hidden_states.cpu(),
+                    logprobs=hidden_states.cpu(),
+                    selected_token_ranks=positions[:hidden_states.shape[0]].cpu()
+                )
 
         return ModelRunnerOutput(
             req_ids=self.input_batch.req_ids,
