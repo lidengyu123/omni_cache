@@ -621,7 +621,7 @@ class OpenPanguVisionTransformer(nn.Module):
                     cu_seqlens_now = cu_seqlens
                 else:
                     cu_seqlens_now = cu_window_seqlens
-                hidden_states, res = blk(hidden_states, cu_seqlens=cu_seqlens_now, cos=cos, sin=sin)
+                hidden_states, res = blk(hidden_states, res, cu_seqlens=cu_seqlens_now, cos=cos, sin=sin)
                 if layer_num == self.take_indices[self.select_layer[self.merger_idx]]:
                     local_feather, _ = self.final_layernorm(hidden_states, res)
             hidden_states = self.local_merger(local_feather)
@@ -634,7 +634,7 @@ class OpenPanguVisionTransformer(nn.Module):
                     cu_seqlens_now = cu_seqlens
                 else:
                     cu_seqlens_now = cu_window_seqlens
-                hidden_states, res = blk(hidden_states, cu_seqlens=cu_seqlens_now, cos=cos, sin=sin)
+                hidden_states, res = blk(hidden_states, res, cu_seqlens=cu_seqlens_now, cos=cos, sin=sin)
                 if layer_num in self.take_indices:
                     ln_hs, _ = self.final_layernorm(hidden_states)
                     intermediates.append(ln_hs)
