@@ -300,11 +300,6 @@ class ValidateSamplingParams(BaseHTTPMiddleware):
             except json.JSONDecodeError:
                 return await call_next(request)
 
-            # Only True and False are allowed for "thinking" in chat_template_kwargs.thinking.
-            chat_template_kwargs = json_load.get("chat_template_kwargs")
-            if chat_template_kwargs is not None and isinstance(chat_template_kwargs, dict) and "thinking" in chat_template_kwargs \
-                    and chat_template_kwargs["thinking"] not in {True, False}:
-                chat_template_kwargs.pop("thinking")
             # Ignore guided decoding if parameter json_schema is missing.
             response_format = json_load.get("response_format")
             if response_format is not None and isinstance(response_format, dict) and "type" in response_format \
