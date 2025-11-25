@@ -51,7 +51,15 @@ from vllm.sequence import IntermediateTensors
 from vllm.transformers_utils.configs.deepseek_vl2 import DeepseekVLV2Config
 from vllm.transformers_utils.tokenizer import cached_tokenizer_from_config
 
+<<<<<<< HEAD
+<<<<<<< HEAD
 from .deepseek_ocr_utils.deepseek_ocr_processor import (
+=======
+from .deepseek_ocr_utils.deepseek_ocr_processors import (
+>>>>>>> ee4016bd (support DeepSeek-OCR (infer engine: vLLM))
+=======
+from .deepseek_ocr_utils.deepseek_ocr_processor import (
+>>>>>>> 68913b6c (support DeepSeek-OCR, typo fix)
     BASE_SIZE,
     CROP_MODE,
     IMAGE_SIZE,

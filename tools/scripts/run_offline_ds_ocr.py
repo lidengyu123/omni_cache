@@ -2,7 +2,15 @@ import os
 from PIL import Image
 from vllm import LLM, SamplingParams
 
+<<<<<<< HEAD
+<<<<<<< HEAD
 from omni.models.deepseek.deepseek_ocr_utils.deepseek_ocr_processor import DeepseekOCRProcessor
+=======
+from omni.models.deepseek.deepseek_ocr_utils.deepseek_ocr_processors import DeepseekOCRProcessor
+>>>>>>> ee4016bd (support DeepSeek-OCR (infer engine: vLLM))
+=======
+from omni.models.deepseek.deepseek_ocr_utils.deepseek_ocr_processor import DeepseekOCRProcessor
+>>>>>>> 68913b6c (support DeepSeek-OCR, typo fix)
 
 
 os.environ.update({
@@ -49,7 +57,15 @@ llm = LLM(
 
 sampling_params = SamplingParams(
     max_tokens=8192,
+<<<<<<< HEAD
+<<<<<<< HEAD
     temperature=0.0,
+=======
+    temperature=0.0
+>>>>>>> ee4016bd (support DeepSeek-OCR (infer engine: vLLM))
+=======
+    temperature=0.0,
+>>>>>>> 68913b6c (support DeepSeek-OCR, typo fix)
     skip_special_tokens=False,
 )
 
