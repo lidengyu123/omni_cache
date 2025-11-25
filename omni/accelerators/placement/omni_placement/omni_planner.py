@@ -27,6 +27,10 @@ from pathlib import Path
 
 import time
 
+import omni.adaptors.vllm.envs as omni_envs
+if omni_envs.ENABLE_MS_MODELS:
+    from mindspore import mint
+
 class OmniPlannerMeta(type):
     """Metaclass to implement singleton pattern for OmniPlanner."""
     _instances = {}
@@ -344,7 +348,10 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
         if not self.is_moe_layer(layer_idx_moe):
             return tokens, token_expert_ids, token_expert_scores
         if self.enable_rank_round_robin:
-            token_expert_ids = torch.nn.functional.embedding(token_expert_ids,expert_mapping).squeeze(-1)
+            if omni_envs.ENABLE_MS_MODELS:
+                token_expert_ids = mint.nn.functional.embedding(token_expert_ids, expert_mapping).squeeze(-1)
+            else:
+                token_expert_ids = torch.nn.functional.embedding(token_expert_ids,expert_mapping).squeeze(-1)
         else:
             batch_size = token_expert_ids.shape[0]
             token_expert_ids = expert_mapping[token_expert_ids, self.redundant_bias[:batch_size,] % self.num_redundant_per_expert[layer_idx_moe][token_expert_ids]]
