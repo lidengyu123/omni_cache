@@ -200,20 +200,23 @@ class SparseRejectionSamplerValidator(RejectionSamplerV1):
         else:
             all_sampled_tokens = output.argmax(dim=-1)
             main_probs[self.arange[:num_tokens], all_sampled_tokens] = 1.
-
+        
+        is_same_spec_len = all(spec_len == metadata.max_spec_len for spec_len in metadata.num_draft_tokens)
+        if is_same_spec_len:
+            mtp_probs = self.main_sampler.prob_cache.topk_spec_token_probs[:batch_size].flatten(0, 1)
+        else:
+            flat_valid_idx = torch.cat(
+                [torch.arange(spec_len + 1) + i * self.main_sampler.prob_cache.topk_spec_token_probs.shape[1]
+                    for i, spec_len in enumerate(metadata.num_draft_tokens)]
+            )
+            mtp_probs = self.main_sampler.prob_cache.topk_spec_token_probs[:batch_size].flatten(0, 1)[flat_valid_idx]
+            
+        accepted_num = torch.zeros_like(begin_indices)
         if metadata.max_spec_len > 0:
             # decode phase
 
             target_token_probs = torch.gather(main_probs, 1, key_tokens.roll(-1, -1).unsqueeze(1)).squeeze(1)
             # flag to check whether numbers of spec tokens are all equal
-            if all(spec_len == metadata.max_spec_len for spec_len in metadata.num_draft_tokens):
-                mtp_probs = self.main_sampler.prob_cache.topk_spec_token_probs[:batch_size].flatten(0, 1)
-            else:
-                flat_valid_idx = torch.cat(
-                    [torch.arange(spec_len + 1) + i * self.main_sampler.prob_cache.topk_spec_token_probs.shape[1]
-                        for i, spec_len in enumerate(metadata.num_draft_tokens)]
-                )
-                mtp_probs = self.main_sampler.prob_cache.topk_spec_token_probs[:batch_size].flatten(0, 1)[flat_valid_idx]
             # last prob of each request is 0.0
             draft_token_probs = torch.gather(mtp_probs, 1, key_tokens.roll(-1, -1).unsqueeze(1)).squeeze(1)
             accepted_probs = target_token_probs / draft_token_probs
@@ -224,7 +227,6 @@ class SparseRejectionSamplerValidator(RejectionSamplerV1):
                 repeats=num_draft_tokens + 1, dim=0, output_size=num_total_tokens,
             )
             accepted &= computed_msk
-            accepted_num = torch.zeros_like(begin_indices)
             if all(spec_len == metadata.max_spec_len for spec_len in metadata.num_draft_tokens):
                 accepted = accepted.view(batch_size, -1)
                 accepted[:, -1] = False
@@ -248,10 +250,11 @@ class SparseRejectionSamplerValidator(RejectionSamplerV1):
                         -1
                     )
                     indices += 1
-                mtp_probs[last_accepted_index] = 0.
 
         begin_indices.add_(accepted_num)
         last_accepted_index = begin_indices
+        if self.vllm_config.speculative_config.enable_adaptive:
+            mtp_probs[last_accepted_index] = 0.
 
         recover_probs = main_probs[last_accepted_index] - mtp_probs[last_accepted_index]
         forward_tokens = random_choice(recover_probs, sampling_metadata.generators, self.main_sampler.sampler_preparing_stream)
