@@ -308,13 +308,11 @@ static void omni_proxy_post_tokenized(omni_req_t *req)
 
     /* Finally perform phase transition and timestamp updates */
     omni_phase_transition_all(req, 0, PHASE_PREFILL_WAITING_SCHEDULE);
-
     struct timeval tv;
     omni_get_current_time(&tv);
     req->metrics.time_enter_wait_prefill = tv;
 
     ngx_http_request_t *r = omni_get_http_request(req);
-
     ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                     "<<<Action: Enter state P waiting; Timestamp:%d.%06d; RequestID:%s", tv.tv_sec, tv.tv_usec, req->request_id);
 }
@@ -361,6 +359,7 @@ static void omni_proxy_req_body_handler(ngx_http_request_t *r)
                   req->tokenizer_req.block_hashes);
     omni_tokenizer_worker_submit(&local_state.tokenize_worker, req->slot_index);
 }
+
 static inline void omni_proxy_cleanup_req(omni_req_t *req)
 {
     omni_proxy_request_phase_t phases[PHASE_MAX];
@@ -546,8 +545,8 @@ static ngx_int_t ngx_http_prefill_post_subrequest(ngx_http_request_t *subr, void
     u_char *p;
     ngx_http_request_t *r = omni_get_http_request(req);
     omni_req_context_t *ctx = omni_get_req_ctx(subr);
-    omni_get_current_time(&req->metrics.time_prefilled);
 
+    omni_get_current_time(&req->metrics.time_prefilled);
     ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                     "<<<Action: Finish P running; Timestamp:%d.%06d; RequestID:%s", req->metrics.time_prefilled.tv_sec, req->metrics.time_prefilled.tv_usec, req->request_id);
 
@@ -825,7 +824,6 @@ static ngx_int_t ngx_http_prefill_post_subrequest(ngx_http_request_t *subr, void
     if (g_state->pd_policy == PD_SEQUENTIAL) {
         omni_phase_transition_all(req, PHASE_PREFILLING, PHASE_DECODE_WAITING_SCHEDULE);
         omni_get_current_time(&req->metrics.time_enter_wait_decode);
-        
         ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                     "<<<Action: Enter state D waiting; Timestamp:%d.%06d; RequestID:%s", req->metrics.time_enter_wait_decode.tv_sec, req->metrics.time_enter_wait_decode.tv_usec, req->request_id);
     } else {
@@ -930,7 +928,6 @@ static ngx_int_t ngx_http_prefill_wakeup(omni_req_t *req)
         omni_add_req_to_group(req->slot_index, &omni_get_global_state()->groups[PHASE_DECODE_WAITING_SCHEDULE]);
         omni_req_enter_phase(req, PHASE_DECODE_WAITING_SCHEDULE);
         ngx_shmtx_unlock(&g_state->shmtx);
-
         struct timeval tv;
         omni_get_current_time(&tv);
         req->metrics.time_enter_wait_decode = tv;
@@ -1174,6 +1171,7 @@ static void omni_proxy_update_decode_stats(ngx_http_request_t *r, ngx_buf_t *buf
         omni_get_current_time(&tv);
         ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                     "<<<Action: Proxy got first token; Timestamp:%d.%06d; RequestID:%s", tv.tv_sec, tv.tv_usec, req->request_id);
+        
         timersub(&tv, &req->metrics.time_received, &req->metrics.ttft);
         timersub(&tv, &req->metrics.time_to_decode, &req->metrics.tpot);
         req->metrics.time_first_token = req->metrics.tpot;
@@ -1585,6 +1583,7 @@ static ngx_int_t ngx_http_decode_wakeup(omni_req_t *req)
     ngx_log_error(NGX_LOG_INFO, r->connection->log, 0, "[Decode-%d]: wakeup", req->slot_index);
 
     omni_phase_transition_all(req, PHASE_DECODE_SCHEDULED, PHASE_DECODING);
+
     omni_get_current_time(&req->metrics.time_to_decode);
 
     ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
@@ -2244,7 +2243,6 @@ static void ngx_omni_tokenizer_pipe_handler(ngx_event_t *ev)
                   req->tokenizer_req.input_ids_len);
 
             ngx_http_request_t *r = omni_get_http_request(req);
-
             ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                         "<<<Action: Enter state APC matching; Timestamp:%d.%06d; RequestID:%s", tv.tv_sec, tv.tv_usec, req->request_id);
 

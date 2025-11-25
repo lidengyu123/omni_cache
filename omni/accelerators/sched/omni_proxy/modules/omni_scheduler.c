@@ -535,7 +535,6 @@ static void update_prefill_weights(omni_req_group_t *group)
         }
 
         ngx_msec_t waited = ngx_current_msec - TIMEVAL_TO_MSEC(req->metrics.time_received);
-
         if (max_wait_time < waited)
         {
             max_wait_time = waited;
@@ -555,8 +554,8 @@ static void update_prefill_weights(omni_req_group_t *group)
             continue;
         }
         omni_req_t *req = omni_info_to_req(info);
-        ngx_msec_t waited = ngx_current_msec - TIMEVAL_TO_MSEC(req->metrics.time_received);
 
+        ngx_msec_t waited = ngx_current_msec - TIMEVAL_TO_MSEC(req->metrics.time_received);
         double token_weight = (double)(max_prompt_tokens - req->metrics.prompt_num_tokens) / max_prompt_tokens;
         double time_weight = (double)waited / max_wait_time;
 
@@ -776,7 +775,6 @@ void omni_proxy_schedule_prefill(omni_global_state_t *gs, ngx_http_omni_loc_conf
 
         omni_global_phase_change_to(req, PHASE_PREFILL_WAITING_SCHEDULE, PHASE_PREFILL_SCHEDULED);
         req->has_prefill_sched = true;
-
         struct timeval tv;
         omni_get_current_time(&tv);
         req->metrics.time_prefill_scheduled = tv;
@@ -877,6 +875,7 @@ void omni_proxy_schedule_decode(omni_global_state_t *gs, ngx_http_omni_loc_conf_
         struct timeval tv;
         omni_get_current_time(&tv);
         req->metrics.time_decode_scheduled = tv;
+
         ngx_log_error(NGX_LOG_INFO, ngx_cycle->log, 0,
                             "<<<Action: Enter state D scheduled; Timestamp:%d.%06d; RequestID:%s", tv.tv_sec, tv.tv_usec, req->request_id);
 

@@ -198,11 +198,9 @@
 
     run_proxy_cmd: |
       #!/bin/bash
-
       . ~/.bashrc
 
       export PYTHONHASHSEED=123
-
       prefill_result="{{ PREFILL_API_SERVER_LIST }}"
       prefill_result=`echo "$prefill_result" | awk '$1=$1'`
 
@@ -901,7 +899,6 @@
     #   command: bash -c "rm -rf {{ TRACE_PATH }}/trace/*"
     #   tags:
     #     - rm_trace
-
 
     # - name: Sync the remote trace logs to the local directory.
     #   synchronize:
