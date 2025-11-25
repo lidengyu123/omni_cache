@@ -34,7 +34,7 @@ from vllm.distributed import (ensure_model_parallel_initialized,
 from vllm.distributed.kv_transfer import ensure_kv_transfer_initialized
 from vllm.logger import logger
 from vllm.model_executor import set_random_seed
-from vllm.utils import STR_DTYPE_TO_TORCH_DTYPE, GiB_bytes
+from vllm.utils import STR_DTYPE_TO_TORCH_DTYPE, GiB_bytes, get_open_port, get_ip
 from vllm.v1.core.sched.output import SchedulerOutput
 from vllm.v1.kv_cache_interface import (KVCacheConfig,
                                         KVCacheSpec)
@@ -112,6 +112,8 @@ class NPUWorker(WorkerBase):
 
         torch.cuda.get_device_properties = get_device_properties
 
+        self.is_ms_backend = bool(int(os.getenv("ENABLE_MS_MODELS", '0')))
+
         vllm_config.model_config.disable_cascade_attn = True
         self._init_graph_options()
 
@@ -171,6 +173,12 @@ class NPUWorker(WorkerBase):
         set_random_seed(self.model_config.seed)
 
         # Init ModelRunner here, so that we have access to self.device.
+
+        if self.is_ms_backend:
+            from vllm_mindspore.external.utils import init_ms_distributed
+            tp_size, pp_size = self.parallel_config.tensor_parallel_size, self.parallel_config.pipeline_parallel_size
+            init_ms_distributed(tp_size * pp_size, self.rank, self.local_rank, get_ip())    
+
         self.model_runner = NPUModelRunner(self.vllm_config, self.device)
         self.profiler = self._init_profiler()
 
@@ -404,6 +412,10 @@ class NPUWorker(WorkerBase):
         # Reset the seed to ensure that the random state is not affected by
         # the model initialization and profiling.
         set_random_seed(self.model_config.seed)
+
+        if int(os.getenv("ENABLE_MS_MODELS", '0')):
+            # MindSpore models need to compile the decode graph
+            self.model_runner._dummy_run(num_tokens=1)
 
     def get_model(self) -> nn.Module:
         return self.model_runner.get_model()

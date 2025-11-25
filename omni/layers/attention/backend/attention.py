@@ -1318,6 +1318,9 @@ class AscendAttentionBackend(AttentionBackend):
             NZ_DIM = get_nz_dim()
             return (2, num_blocks, num_kv_heads * head_size // NZ_DIM, block_size, NZ_DIM)
         else:
+            if int(os.getenv("ENABLE_MS_MODELS", '0')):
+                # kv-cache is 4-dimensional for MindSpore models PA.
+                return (2, num_blocks, block_size, num_kv_heads, head_size) 
             return (2, num_blocks, block_size, num_kv_heads * head_size)
 
     @staticmethod

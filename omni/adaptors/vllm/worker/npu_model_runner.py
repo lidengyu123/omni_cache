@@ -489,6 +489,10 @@ class NPUModelRunner(GPUModelRunner):
             # The reduce_scatter in the TP communication domain after embedding, P goes through this
             graph_pad_size = _get_pad_size(num_input_tokens)
 
+        if int(os.getenv("ENABLE_MS_MODELS", '0')):
+            # no pad for MindSpore models
+            graph_pad_size = 0
+
         if graph_pad_size >= 0:
             if self.uses_mrope:
                 padding_positions = torch.zeros(positions.size(0), graph_pad_size, dtype=positions.dtype, device=positions.device)
@@ -980,6 +984,11 @@ class NPUModelRunner(GPUModelRunner):
                     # if xn < n, then indices=[0,1,...,n-1], no need to slice.
                     logits = self.model.compute_logits(hidden_states, None)
                 else:
+                    if int(os.getenv("ENABLE_MS_MODELS", '0')):
+                        # hidden_states is a MindSpore tensor, sample_indices is a Torch tensor,
+                        # so sample_indices should be converted to a NumPy array.
+                        sample_indices = sample_indices.cpu().numpy()
+
                     logits = self.model.compute_logits(hidden_states[sample_indices], None)
             start_3 = time.time()
             # Apply structured output bitmasks if present
