@@ -137,6 +137,7 @@
       #!/bin/bash
 
       . ~/.bashrc
+
       export HCCL_INTRA_ROCE_ENABLE=1
       export HCCL_DETERMINISTIC=false
       export HCCL_OP_EXPANSION_MODE="AIV"
@@ -265,12 +266,13 @@
       baseurl=http://mirrors.tools.huawei.com/openeuler/openEuler-22.03-LTS-SP4/update/aarch64/
       enabled=1
       gpgcheck=0" > /etc/yum.repos.d/openeuler.repo
-
+      
       bash build.sh >> ${LOG_PATH}/install_nginx.log 2>&1
       cd /workspace/omniinfer/omni/accelerators/sched/omni_proxy
       bash build.sh >> ${LOG_PATH}/install_nginx.log 2>&1
       unset http_proxy
       unset https_proxy
+
 
       if [ ${USE_OMNI_PROXY} = "1" ]; then
         cd /workspace/omniinfer/tools/scripts
@@ -352,7 +354,7 @@
       -e PREFILL_LB_SDK=$PREFILL_LB_SDK
       -e DECODE_LB_SDK=$DECODE_LB_SDK
       -e USE_OMNI_PROXY=$USE_OMNI_PROXY
-      -e MODEL_PATH=$MODEL_PATH   
+      -e MODEL_PATH=$MODEL_PATH      
       -d $DOCKER_NAME_C
       /bin/bash -c $SCRIPTS_PATH/run_proxy_server.sh
 
@@ -904,8 +906,8 @@
     #   synchronize:
     #     src: "{{ TRACE_PATH }}/trace/"
     #     dest: "{{ TRACE_SYNC_PATH }}/sync"
-    #     mode: pull  
+    #     mode: pull
     #     rsync_opts:
-    #       - "--archive"  
-    #       - "--compress" 
+    #       - "--archive"
+    #       - "--compress"
     #   tags: collect_trace

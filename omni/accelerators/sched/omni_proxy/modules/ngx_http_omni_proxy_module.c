@@ -931,7 +931,7 @@ static ngx_int_t ngx_http_prefill_wakeup(omni_req_t *req)
         struct timeval tv;
         omni_get_current_time(&tv);
         req->metrics.time_enter_wait_decode = tv;
-        
+
         ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                     "<<<Action: Enter state D waiting; Timestamp:%d.%06d; RequestID:%s", tv.tv_sec, tv.tv_usec, req->request_id);
     }
@@ -1171,7 +1171,7 @@ static void omni_proxy_update_decode_stats(ngx_http_request_t *r, ngx_buf_t *buf
         omni_get_current_time(&tv);
         ngx_log_error(NGX_LOG_INFO, r->connection->log, 0,
                     "<<<Action: Proxy got first token; Timestamp:%d.%06d; RequestID:%s", tv.tv_sec, tv.tv_usec, req->request_id);
-        
+
         timersub(&tv, &req->metrics.time_received, &req->metrics.ttft);
         timersub(&tv, &req->metrics.time_to_decode, &req->metrics.tpot);
         req->metrics.time_first_token = req->metrics.tpot;
