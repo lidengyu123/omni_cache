@@ -44,13 +44,14 @@ class RMSNorm(RMSNormGPU):
                 x = {"x_int8": x_int8, "pertoken_scale": pertoken_scale}
             return x, residual
 
-        if self.bias is not None:
-            x.add_(self.bias)
-        return torch_npu.npu_rms_norm(
+        x = torch_npu.npu_rms_norm(
             x,
             self.weight.data,
             self.variance_epsilon,
         )[0]
+        if self.bias is not None:
+            x.add_(self.bias)
+        return x
 
 class RMSNormFlashComm(RMSNorm):
     def __init__(
@@ -79,11 +80,14 @@ class RMSNormFlashComm(RMSNorm):
                 x = get_tp_group().all_gather(x, dim=0)
             return x, residual
         else:
-            return torch_npu.npu_rms_norm(
+            x = torch_npu.npu_rms_norm(
                 x,
                 self.weight.data,
                 self.variance_epsilon,
             )[0]
+            if self.bias is not None:
+                x.add_(self.bias)
+            return x
 
     def forward_with_residual(
             self,
@@ -105,4 +109,6 @@ class RMSNormFlashComm(RMSNorm):
                 self.weight.data,
                 self.variance_epsilon,
             )[0]
+            if self.bias is not None:
+                x.add_(self.bias)
             return x, residual
