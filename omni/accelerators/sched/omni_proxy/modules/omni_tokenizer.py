@@ -196,7 +196,8 @@ def _apply_chat_template(
     add_generation_prompt: bool = False,
     tools: Optional[List[Dict]] = None,
     tool_choice: Optional[Union[str, Dict]] = None,
-    multi_modal_data: Optional[Any] = None
+    multi_modal_data: Optional[Any] = None,
+    documents: Optional[List[Dict[str, str]]] = None,   
 ) -> str:
     """
     Exact replica of vLLM's _apply_chat_template function with mm_data support
@@ -213,6 +214,7 @@ def _apply_chat_template(
         str: Formatted prompt text
     """
     # vLLM's implementation: try tokenizer.apply_chat_template first
+    # 1)directly trans
     if hasattr(tokenizer, 'apply_chat_template'):
         try:
             # vLLM passes tools parameter if available
@@ -221,14 +223,16 @@ def _apply_chat_template(
                 "add_generation_prompt": add_generation_prompt,
                 "tokenize": False
             }
-            
+
             if tools is not None:
                 apply_kwargs["tools"] = tools
-            
+
             # Some tokenizers support multi_modal_data parameter
             if multi_modal_data is not None and hasattr(tokenizer, 'handle_multi_modal_data'):
                 apply_kwargs["multi_modal_data"] = multi_modal_data
-            
+            if documents is not None:
+                apply_kwargs["documents"] = documents
+
             prompt = tokenizer.apply_chat_template(**apply_kwargs)
             return prompt
         except (TypeError, AttributeError):
@@ -237,11 +241,28 @@ def _apply_chat_template(
         except Exception as e:
             # vLLM logs this but continues with fallback
             print(f"Tokenizer apply_chat_template failed: {e}")
-    
-    # vLLM's fallback: manually handle tools and multi-modal data
+
+    # 2)vLLM's fallback: manually handle tools and multi-modal data
     processed_messages = messages.copy()
-    
     # Handle tools (same as before)
+    if documents:
+        try:
+            docs_text = json.dumps(documents, ensure_ascii=False)
+            system_message_index = -1
+            for i, msg in enumerate(processed_messages):
+                if msg.get("role") == "system":
+                    system_message_index = i
+                    break
+            if system_message_index >= 0:
+                processed_messages[system_message_index]["content"] = (
+                    f"{processed_messages[system_message_index]['content']}\n\nDocuments:\n{docs_text}"
+                )
+            else:
+                processed_messages.insert(0, {"role": "system", "content": f"Documents:\n{docs_text}"})
+        except Exception as e:
+            print(f"Inject documents to messages failed: {e}")
+        
+    # 3) # Handle tools (same as before)
     if tools is not None:
         tool_info = json.dumps(tools, ensure_ascii=False)
         tool_choice_info = json.dumps(tool_choice, ensure_ascii=False) if tool_choice else None
@@ -256,14 +277,14 @@ def _apply_chat_template(
             if msg.get("role") == "system":
                 system_message_index = i
                 break
-        
+
         if system_message_index >= 0:
             processed_messages[system_message_index]["content"] = (
                 f"{processed_messages[system_message_index]['content']}\n\n{tool_message}"
             )
         else:
             processed_messages.insert(0, {"role": "system", "content": tool_message})
-    
+
     # Handle multi-modal data by adding special tokens or markers
     if multi_modal_data is not None:
         # Add multi-modal markers to the prompt
@@ -281,13 +302,13 @@ def _apply_chat_template(
             for i, msg in enumerate(processed_messages):
                 if msg.get("role") == "user":
                     last_user_idx = i
-            
+
             if last_user_idx >= 0:
                 processed_messages[last_user_idx]["content"] = (
                     f"{processed_messages[last_user_idx]['content']} {' '.join(mm_markers)}"
                 )
-    
-    # Final fallback: use tokenizer's chat template without special parameters
+
+    # 4)     # Final fallback: use tokenizer's chat template without special parameters
     if hasattr(tokenizer, 'apply_chat_template'):
         try:
             return tokenizer.apply_chat_template(
@@ -297,7 +318,7 @@ def _apply_chat_template(
             )
         except Exception as e:
             print(f"Fallback apply_chat_template failed: {e}")
-    
+
     # Ultimate fallback: manual template application
     return _apply_chat_template_fallback(tokenizer, processed_messages, add_generation_prompt)
 
@@ -508,23 +529,32 @@ def _preprocess_chat_batch(
     results = []
     formatted_prompts = []
     multi_modal_data_list = []
-    
+
     # Phase 1: Template application (sequential to maintain exact vLLM behavior)
     for request in requests:
         messages = request["messages"]
         add_generation_prompt = request.get("add_generation_prompt", True)
         tools, tool_choice = parse_tools_and_tool_choice(request)
-        
+
+        # get documents（if exist）
+        documents = request.get("documents")
+
         # Extract multi-modal data from messages (vLLM's mm_data handling)
         processed_messages, multi_modal_data = extract_multi_modal_data(messages)
-        
+
         # Apply chat template exactly as vLLM does
         prompt = _apply_chat_template(
-            tokenizer, processed_messages, add_generation_prompt, tools, tool_choice, multi_modal_data
+            tokenizer,
+            processed_messages,
+            add_generation_prompt,
+            tools,
+            tool_choice,
+            multi_modal_data,
+            documents=documents,  # add documents
         )
         formatted_prompts.append(prompt)
         multi_modal_data_list.append(multi_modal_data)
-        
+
         # Store conversation for result
         results.append(PreprocessResult(
             conversation=processed_messages,
@@ -532,16 +562,16 @@ def _preprocess_chat_batch(
             input_ids=[],
             multi_modal_data=multi_modal_data
         ))
-    
+
     # Phase 2: Batch tokenization (where we gain performance)
     try:
         # Use optimized batch tokenization with multi-modal support
         all_input_ids = _tokenize_batch_optimized(
-            tokenizer, 
-            formatted_prompts, 
+            tokenizer,
+            formatted_prompts,
             multi_modal_data_list
         )
-        
+
         # Assign tokenized results
         for i, input_ids in enumerate(all_input_ids):
             model_name = requests[i].get("model", "")
@@ -549,20 +579,20 @@ def _preprocess_chat_batch(
                 if input_ids and len(input_ids) > 0:
                     input_ids = input_ids[1:]
             results[i].input_ids = input_ids
-            
+
     except Exception as e:
         # Fallback to individual tokenization if batch fails
         print(f"Batch tokenization failed, falling back to individual: {e}")
         for i, (prompt, mm_data) in enumerate(zip(formatted_prompts, multi_modal_data_list)):
             if mm_data and hasattr(tokenizer, 'encode_with_images'):
                 results[i].input_ids = tokenizer.encode_with_images(
-                    prompt, 
+                    prompt,
                     images=mm_data,
                     add_special_tokens=True
                 )
             else:
                 results[i].input_ids = tokenizer.encode(prompt, add_special_tokens=True)
-    
+
     return results
 
 tokenizer: PreTrainedTokenizer = None

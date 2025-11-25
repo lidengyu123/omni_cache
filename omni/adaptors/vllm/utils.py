@@ -16,19 +16,21 @@
 # This file is a part of the vllm-ascend project.
 # Adapted from vllm-project/vllm/vllm/worker/worker.py
 #
-
+import json
 import gc
 import os
 import math
 import shutil
 from typing import TYPE_CHECKING
+import importlib
+import sys
+from typing import Optional, Tuple, Type, Any
 
 import torch
 from packaging.version import InvalidVersion, Version
 from vllm.logger import logger
 
 import omni.adaptors.vllm.envs as envs
-
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
 else:
@@ -61,6 +63,214 @@ def try_register_lib(lib_name: str, lib_info: str = ""):
     except Exception:
         pass
 
+def _read_ids_from_request_model(request):
+    ids = getattr(request, "prompt_token_ids", None)
+    enc = getattr(request, "encoder_input_ids", None)
+    if ids is not None:
+        return ids, enc
+    # v2: model_extra
+    extra = getattr(request, "model_extra", None)
+    if isinstance(extra, dict):
+        return extra.get("prompt_token_ids"), extra.get("encoder_input_ids")
+    d = getattr(request, "__dict__", None)
+    if isinstance(d, dict):
+        return d.get("prompt_token_ids"), d.get("encoder_input_ids")
+    return None, None
+
+def enable_input_tokenid_patch() -> None:
+    from omni.tools.profiler.utils import safe_print, ip_str, trace_output_directory
+    from omni.tools.profiler.apply_profiler_patches import patch_chatcompletionrequest
+
+    import os, time
+    # Lazy import serving_chat to avoid early circular import
+    try:
+        mod = sys.modules.get("vllm.entrypoints.openai.serving_chat")
+        if mod is None:
+            mod = importlib.import_module("vllm.entrypoints.openai.serving_chat")
+        OpenAIServingChat = getattr(mod, "OpenAIServingChat")
+    except Exception as e:
+        logger.info(f"[monkey_patch_chat_ids_min] Unable to import OpenAIServingChat yet: {e}")
+        return
+
+    orig_create = OpenAIServingChat.create_chat_completion
+
+    async def patched_create_chat_completion(
+        self, request, raw_request: Optional[Any] = None
+    ):
+        # Keep initial checks identical
+        error_check_ret = await self._check_model(request)
+        if error_check_ret is not None:
+            # NOTE: vLLM logs error in caller; keep behavior consistent
+            return error_check_ret
+        if self.engine_client.errored:
+            raise self.engine_client.dead_error
+        profiling_namelist = os.getenv("PROFILING_NAMELIST", None)
+        if profiling_namelist is not None and os.path.isfile(profiling_namelist):
+            patch_chatcompletionrequest()
+            raw_request_id = "chatcmpl-" + raw_request.headers.get('X-Request-Id')
+            request.raw_request_id = raw_request_id
+            if os.getenv('ROLE') == "prefill":
+                safe_print(trace_output_directory, f"<<<Action: PD api server get request; Timestamp:{time.time()}; RequestID:{raw_request_id}; Role:{os.getenv('ROLE')}_{ip_str}")
+            else:
+                safe_print(trace_output_directory, f"<<<Action: Enter decode to generate; Timestamp:{time.time()}; RequestID:{raw_request_id}; Role:{os.getenv('ROLE')}_{ip_str}")
+        # Try to read ids early, but do not fail if not present
+        prompt_ids: Optional[list[int]] = None
+        enc_ids: Optional[list[int]] = None
+        try:
+            prompt_ids, enc_ids = _read_ids_from_request_model(request)
+        except Exception:
+            prompt_ids, enc_ids = None, None
+
+        try:
+            # Adapters and model/tokenizer
+            lora_request, prompt_adapter_request = self._maybe_get_adapters(request)
+            model_name = self._get_model_name(request.model, lora_request)
+            tokenizer = await self.engine_client.get_tokenizer(lora_request)
+
+            # Mistral-specific tool field (re)serialization & param validation
+            # Avoid importing MistralTokenizer directly; detect by class name to prevent cycles.
+            if getattr(tokenizer, "__class__", None) and tokenizer.__class__.__name__ == "MistralTokenizer":
+                try:
+                    tok_utils = importlib.import_module("vllm.transformers_utils.tokenizers")
+                    # These functions exist in vLLM; if not, ignore gracefully
+                    if hasattr(tok_utils, "maybe_serialize_tool_calls"):
+                        tok_utils.maybe_serialize_tool_calls(request)
+                    if hasattr(tok_utils, "truncate_tool_call_ids"):
+                        tok_utils.truncate_tool_call_ids(request)
+                    if hasattr(tok_utils, "validate_request_params"):
+                        tok_utils.validate_request_params(request)
+                except Exception:
+                    # If tokenizers utils not importable, proceed without failing
+                    pass
+
+            # "auto" tool choice guard (same semantics)
+            if (request.tool_choice == "auto"
+                and not (self.enable_auto_tools and self.tool_parser is not None)
+                and not (getattr(tokenizer, "__class__", None) and tokenizer.__class__.__name__ == "MistralTokenizer")):
+                return self.create_error_response(
+                    "\"auto\" tool choice requires --enable-auto-tool-choice and --tool-call-parser to be set"
+                )
+
+            # Prepare tool dicts (used by _preprocess_chat)
+            tool_dicts = None if request.tools is None else [tool.model_dump() for tool in request.tools]
+
+            # Branch A: input_ids provided => bypass _preprocess_chat
+            if prompt_ids and isinstance(prompt_ids, list):
+                conversation = request.messages  # used by downstream role/echo
+                logger.debug(f"conversation is {conversation}")
+                request_prompts = [""]           # only for logging/echo
+                engine_prompts = [{"prompt_token_ids": prompt_ids}]
+                if enc_ids and isinstance(enc_ids, list):
+                    engine_prompts[0]["encoder_prompt_token_ids"] = enc_ids
+            else:
+                # Branch B: original preprocess path
+                conversation, request_prompts, engine_prompts = await self._preprocess_chat(
+                    request,
+                    tokenizer,
+                    request.messages,
+                    chat_template=request.chat_template or self.chat_template,
+                    chat_template_content_format=self.chat_template_content_format,
+                    add_generation_prompt=request.add_generation_prompt,
+                    continue_final_message=request.continue_final_message,
+                    tool_dicts=tool_dicts,
+                    documents=request.documents,
+                    chat_template_kwargs=request.chat_template_kwargs,
+                    tool_parser=self.tool_parser,
+                    truncate_prompt_tokens=request.truncate_prompt_tokens,
+                    add_special_tokens=request.add_special_tokens,
+                )
+        except Exception as e:
+            # Align with original "preprocess" error path
+            import traceback
+            traceback.print_exc()
+            return self.create_error_response(f"{e} {getattr(e, '__cause__', None)}")
+
+        # IMPORTANT: request_id and metadata before scheduling (to match original)
+        request_id = "chatcmpl-" f"{self._base_request_id(raw_request, request.request_id)}"
+        RequestResponseMetadata = getattr(mod, "RequestResponseMetadata", None)
+        if RequestResponseMetadata is not None:
+            request_metadata = RequestResponseMetadata(request_id=request_id)
+            if raw_request is not None:
+                try:
+                    raw_request.state.request_metadata = request_metadata
+                except Exception:
+                    pass
+        else:
+            request_metadata = None
+
+        # Schedule the request(s) and acquire the generator
+        generators = []
+        try:
+            for i, engine_prompt in enumerate(engine_prompts):
+                # Compute default_max_tokens as in original
+                default_max_tokens = self.max_model_len - len(engine_prompt.get("prompt_token_ids", []) or [])
+                if request.use_beam_search:
+                    sampling_params = request.to_beam_search_params(default_max_tokens, self.default_sampling_params)
+                else:
+                    sampling_params = request.to_sampling_params(
+                        default_max_tokens,
+                        self.model_config.logits_processor_pattern,
+                        self.default_sampling_params
+                    )
+
+                # Log inputs (request_prompts used for echo/logging only)
+                self._log_inputs(
+                    request_id,
+                    request_prompts[i] if i < len(request_prompts) else "",
+                    params=sampling_params,
+                    lora_request=lora_request,
+                    prompt_adapter_request=prompt_adapter_request
+                )
+
+                trace_headers = (None if raw_request is None
+                                 else await self._get_trace_headers(raw_request.headers))
+
+                if getattr(request, "use_beam_search", False) and isinstance(sampling_params, getattr(importlib.import_module("vllm.sampling_params"), "BeamSearchParams")):
+                    generator = self.engine_client.beam_search(
+                        prompt=engine_prompt,
+                        request_id=request_id,
+                        params=sampling_params,
+                    )
+                else:
+                    generator = self.engine_client.generate(
+                        engine_prompt,
+                        sampling_params,
+                        request_id,
+                        lora_request=lora_request,
+                        trace_headers=trace_headers,
+                        prompt_adapter_request=prompt_adapter_request,
+                        priority=request.priority,
+                    )
+                generators.append(generator)
+        except ValueError as e:
+            return self.create_error_response(str(e))
+
+        # vLLM today expects exactly one engine_prompt in chat path
+        assert len(generators) == 1
+        (result_generator,) = generators
+
+        # Streaming path identical
+        if request.stream:
+            return self.chat_completion_stream_generator(
+                request, result_generator, request_id, model_name,
+                conversation, tokenizer, request_metadata
+            )
+
+        # Non-streaming path identical
+        try:
+            return await self.chat_completion_full_generator(
+                request, result_generator, request_id, model_name,
+                conversation, tokenizer, request_metadata
+            )
+        except ValueError as e:
+            return self.create_error_response(str(e))
+
+    # Prevent double patch
+    if getattr(OpenAIServingChat.create_chat_completion, "_accept_ids_patched", False):
+        return
+    OpenAIServingChat.create_chat_completion = patched_create_chat_completion
+    OpenAIServingChat.create_chat_completion._accept_ids_patched = True
+    logger.info("[monkey_patch_chat_ids_min] Patched OpenAIServingChat.create_chat_completion for input_ids.")
 
 def find_hccl_library() -> str:
     """

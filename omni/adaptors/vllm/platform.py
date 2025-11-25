@@ -11,10 +11,10 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-
 import logging
 import os
 from typing import Optional, Tuple, Type, Any
+from omni.adaptors.vllm.utils import enable_input_tokenid_patch
 
 import torch
 from torch.library import Library
@@ -375,6 +375,8 @@ class NPUPlatform(Platform):
         cls._check_required_env_vars()
         ConfigUpdater.update_parser(parser)
         update_parallel_state()
+        if os.getenv("ENABLE_INPUT_ID","0") == "1" and os.getenv("USE_OMNI_PROXY","0") == "1":
+            enable_input_tokenid_patch()
         if os.getenv("ENABLE_APC_EVENT", "0") == "1":
             apply_kv_cache_patch()
             apply_constant_list_patch()
