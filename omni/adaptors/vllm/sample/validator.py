@@ -227,7 +227,7 @@ class SparseRejectionSamplerValidator(RejectionSamplerV1):
                 repeats=num_draft_tokens + 1, dim=0, output_size=num_total_tokens,
             )
             accepted &= computed_msk
-            if all(spec_len == metadata.max_spec_len for spec_len in metadata.num_draft_tokens):
+            if is_same_spec_len:
                 accepted = accepted.view(batch_size, -1)
                 accepted[:, -1] = False
                 accepted_num = accepted.min(-1).indices

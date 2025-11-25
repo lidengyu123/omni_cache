@@ -239,7 +239,7 @@ class PostDrafter(EagleProposer):
                                 mtp_probs[self.arange[:batch_size], all_sampled_tokens] = 1
 
                             draft_forward_tokens = random_choice(mtp_probs, {}, self.dsa_stream)
-                            self.rejection_sampler.main_sampler.prob_cache.update_sparse_rejection_sampler(None, mtp_probs, None, i)
+                            self.rejection_sampler.main_sampler.prob_cache.update_cached_probs(i, mtp_probs)
                             draft_forward_tokens_list.append(draft_forward_tokens)
                         else:
                             draft_forward_tokens = drafter_logits[last_accepted_index].argmax(dim=-1)
