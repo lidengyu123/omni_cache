@@ -2,7 +2,7 @@ from typing_extensions import override
 import torch
 from llm_datadist.v2.llm_types import Cache, CacheDesc, BlocksCacheKey
 import os
-USE_NEW_DATADIST = os.getenv("ENABLE_DYNAMIC_DATADIST", "0") == "1"
+USE_NEW_DATADIST = os.getenv("ENABLE_DYNAMIC_LLMDATADIST", "0") == "1"
 if USE_NEW_DATADIST:
     from omni.accelerators.pd.llmdatadist_manager_v1 import (
         LLMDataDistManager,
