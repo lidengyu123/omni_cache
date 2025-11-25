@@ -55,9 +55,6 @@ HCCL_BUFFSIZE=0
 HCCL_OP_EXPANSION_MODE=""
 NUM_SPECULATIVE_TOKENS=1
 LLM_WAITING_OUT=3600
-RAY_PORT=6379
-RAY_MIN_WORKER_PORT=10002
-RAY_MAX_WORKER_PORT=19999
 
 # Help information
 print_help() {
@@ -72,9 +69,6 @@ print_help() {
     echo "  --prefill-pod-num                llmdatadist-specific: Number of P instances (default: $PREFILL_POD_NUM)"
     echo "  --decode-pod-num                 llmdatadist-specific: Number of D instances (default: $DECODE_POD_NUM)"
     echo "  --vllm-llmdatadist-zmq-port      llmdatadist-specific: ZMQ port for llmdatadist connector (must be string) (default: $VLLM_LLMDATADIST_ZMQ_PORT)"
-    echo "  --ray-port      llmdatadist-specific: head node's listening port (default $RAY_PORT)for Ray cluster communication"
-    echo "  --ray-min-worker-port      llmdatadist-specific: sets the lowest port number  (default $RAY_MIN_WORKER_PORT) available for Ray worker processes."
-    echo "  --ray-max-worker-port      llmdatadist-specific: sets the highest port number  (default $RAY_MAX_WORKER_PORT) available for Ray worker processes."
     echo "  --hcc-intra-roce-enable          Ascend-specific: Set to 1 for A3, enable intra-HCCL ROCE (default: $HCCL_INTRA_ROCE_ENABLE)"
     echo "  --hcc-intra-pcie-enable          Ascend-specific: Set to 0 for A3, enable intra-HCCL PCIE (default: $HCCL_INTRA_PCIE_ENABLE)"
     echo "  --ascend-rt-visible-devices      Ascend-specific: Visible physical devices for the instance. (default: $ASCEND_RT_VISIBLE_DEVICES)"
@@ -250,15 +244,6 @@ parse_long_option() {
         --num-speculative-tokens)
             NUM_SPECULATIVE_TOKENS="$2"
             ;;
-        --ray-port)
-            RAY_PORT="$2"
-            ;;
-        --ray-min-worker-port)
-            RAY_MIN_WORKER_PORT="$2"
-            ;;
-        --ray-max-worker-port)
-            RAY_MAX_WORKER_PORT="$2"
-            ;;
        --print-screen)
             PRINT_SCREEN="$2"
             ;;
@@ -416,9 +401,6 @@ echo "RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES: $RAY_EXPERIMENTAL_NOSET_
 echo "RAY_CGRAPH_get_timeout: $RAY_CGRAPH_get_timeout"
 echo "TASK_QUEUE_ENABLE: $TASK_QUEUE_ENABLE"
 echo "LLM_WAITING_OUT: $LLM_WAITING_OUT"
-echo "RAY_PORT: $RAY_PORT"
-echo "RAY_MIN_WORKER_PORT: $RAY_MIN_WORKER_PORT"
-echo "RAY_MAX_WORKER_PORT: $RAY_MAX_WORKER_PORT"
 echo "PRINT_SCREEN: $PRINT_SCREEN"
 echo "=================="
 
