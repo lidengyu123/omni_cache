@@ -295,24 +295,103 @@ class LLMDataDistManager:
 
     def _pull_blocks(self, src_cache_key, dst_cache, src_blocks, dst_blocks):
         """" pull kv from remote cache to local cache, support return error state if pull kv fails """
-        pass
+        for attempt in range(KV_CACHE_RETRY_TIMES):
+            try:
+                self.data_dist_engine.cache_manager.pull_blocks(
+                    src_cache_key, dst_cache, src_blocks, dst_blocks
+                )
+                return True
+            except LLMException as e:
+                code = e.status_code
+                if code in RETRYABLE_CODES:
+                    logger.info(
+                        f"kv cache pull blocks failed, need retry"
+                        f"(attempt {attempt + 1}/{KV_CACHE_RETRY_TIMES}): {e}"
+                    )
+                    if attempt < KV_CACHE_RETRY_TIMES - 1:
+                        time.sleep(KV_CACHE_RETRY_WAIT_SECOND)
+                        continue
+                    logger.error(
+                        f"kv cache pull blocks failed after {KV_CACHE_RETRY_TIMES} attempts: {e}"
+                    )
+                    return False
+                else:
+                    logger.error(f"kv cache pull blocks failed (non-retryable): {e}")
+                    return False
+            except (TypeError, ValueError) as e:
+                logger.error(f"kv cache pull blocks input error: {e}")
+                return False
+        logger.error("kv cache pull blocks exhausted attempts without success")
+        return False
 
     def pull_kv(self, src_blocks, tgt_blocks, prompt_cluster_id, prefill_dp_rank):
         """ pull kv from remote cache to local cache, support to refresh link when pull kv fails """
-        pass
+        torch.npu.set_device(f"npu:{self.local_rank}")
+        for model_id, kv_cache in enumerate(self.registered_kv_caches):
+            prompt_cache_key = BlocksCacheKey(
+                prompt_cluster_id=prompt_cluster_id, model_id=model_id)
+            ret = self._pull_blocks(prompt_cache_key, kv_cache,
+                                    src_blocks, tgt_blocks)
+            if not ret:
+                logger.warning(f"======= failed pull kv with {prompt_cluster_id=} ========")
+                self._refresh_link(prompt_cluster_id, prefill_dp_rank, self.rank)
+                logger.warning(f"======= successfully rebuild kv link with {prompt_cluster_id=} ========")
+                ret_updated = self._pull_blocks(prompt_cache_key, kv_cache,
+                                src_blocks, tgt_blocks)
+                if not ret_updated:
+                    raise RuntimeError(f"Failed to pull kv even if rebuild the kv link!")
 
     def _refresh_link(self, prompt_cluster_id, prefill_dp_rank, d_rank):
         """ refresh the kv link: unlink + link """
-        pass
+        logger.warning(f"======= refresh_link with {prompt_cluster_id=} ========")
+        (host_cluster_id, prefill_dp_rank, d_rank) = \
+            self._get_host_cluster_id(prompt_cluster_id, prefill_dp_rank, d_rank)
+        if host_cluster_id is not None:
+            self.close_link(host_cluster_id, prefill_dp_rank, d_rank)
+            logger.warning(f"======= rebuild_link with {prompt_cluster_id=} ========")
+            self.register_link(host_cluster_id, prefill_dp_rank, d_rank)
+        else:
+            raise RuntimeError(f"Unregistered host cluster id!!!")
 
     # search for the host_cluster_id in key using the prompt_cluster_id in value
     def _get_host_cluster_id(self, prompt_cluster_id, prefill_dp_rank, d_rank):
         """ search for the host_cluster_id in key using the prompt_cluster_id in value """
-        pass
-
+        prompt_p_metas = [
+            key for key, values in self.registered_link_infos.items()
+            if (isinstance(values, list) and
+                prompt_cluster_id in values and
+                len(key) >= 3 and
+                key[1] == prefill_dp_rank and 
+                key[2] == d_rank)
+        ]
+        if not prompt_p_metas:
+            return None
+        else:
+            return prompt_p_metas[0]
+        
     def _get_cluster_id_list(self, host_cluster_ids, prefill_dp_rank, d_rank, tp_rank):
         """ compute the cluster id that should be linked with the target dp rank """
-       pass
+        if isinstance(host_cluster_ids, int):
+           host_cluster_ids = [host_cluster_ids]
+        ip_ports = []
+        for host_cluster_id in host_cluster_ids:
+            ip_port, prefill_tp_size, _ = cluster_id_to_ip_port(host_cluster_id)
+            ip_ports.append(ip_port)
+        decode_tp_size = self.data_dist_config.kv_parallel_size
+        decode_id = 0
+        decode_num = int(os.getenv('DECODE_POD_NUM', "1"))
+        
+        p_rank_start = get_p_start_rank(prefill_tp_size, 1, decode_tp_size, self.dp_size,
+                                        decode_num, decode_id, d_rank)
+        p_rank_list = [p_rank_start + dp_idx * prefill_tp_size for dp_idx in range(self.prefill_dp_size)]
+        cluster_id_list = []
+        for p_rank in p_rank_list:
+            ip_port = ip_ports[p_rank // NUM_DIE_PER_MACH]
+            ip, port_str = ip_port.split(':')
+            port = int(port_str) + (p_rank % NUM_DIE_PER_MACH)
+            cluster_id = ip_port_to_int(f"{ip}:{port}", prefill_tp_size)
+            cluster_id_list.append(cluster_id)
+        return cluster_id_list
 
     def _get_local_ip(self):
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
