@@ -130,6 +130,8 @@ class ModelOperatorOptConfig:
     enable_c8: bool = False # GQA使能C8
     
     enable_scmoe_multi_stream: bool = False # 龙猫ScMoe架构多流开启
+    enable_vit_sp: bool = True # 使能多模态vit模型序列并行
+
     def __post_init__(self):
 
         # Check the dependencies of use_prefetch and prefetch_Mb
