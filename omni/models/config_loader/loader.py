@@ -128,6 +128,8 @@ class ModelOperatorOptConfig:
     decode_experts_pruning: bool = False
     new_w4_op: bool = False # w4a8新算子
     enable_c8: bool = False # GQA使能C8
+    
+    e_score_correction_bias: bool = False # moe部分是否启用e_score_correction_bias
 
     def __post_init__(self):
 
