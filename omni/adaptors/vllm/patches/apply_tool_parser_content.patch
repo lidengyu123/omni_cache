@@ -1,0 +1,13 @@
+diff --git a/vllm/entrypoints/openai/serving_chat.py b/vllm/entrypoints/openai/serving_chat.py
+index 03ec17201..086876192 100644
+--- a/vllm/entrypoints/openai/serving_chat.py
++++ b/vllm/entrypoints/openai/serving_chat.py
+@@ -1176,7 +1176,7 @@ class OpenAIServingChat(OpenAIServing):
+                     # the type to make it later.
+                     message = ChatMessage(role=role,
+                                           reasoning_content=reasoning_content,
+-                                          content=content)
++                                          content=tool_call_info.content)
+ 
+             # undetermined case that is still important to handle
+             else:
