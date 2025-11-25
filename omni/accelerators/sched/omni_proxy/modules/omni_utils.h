@@ -169,6 +169,7 @@ static inline void omni_local_phase_change_to(omni_req_t *req, omni_proxy_reques
     omni_phase_change_to(req, omni_get_local_state()->groups, from, to);
 }
 
+
 static inline void omni_get_current_time(struct timeval *tv)
 {
 #if (NGX_HAVE_CLOCK_MONOTONIC)
