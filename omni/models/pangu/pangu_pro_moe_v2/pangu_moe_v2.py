@@ -254,6 +254,7 @@ def Attention_forward(
     # definition specify the output tensor shape.
     output_shape: Optional[torch.Size] = None,
     # patch for pangu 72Bv2 with attention sink
+    sink_pad_params: Optional[dict] = None,
     sink_query: Optional[torch.Tensor] = None,
     sink_key: Optional[torch.Tensor] = None,
     sink_value: Optional[torch.Tensor] = None,
@@ -314,6 +315,7 @@ def Attention_forward(
                                 **(dict(sink_query=sink_query,
                                 sink_key=sink_key,
                                 sink_value=sink_value,
+                                sink_pad_params=sink_pad_params,
                                 v_head_size=v_head_size) if sink_query is not None else {}))
         else:
             torch.ops.vllm.unified_attention_with_output(
@@ -504,6 +506,7 @@ class PanguProMoEV2Attention(nn.Module):
         hidden_states: torch.Tensor,
         cos: torch.Tensor,
         sin: torch.Tensor,
+        sink_pad_params: Optional[dict] = None,
         kv_cache: Optional[torch.Tensor] = None,
         attn_metadata: Optional[AttentionMetadata] = None,
     ) -> torch.Tensor:
@@ -537,6 +540,7 @@ class PanguProMoEV2Attention(nn.Module):
                 sink_query=self.param_sink_query,
                 sink_key=param_sink_key,
                 sink_value=self.param_sink_value,
+                sink_pad_params=sink_pad_params,
             ) if self.enable_sink and attn_metadata is not None else {}),
         )
 
@@ -613,6 +617,7 @@ class PanguProMoEDecoderLayer(nn.Module):
         residual: Optional[torch.Tensor],
         cos: torch.Tensor,
         sin: torch.Tensor,
+        sink_pad_params: Optional[dict] = None,
         kv_cache: Optional[torch.Tensor] = None,
         attn_metadata: Optional[AttentionMetadata] = None,
         layer_id: Optional[int] = None,
@@ -636,6 +641,7 @@ class PanguProMoEDecoderLayer(nn.Module):
             hidden_states=hidden_states,
             cos=cos,
             sin=sin,
+            sink_pad_params=sink_pad_params,
             kv_cache=kv_cache,
             attn_metadata=attn_metadata,
         )
@@ -746,6 +752,8 @@ class PanguProMoEModel(nn.Module):
             hidden_states = intermediate_tensors["hidden_states"]
             residual = intermediate_tensors["residual"]
 
+        sink_pad_params = None
+
         if attn_metadata is None :
             cos, sin = self.layers[0].self_attn.rotary_emb.get_cos_sin(positions)
         else:
@@ -753,6 +761,14 @@ class PanguProMoEModel(nn.Module):
                 attn_metadata = attn_metadata[next(iter(attn_metadata))]
             cos = attn_metadata.cos
             sin = attn_metadata.sin
+
+            sink_pad_params = {}
+            block_tables = F.pad(attn_metadata.block_tables, (1, 0, 0, 0), value=0)
+            actual_seq_lengths_kv = attn_metadata.seq_lens + 128
+            torch._dynamo.mark_static(block_tables)
+            torch._dynamo.mark_static(actual_seq_lengths_kv)
+            sink_pad_params['sink_block_tables'] = block_tables
+            sink_pad_params['sink_actual_seq_lengths_kv'] = actual_seq_lengths_kv
 
         for layer_idx in range(self.start_layer, self.end_layer):
             layer = self.layers[layer_idx]
@@ -770,6 +786,7 @@ class PanguProMoEModel(nn.Module):
                 residual,
                 cos,
                 sin,
+                sink_pad_params,
                 kv_caches[layer_idx - self.start_layer] if kv_caches is not None else None,
                 attn_metadata,
                 layer_id,
