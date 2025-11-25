@@ -258,7 +258,7 @@ class LLMDataDistManager:
     def pull_kv(self, src_blocks, tgt_blocks, prompt_cluster_id):
         # If this line is not added, the fx mode will report an error.
         # The preliminary reason is that the context is lost when multiple coroutines pull kv.
-        if os.getenv("PREFILL_MOCKUP", "0") == "1":
+        if os.getenv("ENABLE_PD_MOCKUP", "0") == "1":
             return
         torch.npu.set_device(f"npu:{self.local_rank}")
         if self.data_dist_config.is_prefill:
@@ -276,7 +276,7 @@ class LLMDataDistManager:
                                   src_blocks, tgt_blocks)
 
     def register_link(self):
-        if os.getenv("PREFILL_MOCKUP", "0") == "1":
+        if os.getenv("ENABLE_PD_MOCKUP", "0") == "1":
             return
 
         if self.data_dist_config.is_prefill:

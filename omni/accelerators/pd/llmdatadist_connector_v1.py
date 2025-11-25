@@ -796,7 +796,7 @@ class DecodeConnectorWorker:
             else:
                 logger.error(f"Unexpected type for meta.local_block_ids[0]: {type(meta.local_block_ids[0])}")
                 raise RuntimeError(f"Unexpected type for meta.local_block_ids[0]: {type(meta.local_block_ids[0])}")
-            if os.getenv("PREFILL_MOCKUP", "0") == "1":
+            if os.getenv("ENABLE_PD_MOCKUP", "0") == "1":
                 cluster_ids = [0]
             else:
                 cluster_ids = self.datadist_manager.get_real_remote_cluster_ids(meta)
