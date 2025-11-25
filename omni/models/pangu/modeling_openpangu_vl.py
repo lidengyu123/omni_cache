@@ -636,7 +636,7 @@ class OpenPanguVisionTransformer(nn.Module):
                     cu_seqlens_now = cu_window_seqlens
                 hidden_states, res = blk(hidden_states, res, cu_seqlens=cu_seqlens_now, cos=cos, sin=sin)
                 if layer_num in self.take_indices:
-                    ln_hs, _ = self.final_layernorm(hidden_states)
+                    ln_hs, _ = self.final_layernorm(hidden_states, res)
                     intermediates.append(ln_hs)
         
             image_embeddings_list = []
