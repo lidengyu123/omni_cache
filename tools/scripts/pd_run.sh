@@ -432,6 +432,7 @@ common_operations() {
     --gpu-util "$GPU_UTIL" \
     --additional-config "$ADDITIONAL_CONFIG" \
     $mtp_args \
+    $print_screen_args \
     --extra-args "$EXTRA_ARGS"
 }
 
