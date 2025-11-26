@@ -619,7 +619,7 @@ class DeepseekMoE(nn.Module):
                 gate_up_share, _ = self.shared_experts.gate_up_proj.forward(hidden_states_quant)
         else:
             with tng.scope.npu_stream_switch(STREAM_SHARED_EXPERT):
-                hidden_states = tng.scope.npu_wait_tensor(hidden_states, router_logits)
+                hidden_states = tng.scope.npu_wait_tensor(hidden_states, hidden_states_float)
                 # shared_experts w13
                 gate_up_share, _ = self.shared_experts.gate_up_proj(hidden_states)
             
