@@ -264,7 +264,7 @@ def patch_pangu():
                     self.draft_model_config.hf_config.architectures = ["Glm4MoeMTPModel"]
                     if self.num_speculative_tokens > 1: 
                         logger.info(
-                                "All Qwen3 MTP models only have " \
+                                "All GLM MTP models only have " \
                                 "one layer. Might need some code changes " \
                                 "to support multiple layers."
                             )

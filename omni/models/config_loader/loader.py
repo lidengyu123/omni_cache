@@ -129,7 +129,7 @@ class ModelOperatorOptConfig:
     new_w4_op: bool = False # w4a8新算子
     enable_c8: bool = False # GQA使能C8
     
-    e_score_correction_bias: bool = False # moe部分是否启用e_score_correction_bias
+    enable_e_score_correction_bias: bool = False # moe部分是否启用e_score_correction_bias
 
     enable_scmoe_multi_stream: bool = False # 龙猫ScMoe架构多流开启
     def __post_init__(self):
