@@ -83,6 +83,7 @@ class ModelOperatorOptConfig:
     gmm_nz: bool = False
     unquant_bmm_nz: bool = False
     decode_moe_dispatch_combine: bool = True
+    decode_flash_comm_1: bool = True # decode节点开启FlashComm1优化
     use_super_kernel: bool = False
     enable_prefill_micro_batch: bool = False
     use_mlaprolog: bool = False
@@ -127,7 +128,8 @@ class ModelOperatorOptConfig:
     decode_experts_pruning: bool = False
     new_w4_op: bool = False # w4a8新算子
     enable_c8: bool = False # GQA使能C8
-
+    
+    enable_scmoe_multi_stream: bool = False # 龙猫ScMoe架构多流开启
     def __post_init__(self):
 
         # Check the dependencies of use_prefetch and prefetch_Mb
