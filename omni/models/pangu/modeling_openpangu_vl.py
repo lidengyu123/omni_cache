@@ -144,13 +144,13 @@ class OpenPanguVisionAttention(nn.Module):
             t=3,
             h=self.num_attention_heads_per_partition * self.sp_size)
 
-            batch_size, shard_seqlen, head_dim = x.shape
+            batch_size, shard_seqlen, head_num, head_dim = x.shape
             seq_len = shard_seqlen * self.sp_size
             shard_head_num = head_num // self.sp_size
             x = x.reshape(batch_size, shard_seqlen, self.sp_size, shard_head_num, head_dim).transpose(0,2).contiguous()
             x_all_to_all = torch.empty_like(x)
             torch.distributed.all_to_all_single(x_all_to_all, x)
-            x_all_to_all = x_all_to_all.reshape(seqlen, batch_size, shard_head_num, head_dim).transpose(0,2).contiguous()
+            x_all_to_all = x_all_to_all.reshape(seq_len, batch_size, shard_head_num, head_dim).transpose(0,1).contiguous()
             cur_seq = x_all_to_all.shape[1]
             x_all_to_all = x_all_to_all[:, :true_seq, :, :]
             x = rearrange(x_all_to_all,
@@ -458,8 +458,8 @@ class OpenPanguVisionTransformer(nn.Module):
                     num_heads=self.num_heads,
                     mlp_hidden_dim=vision_config.intermediate_size,
                     act_fn=_ACTIVATION_REGISTRY[vision_config.hidden_act], ############ TODO From BF
-                    tp_size=tp_size,
-                    tp_rank=tp_rank,
+                    tp_size=self.tp_size,
+                    tp_rank=self.tp_rank,
                     vision_config=vision_config,
                     norm_layer=norm_layer,
                     quant_config=quant_config,
@@ -651,10 +651,10 @@ class OpenPanguVisionTransformer(nn.Module):
             if padding_size > 0:
                 padding = torch.zeros(padding_size,
                                     *hidden_states.size()[1:],
-                                    dtype=hidden_states.dtye,
+                                    dtype=hidden_states.dtype,
                                     device=hidden_states.device)
                 hidden_states = torch.cat([hidden_states, padding], dim=0)
-            hidden_states = hidden_states.chunk(Self.world_size, dim=0)[self.rank]
+            hidden_states = hidden_states.chunk(self.world_size, dim=0)[self.rank]
         hidden_states = hidden_states.unsqueeze(1)
         if self.local_merger:
             #enable merger parallel
@@ -663,7 +663,7 @@ class OpenPanguVisionTransformer(nn.Module):
                     cu_seqlens_now = cu_seqlens
                 else:
                     cu_seqlens_now = cu_window_seqlens
-                x = blk(x, cu_seqlens=cu_seqlens_now, cos=cos, sin=sin)
+                x = blk(x, cu_seqlens=cu_seqlens_now, true_seq=seq_len, cos=cos, sin=sin)
                 if layer_num == self.take_indices[self.select_layer[self.merger_idx]]:
                     local_feather = self.final_layernorm(x)
             x = self.local_merger(local_feather)
@@ -676,7 +676,7 @@ class OpenPanguVisionTransformer(nn.Module):
                     cu_seqlens_now = cu_seqlens
                 else:
                     cu_seqlens_now = cu_window_seqlens
-                x = blk(x, cu_seqlens=cu_seqlens_now, cos=cos, sin=sin)
+                x = blk(x, cu_seqlens=cu_seqlens_now, true_seq=seq_len, cos=cos, sin=sin)
                 if layer_num in self.take_indices:
                     ln_hs = self.final_layernorm(x)
                     intermediates.append(ln_hs)
