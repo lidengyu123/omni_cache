@@ -245,7 +245,7 @@ class Qwen3MoeAttention(nn.Module):
 
         q_by_head = q.view(*q.shape[:-1], q.shape[-1] // self.head_dim,
                            self.head_dim)
-        with ConditionalTNGScope(super_kernel=model_extra_config.operator_opt_config.use_super_kernel,
+        with ConditionalTNGScope(super_kernel=not is_prefill and model_extra_config.operator_opt_config.use_super_kernel,
                                         scope="superkernel_Qwen_attn1"):
             # 这里开始做 rmsnorm
             q_by_head = self.q_norm(q_by_head)
@@ -263,9 +263,11 @@ class Qwen3MoeAttention(nn.Module):
             cos = attn_metadata.cos
             sin = attn_metadata.sin
 
-        # 这里做ApplyRotaryPosEmb 和 自注意力
-        q, k = self.rotary_emb(positions, q, k, cos, sin)
-        attn_output = self.attn(q, k, v)
+        with ConditionalTNGScope(super_kernel=not is_prefill and model_extra_config.operator_opt_config.use_super_kernel,
+                                        scope="superkernel_Qwen_attn1"):
+            # 这里做ApplyRotaryPosEmb 和 自注意力
+            q, k = self.rotary_emb(positions, q, k, cos, sin)
+            attn_output = self.attn(q, k, v)
         if model_extra_config.operator_opt_config.prefill_enable_mla_alltoall:
             attn_output = attn_output.reshape(-1)
             local_s = attn_output.shape[0] // (self.total_num_heads * self.head_dim)
