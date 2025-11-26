@@ -607,15 +607,22 @@ class DeepseekMoE(nn.Module):
         hidden_states_3d = hidden_states.unsqueeze(1)
         hidden_states = hidden_states_3d.squeeze(1)
 
-        with tng.scope.npu_stream_switch(STREAM_SHARED_EXPERT):
-            hidden_states = tng.scope.npu_wait_tensor(hidden_states, hidden_states_float)
-            x_quant, x_scale = torch_npu.npu_dynamic_quant(hidden_states)
-            hidden_states_quant = {"x_int8": x_quant, "pertoken_scale": x_scale}
+        if self.quant_symbol:
+            with tng.scope.npu_stream_switch(STREAM_SHARED_EXPERT):
+                hidden_states = tng.scope.npu_wait_tensor(hidden_states, hidden_states_float)
+                x_quant, x_scale = torch_npu.npu_dynamic_quant(hidden_states)
+                hidden_states_quant = {"x_int8": x_quant, "pertoken_scale": x_scale}
 
-        with tng.scope.npu_stream_switch(STREAM_SHARED_EXPERT):
-            x_quant = tng.scope.npu_wait_tensor(x_quant, router_logits)
-            # shared_experts w13
-            gate_up_share, _ = self.shared_experts.gate_up_proj.forward(hidden_states_quant)
+            with tng.scope.npu_stream_switch(STREAM_SHARED_EXPERT):
+                x_quant = tng.scope.npu_wait_tensor(x_quant, router_logits)
+                # shared_experts w13
+                gate_up_share, _ = self.shared_experts.gate_up_proj.forward(hidden_states_quant)
+        else:
+            with tng.scope.npu_stream_switch(STREAM_SHARED_EXPERT):
+                hidden_states = tng.scope.npu_wait_tensor(hidden_states, router_logits)
+                # shared_experts w13
+                gate_up_share, _ = self.shared_experts.gate_up_proj(hidden_states)
+            
         wait_gate = gate_up_share if isinstance(gate_up_share, torch.Tensor) else gate_up_share[0]
         
         # expert weight prefetch
