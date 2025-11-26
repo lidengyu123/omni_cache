@@ -131,6 +131,7 @@ class ModelOperatorOptConfig:
     
     e_score_correction_bias: bool = False # moe部分是否启用e_score_correction_bias
 
+    enable_scmoe_multi_stream: bool = False # 龙猫ScMoe架构多流开启
     def __post_init__(self):
 
         # Check the dependencies of use_prefetch and prefetch_Mb
