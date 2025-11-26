@@ -1,6 +1,6 @@
 import typing
 from typing import Iterable, List, Optional, Set, Tuple, Union
-from collections.abc import Iterable, Callable
+from collections.abc import Callable,Iterable 
 from itertools import islice
 from typing import Any
 import time
@@ -16,7 +16,6 @@ from vllm.attention import AttentionMetadata, Attention
 from vllm.compilation.decorators import support_torch_compile
 from vllm.config import CacheConfig, QuantizationConfig, VllmConfig
 from vllm.distributed import (
-    get_dp_group,
     get_pp_group,
     get_tensor_model_parallel_world_size,
     tensor_model_parallel_all_gather,
@@ -40,7 +39,7 @@ from omni.layers.vocab_parallel_embedding import (
     ParallelLMHead, 
     VocabParallelEmbedding
 )
-from vllm.model.executor.model_loader.weight_utils import (
+from vllm.model_executor.model_loader.weight_utils import (
     default_weight_loader,
     maybe_remap_kv_scale_name,
 )
@@ -48,8 +47,8 @@ from vllm.sequence import IntermediateTensors
 
 from vllm.model_executor.models.utils import (
     AutoWeightsLoader,
-    PPMissingLayer, 
-    is_pp_missing_parameter, 
+    PPMissingLayer,
+    is_pp_missing_parameter,
     make_empty_intermediate_tensors_factory,
     make_layers,
     maybe_prefix
@@ -87,13 +86,13 @@ class ParallelDeepseekMLP(nn.Module):
             prefix=f"{prefix}.gate_up_proj")
         
         self.down_proj = AscendRowParallelLinear(intermediate_size,
-                                           hidden_size,
-                                           bias=False,
-                                           tp_size=get_mlp_tp_group().world_size,
-                                           tp_rank=get_mlp_tp_group().rank_in_group,
-                                           quant_config=quant_config,
-                                           reduce_results=False,
-                                           prefix=f"{prefix}.down_proj")
+                                                hidden_size,
+                                                bias=False,
+                                                tp_size=get_mlp_tp_group().world_size,
+                                                tp_rank=get_mlp_tp_group().rank_in_group,
+                                                quant_config=quant_config,
+                                                reduce_results=False,
+                                                prefix=f"{prefix}.down_proj")
         
         if hidden_act != "silu":
             raise ValueError(f"Unsupported activation: {hidden_act}. "
@@ -129,18 +128,18 @@ class Glm4MoeAttention(nn.Module):
         rope_theta: float = 10000,
         rope_scaling: Optional[tuple] = None,
         max_position_embeddings: int = 131072,
-        head_dim: int | None = None,
+        head_dim: Optional[int] = None,
         rms_norm_eps: float = 1e-05,
         qkv_bias: bool = False,
         use_qk_norm: bool = False,
-        cache_config: CacheConfig | None = None,
-        quant_config: QuantizationConfig | None = None,
+        cache_config: Optional[CacheConfig] = None,
+        quant_config: Optional[QuantizationConfig] = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
         self.hidden_size = hidden_size
         tp_size = get_tensor_model_parallel_world_size()
-        tp_rank = get_tensor_model_parallel_rank
+        tp_rank = get_tensor_model_parallel_rank()
         self.total_num_heads = num_heads
         assert self.total_num_heads % tp_size == 0
         self.num_heads = self.total_num_heads // tp_size
@@ -231,14 +230,14 @@ class Glm4MoeDecoderLayer(nn.Module):
     def __init__(
         self,
         config: Glm4MoeConfig,
-        cache_config: CacheConfig | None = None,
-        quant_config: QuantizationConfig | None = None,
+        cache_config: Optional[CacheConfig] = None,
+        quant_config: Optional[QuantizationConfig] = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
         self.layer_name = f"{prefix}.self_attn.attn"
         self.hidden_size = config.hidden_size
-        rope_theta = getattr(config, "rope_theta", 1000000)
+        rope_theta = getattr(config, "rope_theta", 10000)
         rope_scaling = getattr(config, "rope_scaling", None)
         max_position_embeddings = getattr(config, "max_position_embeddings", 131072)
         # DecoderLayers are created with `make_layers` which passes the prefix
@@ -270,7 +269,7 @@ class Glm4MoeDecoderLayer(nn.Module):
             self.mlp = DeepseekMoE(
                 config=config,
                 quant_config=quant_config,
-                prefix=f"{prefix}.mlp"
+                prefix=f"{prefix}.mlp",
             )
             self.is_moe = True
         else:
@@ -290,13 +289,13 @@ class Glm4MoeDecoderLayer(nn.Module):
         self.routed_scaling_factor = config.routed_scaling_factor
 
     def forward(
-        self,
-        positions: torch.Tensor,
-        hidden_states: torch.Tensor,
-        kv_cache: torch.Tensor,
-        attn_metadata: AttentionMetadata,
-        residual: Optional[torch.Tensor],
-        layer_id: Optional[int] = None
+            self,
+            positions: torch.Tensor,
+            hidden_states: torch.Tensor,
+            kv_cache: torch.Tensor,
+            attn_metadata: AttentionMetadata,
+            residual: Optional[torch.Tensor],
+            layer_id: Optional[int] = None
     ) -> tuple[torch.Tensor, torch.Tensor]:
         if isinstance(attn_metadata, dict):
             attn_metadata = attn_metadata[self.layer_name]
@@ -339,7 +338,8 @@ class Glm4MoeDecoderLayer(nn.Module):
                     assert len(hidden_states) == 2
                     hidden_states = hidden_states[0] + hidden_states[1]
             else:
-                hidden_states, residual = self.mlp(hidden_states, residual, attn_metadata)
+                hidden_states, residual = self.mlp(hidden_states, residual, attn_metadata, layer_id)
+
         return hidden_states, residual
     
 class Glm4MoeModel(nn.Module):
@@ -367,7 +367,7 @@ class Glm4MoeModel(nn.Module):
                 config=config,
                 cache_config=cache_config,
                 quant_config=quant_config,
-                prefix=prefix
+                prefix=prefix,
             ),
             prefix=f"model.{prefix}.layers",
         )
@@ -381,14 +381,14 @@ class Glm4MoeModel(nn.Module):
         )
 
     def get_input_embeddings(self, input_ids: torch.Tensor) -> torch.Tensor:
-        return self.word_embeddings(input_ids, reduce=1)
+        return self.embed_tokens(input_ids, reduce=1)
 
     def forward(
         self,
         input_ids: torch.Tensor,
         positions: torch.Tensor,
-        intermediate_tensors: IntermediateTensors | None = None,
-        inputs_embeds: torch.Tensor | None = None,
+        intermediate_tensors: Optional[IntermediateTensors] = None,
+        inputs_embeds: Optional[torch.Tensor] = None,
         kv_caches: List[torch.Tensor] = None,
         attn_metadata: Union[AttentionMetadata, dict] = None,
     ) -> torch.Tensor | IntermediateTensors:
@@ -453,7 +453,7 @@ class Glm4MoeModel(nn.Module):
             ckpt_gate_proj_name="gate_proj",
             ckpt_down_proj_name="down_proj",
             ckpt_up_proj_name="up_proj",
-            num_experts=self.config.num_experts)
+            num_experts=self.config.n_routed_experts)
         for name, loaded_weight in weights:
             spec_layer = get_spec_layer_idx_from_weight_name(self.config, name)
             if spec_layer is not None:
@@ -527,6 +527,8 @@ class Glm4MoeModel(nn.Module):
                         continue
                     if name.endswith(".input_offset") and name not in params_dict:
                         continue
+                    if name.endswith(".input_scale") and name not in params_dict:
+                        continue
                     if name.endswith(".quant_bias") and name not in params_dict:
                         continue 
                     # Remapping the name of FP8 kv-scale.
@@ -593,15 +595,15 @@ class Glm4MoeForCausalLM(nn.Module):
         self.return_hidden_states = True
 
     def get_input_embeddings(self, input_ids: torch.Tensor) -> torch.Tensor:
-        return self.model.get_input_embeddings(input_ids)
+        return self.model.get_input_embeddings(input_ids, 1)
 
     def forward(
         self,
         input_ids: torch.Tensor,
         positions: torch.Tensor,
-        intermediate_tensors: IntermediateTensors | None = None,
+        intermediate_tensors: Optional[IntermediateTensors] = None,
         selected_indices: Optional[torch.Tensor] = None,
-        inputs_embeds: torch.Tensor | None = None,
+        inputs_embeds: Optional[torch.Tensor] = None,
         kv_caches: List[torch.Tensor] = None,
         attn_metadata: Union[AttentionMetadata, dict] = None,
     ) -> torch.Tensor | IntermediateTensors:

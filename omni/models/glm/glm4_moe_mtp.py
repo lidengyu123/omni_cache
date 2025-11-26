@@ -202,6 +202,7 @@ class Glm4MoeMultiTokenPredictor(nn.Module):
         config = vllm_config.model_config.hf_config
         self.mtp_start_layer_idx = config.num_hidden_layers
         self.num_mtp_layers = config.num_nextn_predict_layers
+        self.ignore_share_weight = True
         # to map the exact layer index from weights
         self.layers = torch.nn.ModuleDict(
             {
@@ -302,15 +303,22 @@ class Glm4MoeMTP(nn.Module, SupportsPP):
         self,
         input_ids: torch.Tensor,
         positions: torch.Tensor,
-        hidden_states: torch.Tensor,
-        intermediate_tensors: IntermediateTensors | None = None,
-        inputs_embeds: torch.Tensor | None = None,
-        spec_step_idx: int = 0,
-    ) -> torch.Tensor:
-        hidden_states = self.model(
-            input_ids, positions, hidden_states, inputs_embeds, spec_step_idx
+        kv_caches: List[torch.Tensor],
+        attn_metadata: AttentionMetadata,
+        previous_hidden_states: torch.Tensor,
+        selected_indices: Optional[torch.Tensor] = None,
+        mtp_layer_idx=0,
+        **kwargs,
+    ):
+        return self.model(
+            input_ids=input_ids,
+            positions=positions,
+            kv_caches=kv_caches,
+            attn_metadata=attn_metadata,
+            previous_hidden_states=previous_hidden_states,
+            selected_indices=selected_indices,
+            mtp_layer_idx=mtp_layer_idx,
         )
-        return hidden_states
 
     def compute_logits(
         self,
