@@ -38,6 +38,9 @@ max_top_k: 8
 enable_zero_expert: False
 normal_expert_ids: 255
 
+#print p_0 imbalance default false
+enable_print_plog: False
+
 # Optimizers
 Optimizers:
   - expert_balance_optimizer.ExpertsBalanceOptimizer:

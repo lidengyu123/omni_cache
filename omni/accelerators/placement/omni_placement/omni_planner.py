@@ -93,6 +93,7 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
         self._init_distributed(rank, world_size, num_devices_per_host, num_redundancy_shared_expert_rank)
 
         self.enable_dynamic = getattr(self.config, 'enable_dynamic', True)
+        self.enable_print_plog = getattr(self.config, 'enable_print_plog', False)
 
         self.enable_rank_round_robin = self.config.getattr("enable_rank_round_robin",None)
         if self.enable_rank_round_robin is None:
@@ -229,7 +230,7 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
             self.npu_activation_count,
             self.max_activation_count
         )
-        if self.enable_dynamic or self.enable_dump:
+        if self.enable_dynamic or self.enable_dump or self.enable_print_plog:
             self.placement_manager = create_placement_manager(
                 self.rank,
                 self.world_size,
@@ -244,7 +245,7 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
         return 0 <= layer_idx_moe < self.max_moe_layer_num
     
     def start_dynamic_optimize_expert_load_balance(self):
-        is_thread_required = self.enable_dynamic or self.enable_dump
+        is_thread_required = self.enable_dynamic or self.enable_dump or self.enable_print_plog
         if is_thread_required:
             self.placement_manager.start_thread()
 
@@ -498,7 +499,7 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
         return self.rank>=self.world_size
 
     def record_activation(self, layer_idx_moe, expert_token_num, support_multi_stream=False):
-        if  self.is_moe_layer(layer_idx_moe) and (self.enable_dynamic or self.enable_dump):
+        if  self.is_moe_layer(layer_idx_moe) and (self.enable_dynamic or self.enable_dump or self.enable_print_plog):
             if not support_multi_stream:
                 self.npu_activation_count[layer_idx_moe:layer_idx_moe + 1] = (self.npu_activation_count[layer_idx_moe:layer_idx_moe + 1]+expert_token_num[None]) % self.max_activation_count
             else:
