@@ -927,6 +927,12 @@ class DecodeConnectorWorker:
             socket.connect(path)
             self.zmq_socket_map[path] = socket
             logger.info(f"create new socket path:{path}")
+        try:
+            json_data = json.dumps(data)
+            socket.send_string(json_data)
+            logger.info(f"send string {json_data} path:{path}")
+        except Exception as e:
+            logger.error(f"Failed to send reqest_id {json_data} to prefill: {e}")
         
         if os.getenv("PROFILING_NAMELIST", None):
             path_d = f"tcp://{self.host_ip}:{self.trace_d_port}"
@@ -937,17 +943,9 @@ class DecodeConnectorWorker:
                 socket_d.connect(path_d)
                 self.zmq_socket_map[path_d] = socket_d
             try:
-                json_data = json.dumps(data)
                 socket_d.send_string(json_data)
             except Exception as e:
                 logger.error(f"Failed to send {json_data} to DecodeConnectorScheduler: {e}")
-
-        try:
-            json_data = json.dumps(data)
-            socket.send_string(json_data)
-            logger.info(f"send string {json_data} path:{path}")
-        except Exception as e:
-            logger.error(f"Failed to send reqest_id {json_data} to prefill: {e}")
 
     def get_finished(self, metadata: DatadistConnectorMetadata) -> tuple[set[str], set[str]]:
         # for decode size, done_sending is no need
