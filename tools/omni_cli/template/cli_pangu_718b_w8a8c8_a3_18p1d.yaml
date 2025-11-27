@@ -46,7 +46,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -176,7 +176,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -306,7 +306,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -436,7 +436,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -566,7 +566,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -696,7 +696,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -826,7 +826,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -956,7 +956,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -1086,7 +1086,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -1216,7 +1216,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -1346,7 +1346,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -1476,7 +1476,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -1606,7 +1606,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -1736,7 +1736,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -1866,7 +1866,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -1996,7 +1996,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -2126,7 +2126,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
@@ -2256,7 +2256,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 60
+              max-num-seqs: 64
               no-enable-prefix-caching: ''
             gpu-util: '0.88'
             kv-transfer-config:
