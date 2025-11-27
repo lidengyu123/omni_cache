@@ -2,26 +2,179 @@
 # Copyright (c) 2025 Huawei Technologies Co., Ltd. All Rights Reserved.
 set -exo pipefail
 
+# Default parameters (can be overridden via command-line --long-options)
 ARCH="aarch64"
 PROXY="http://username:passward@hostIP:port/"
 HUGGING_FACE_PROXY="http://username:passward@hostIP:port/"
 PIP_INDEX_URL="https://mirrors.huaweicloud.com/repository/pypi/simple"
 PIP_TRUSTED_HOST="mirrors.huaweicloud.com"
 MODEL_NAME="Qwen/Qwen2.5-0.5B"
+## CANN install mode: whole or spli
+CANN_INSTALL_MODE="whole"
+# base image tags
 BASE_IMAGE=test-infer-base:0.1
-DEV_IMAGE=test-infer-dev:0.1
-USER_IMAGE=test-infer-apiserver:0.1
+# L1 image tags
+L1_IMAGE=test-infer-base:0.1
+L2_IMAGE=test-infer-omniinfer:0.1
 OMNI_VERSION_NUM=master
+## BUILD_TARGET: which Dockerfiles to build: L1, L2, or both
+# - L1: only build Dockerfile.base
+# - L2: only build Dockerfile.omniinfer
+# - both: build Dockerfile.base first, then Dockerfile.omniinfer (default)
+BUILD_TARGET="both"
 
-## BASE_IMAGE: build base image witch CANN pytorch torch_npu
-docker build -f Dockerfile.base \
-    --build-arg ARCHITECTURE="${ARCH}" \
-    --build-arg HTTP_PROXY="${PROXY}" \
-    --build-arg PIP_INDEX_URL="${PIP_INDEX_URL}" \
-    --build-arg PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST}" \
-    --build-context driver=/usr/local/Ascend \
-    --build-context etc=/etc \
-    -t ${BASE_IMAGE} .
+# Print usage/help
+print_help() {
+    cat <<EOF
+Usage: $0 [options]
+
+Options:
+  -h, --help                         Show this help message and exit
+  --arch <arch>                      Target architecture (default: ${ARCH})
+  --proxy <proxy>                    HTTP proxy to use when building (default: ${PROXY})
+  --hugging-face-proxy <proxy>      Proxy passed to the runtime container for model downloads (default: ${HUGGING_FACE_PROXY})
+  --pip-index-url <url>             PIP index URL used during build (default: ${PIP_INDEX_URL})
+  --pip-trusted-host <host>         PIP trusted host (default: ${PIP_TRUSTED_HOST})
+  --model-name <name>               Model name used at runtime (default: ${MODEL_NAME})
+  --cann-install-mode <mode>        CANN install mode for Dockerfile.base: whole or split (default: ${CANN_INSTALL_MODE})
+  --base-image <image>              Tag for the base image build (default: ${BASE_IMAGE})
+  --L1-image <image>               Tag for the dev image build (default: ${L1_IMAGE})
+  --L2-image <image>              Tag for the apiserver/user image build (default: ${L2_IMAGE})
+  --omni-version-num <tag>          Omni code version/branch to include (default: ${OMNI_VERSION_NUM})
+  --build-target <L1|L2|both> Select which builds to run (default: ${BUILD_TARGET})
+
+Examples:
+    $0 --arch aarch64 --L2-image my-image:latest --model-name "Qwen/Qwen2.5-0.5B"
+    $0 --build-target L1 --cann-install-mode split
+    # Only build the base image
+    $0 --build-target L1
+    # Only build the omniinfer/apiserver image (skip Dockerfile.base)
+    $0 --build-target L2 --L2-image my-image:latest
+    # Build both (default)
+    $0 --build-target both
+EOF
+}
+
+# Parse a single long option
+parse_long_option() {
+    case "$1" in
+        --arch)
+            ARCH="$2"
+            ;;
+        --proxy)
+            PROXY="$2"
+            ;;
+        --hugging-face-proxy)
+            HUGGING_FACE_PROXY="$2"
+            ;;
+        --pip-index-url)
+            PIP_INDEX_URL="$2"
+            ;;
+        --pip-trusted-host)
+            PIP_TRUSTED_HOST="$2"
+            ;;
+        --model-name)
+            MODEL_NAME="$2"
+            ;;
+        --cann-install-mode)
+            CANN_INSTALL_MODE="$2"
+            ;;
+        --base-image)
+            BASE_IMAGE="$2"
+            ;;
+        --L1-image)
+            L1_IMAGE="$2"
+            ;;
+        --L2-image)
+            L2_IMAGE="$2"
+            ;;
+        --omni-version-num)
+            OMNI_VERSION_NUM="$2"
+            ;;
+        --build-target)
+            BUILD_TARGET="$2"
+            ;;
+        --help)
+            print_help
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            print_help
+            ;;
+    esac
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# Command-line parsing: treat --long-options
+# Example: ./docker_build_run.sh --arch aarch64 --user-image myimg:latest
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            print_help
+            ;;
+        --*)
+            parse_long_option "$1" "$2"
+            shift 2
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            print_help
+            ;;
+    esac
+done
+
+
+## Print current configuration
+echo "==== Current Configuration ===="
+echo "ARCH: ${ARCH}"
+echo "HTTP_PROXY: ${PROXY}"
+echo "HUGGING_FACE_PROXY: ${HUGGING_FACE_PROXY}"
+echo "PIP_INDEX_URL: ${PIP_INDEX_URL}"
+echo "PIP_TRUSTED_HOST: ${PIP_TRUSTED_HOST}"
+echo "MODEL_NAME: ${MODEL_NAME}"
+echo "CANN_INSTALL_MODE: ${CANN_INSTALL_MODE}"
+echo "BASE_IMAGE: ${BASE_IMAGE}"
+echo "L1_IMAGE: ${L1_IMAGE}"
+echo "L2_IMAGE: ${L2_IMAGE}"
+echo "OMNI_VERSION_NUM: ${OMNI_VERSION_NUM}"
+echo "BUILD_TARGET: ${BUILD_TARGET}"
+echo "=================="
+
+# Validate BUILD_TARGET
+if [[ ! "${BUILD_TARGET}" =~ ^(L1|L2|both)$ ]]; then
+    echo "Unknown build target: ${BUILD_TARGET}. Use one of: L1, L2, both." >&2
+    exit 2
+fi
+
+# validate cann install mode
+if [[ ! "${CANN_INSTALL_MODE}" =~ ^(whole|split)$ ]]; then
+    echo "Unknown CANN_INSTALL_MODE: ${CANN_INSTALL_MODE}. Use one of: whole, split." >&2
+    exit 2
+fi
+
+## BASE_IMAGE: build base image with CANN pytorch torch_npu
+if [[ "${BUILD_TARGET}" == "L1" || "${BUILD_TARGET}" == "both" ]]; then
+    echo "Building base image (Dockerfile.base) -> ${L1_IMAGE}"
+    docker build --progress=plain --no-cache -f Dockerfile.base \
+        --build-arg ARCHITECTURE="${ARCH}" \
+        --build-arg HTTP_PROXY="${PROXY}" \
+        --build-arg CANN_INSTALL_MODE="${CANN_INSTALL_MODE}" \
+        --build-arg PIP_INDEX_URL="${PIP_INDEX_URL}" \
+        --build-arg PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST}" \
+        --build-arg BASE_IMAGE=${BASE_IMAGE} \
+        --build-context driver=/usr/local/Ascend \
+        --build-context etc=/etc \
+        -t ${L1_IMAGE} .
+    # If the user only wanted to build the base image, stop here
+    if [[ "${BUILD_TARGET}" == "L1" ]]; then
+        echo "BUILD_TARGET=L1 selected — finished building base image. Exiting."
+        exit 0
+    fi
+else
+    echo "Skipping Dockerfile.base build (BUILD_TARGET=${BUILD_TARGET})"
+fi
 
 ## BASE_IMAGE: build develop image
 # docker build -f Dockerfile.omniinfer --target develop_image -t ${DEV_IMAGE} .
@@ -29,14 +182,19 @@ docker build -f Dockerfile.base \
 # docker run --rm -it -u root ${DEV_IMAGE}
 
 ## USER_IMAGE：build user image with apiserver
-docker build -f Dockerfile.omniinfer \
-    --build-arg HTTP_PROXY="${PROXY}" \
-    --build-arg PIP_INDEX_URL="${PIP_INDEX_URL}" \
-    --build-arg PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST}" \
-    --build-arg OMNI_VERSION_NUM="${OMNI_VERSION_NUM}" \
-    --build-arg BASE_IMAGE=${BASE_IMAGE} \
-    --target omininfer_openai \
-    -t ${USER_IMAGE} .
+if [[ "${BUILD_TARGET}" == "L2" || "${BUILD_TARGET}" == "both" ]]; then
+    echo "Building apiserver/user image (Dockerfile.omniinfer) -> ${L2_IMAGE}"
+    docker build --progress=plain --no-cache -f Dockerfile.omniinfer \
+        --build-arg HTTP_PROXY="${PROXY}" \
+        --build-arg PIP_INDEX_URL="${PIP_INDEX_URL}" \
+        --build-arg PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST}" \
+        --build-arg OMNI_VERSION_NUM="${OMNI_VERSION_NUM}" \
+        --build-arg BASE_IMAGE=${L1_IMAGE} \
+        --target omininfer_openai \
+        -t ${L2_IMAGE} .
+else
+    echo "Skipping Dockerfile.omniinfer build (BUILD_TARGET=${BUILD_TARGET})"
+fi
 
 ## start apiserver and download model
 docker run --rm -it --shm-size=500g \
