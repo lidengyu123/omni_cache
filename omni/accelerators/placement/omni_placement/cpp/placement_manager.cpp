@@ -540,11 +540,6 @@ void Placement::placement_manager(aclrtContext currentContext) {
             dump_count++;
             activations_->dump_and_collect(dist_ptr, stream, dump_count);
 
-            if (!enable_dynamic_) {
-                std::this_thread::sleep_for(std::chrono::seconds(collect_times));
-                continue;
-            }
-
             std::string log_info = "";
             // 构建下发交换队列
             std::vector<ChangeInstruction>
@@ -552,6 +547,11 @@ void Placement::placement_manager(aclrtContext currentContext) {
             std::vector<ChangeInstruction> changeInstructions_this_rank;
 
             changeInstructions = optimizer_->optimize();
+            
+            if (!enable_dynamic_) {
+                std::this_thread::sleep_for(std::chrono::seconds(collect_times));
+                continue;
+            }
 
             std::cout << "[handle ins] placement worker before handle "
                         "instructions. total cnt: "
