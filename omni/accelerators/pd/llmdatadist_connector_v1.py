@@ -348,8 +348,6 @@ class PrefillConnectorWorker:
         # initialize the dict to save requests finish time
         self.requests_finish_time = dict()
 
-        self.zmq_socket_map = {}
-
     def register_kv_caches(self, kv_caches: dict[str, torch.Tensor]):
         self.datadist_manager.register_memory(kv_caches)
         self.datadist_manager.register_link()
@@ -405,12 +403,8 @@ class PrefillConnectorWorker:
     def get_pulled_kv_req_list(self):
         if os.getenv("PROFILING_NAMELIST", None):
             path_p = f"tcp://{self.host_ip}:{self.trace_p_port}"
-            if path_p in self.zmq_socket_map:
-                socket_p = self.zmq_socket_map[path_p]
-            else:
-                socket_p = self.ctx.socket(zmq.PUSH)
-                socket_p.connect(path_p)
-                self.zmq_socket_map[path_p] = socket_p
+            socket_p = self.ctx.socket(zmq.PUSH)
+            socket_p.connect(path_p)
 
         while True:
             try:
