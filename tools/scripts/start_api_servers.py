@@ -202,8 +202,9 @@ def start_single_node_api_servers(
             json.dump(config_json, tmp_file)
             tmp_file.close()
             
+            env["VLLM_LOGGING_CONFIG_PATH"] = tmp_file_name
+            
             if set_file_handler:
-                env["VLLM_LOGGING_CONFIG_PATH"] = tmp_file_name
                 if print_screen:
                     stdout = sys.stdout
                     stderr = sys.stdout
