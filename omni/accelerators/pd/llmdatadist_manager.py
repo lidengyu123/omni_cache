@@ -282,11 +282,6 @@ class LLMDataDistManager:
         # The preliminary reason is that the context is lost when multiple coroutines pull kv.
         torch.npu.set_device(f"npu:{self.local_rank}")
         if self.data_dist_config.kv_producer_pp_size > 1:
-            if self.data_dist_config.is_prefill:
-                prefill_server_groups = [self.data_dist_config.local_group]
-            else:
-                prefill_server_groups = self.data_dist_config.global_rank_table.prefill_group
-            prefill_tp_dp_size = len(prefill_server_groups[0].device_list) // self.data_dist_config.kv_producer_pp_size
             for pp_stage_ind, cur_pp_stage_kv_caches in enumerate(self.registered_kv_caches):
                 for model_id, kv_cache in enumerate(cur_pp_stage_kv_caches):
                     cluster_id_pp_offset = pp_stage_ind * self.prefill_tp_dp_size
