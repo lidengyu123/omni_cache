@@ -1,0 +1,17 @@
+{
+    "model_parallel_config": {
+        "dense_mlp_tp_size": 4,
+        "o_proj_tp_size": 1
+    },
+    "operator_optimizition_config": {
+        "enable_kv_rmsnorm_rope_cache": true,
+        "moe_multi_stream_tune": true,
+        "two_stage_comm": true,
+        "gmm_nz": true,
+        "decode_moe_dispatch_combine": false,
+        "use_super_kernel":true,
+        "use_prefetch": true,
+        "expert_gate_up_prefetch": 50,
+        "expert_down_prefetch": 0
+    }
+}
