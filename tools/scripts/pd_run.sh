@@ -359,7 +359,8 @@ else
 fi
 
 if [[ -z "$VLLM_LOGGING_CONFIG_PATH"]]; then
-    export VLLM_LOGGING_CONFIG_PATH="logging_config_default.json"
+    SCRIPT_DIR=$(dirname "$(realpath "$0")")
+    export VLLM_LOGGING_CONFIG_PATH=$SCRIPT_DIR"/logging_config_default.json"
 fi
 echo "VLLM_LOGGING_CONFIG_PATH: $VLLM_LOGGING_CONFIG_PATH"
 
