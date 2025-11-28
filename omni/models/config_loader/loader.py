@@ -69,6 +69,7 @@ class ModelParallelConfig:
     attn_sp_size: int = 1
     redundancy_shared_expert_num: int = 0
     attn_dies: int = 0
+    enable_share_expert_tp: bool = False
     eh_proj_tp_size: int = 1
 
  
@@ -125,10 +126,12 @@ class ModelOperatorOptConfig:
     ascend_operator_fusion_pass_set: str = '' #用于控制关闭算子融合，为空代表不关闭任何算子融合
 
     enable_mlp_seq_split: bool = False # 模型大 + 权重大 + 长序列场景下会OOM，需要切分长度时打开以避免OOM，默认切分大小为4096
+    enable_mla_prefill_multistream: bool = False # mla prefill阶段qkv计算启用多流
     decode_experts_pruning: bool = False
     new_w4_op: bool = False # w4a8新算子
     enable_c8: bool = False # GQA使能C8
-
+    
+    enable_scmoe_multi_stream: bool = False # 龙猫ScMoe架构多流开启
     def __post_init__(self):
 
         # Check the dependencies of use_prefetch and prefetch_Mb
@@ -136,6 +139,10 @@ class ModelOperatorOptConfig:
             self.expert_gate_up_prefetch = 0
             self.expert_down_prefetch = 0
             self.attn_prefetch = 0
+            self.dense_mlp_prefetch = 0
+            self.lm_head_prefetch = 0
+            self.shared_expert_gate_up_prefetch = 0
+            self.shared_expert_down_prefetch = 0
             logger.warning(f"[WARNING] When enable_prefetch is false, prefetch_Mb must be set to 0.")
 
             
