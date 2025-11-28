@@ -406,6 +406,11 @@ else
     EXTRA_ARGS="$EXTRA_ARGS"
 fi
 
+if [[ -z "$VLLM_LOGGING_CONFIG_PATH"]]; then
+    export VLLM_LOGGING_CONFIG_PATH="logging_config_default.json"
+fi
+echo "VLLM_LOGGING_CONFIG_PATH: $VLLM_LOGGING_CONFIG_PATH"
+
 # Print current configuration
 echo "==== Current Configuration ===="
 echo "GLOBAL_RANK_TABLE_FILE_PATH: $GLOBAL_RANK_TABLE_FILE_PATH"
