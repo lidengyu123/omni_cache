@@ -403,10 +403,25 @@ profiling采集代码位于`omni\adaptors\vllm\worker\npu_worker.py`文件。
 export VLLM_TORCH_PROFILER_DIR=./profiling
 export PROFILER_STOP_STEP=5
 export PROFILER_TOKEN_THRESHOLD=1
+#新逻辑下一键请求脚本,用于批量启动停止profile
+#tools/scrips/run_profile.py
+#同时对 P 和 D 执行 start:
+python run_profile.py -i ansible_inventory.yml -g P D -a start
+#只对 D 执行 stop:
+python run_profile.py -i ansible_inventory.yml -g D -a stop
 ```
+## 参数说明
+
+| 参数 | 必填 | 说明 | 示例 |
+|------|------|------|------|
+| `-i, --inventory` | 否 | inventory 文件路径，默认 `ansible_inventory.yml` | `-i deploy/ansible/inventory.yml` |
+| `-g, --groups` | 否 | 目标组列表，只能是 `P`、`D`，默认同时两组 | `-g P` |
+| `-a, --actions` | 否 | 动作序列，取值 `start` 或 `stop`，默认`start` | `-a start stop` |
+| `--scheme` | 否 | 协议，`http` 或 `https`，默认 `http` | `--scheme https` |
+
 新逻辑下可以直接发起请求控制开启和关闭,与vllm官方接口一致
 ```bash
-#暂时不支持curl proxy,直接 curl 想要开启profile的服务，端口为ansible配置文件中各节点api port，也可以在日志中查看实际端口
+#不支持curl proxy,可以直接单独 curl 想要开启profile的服务，端口为ansible配置文件中各节点api port，也可以在日志中查看实际端口
 curl  -X POST ip:port/start_profile
 curl  -X POST ip:port/stop_profile
 ```
