@@ -146,15 +146,7 @@ RUN export http_proxy=${HTTP_PROXY} && \
     # Install high version of hf_xet 1.1.10 to solve the problem of downloading the HF model.
 
 # Example config to run api_server
-ENV GLOO_SOCKET_IFNAME=lo \
-    VLLM_USE_V1=1 \
-    VLLM_WORKER_MULTIPROC_METHOD=fork \
-    VLLM_ENABLE_MC2=0 \
-    USING_LCCL_COM=0 \
-    VLLM_LOGGING_LEVEL=DEBUG \
-    HOST=0.0.0.0 \
-    PORT=8301 \
-    TZ=Asia/Shanghai
+# NOTE: environment variable defaults moved into /usr/local/bin/start_server.sh
 
 RUN ln -snf /usr/share/zoneinfo/$TZ /etc/localtime && echo $TZ > /etc/timezone
 
