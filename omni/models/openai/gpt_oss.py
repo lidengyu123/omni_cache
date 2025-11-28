@@ -728,6 +728,7 @@ class GptOssForCausalLM(nn.Module, SupportsLoRA, SupportsPP):
                                  vllm_config.quant_config,
                                  prefix=maybe_prefix(prefix, "model"))
         self.sampler = Sampler()
+        self.is_pd_seperate_d = vllm_config.kv_transfer_config is not None and vllm_config.kv_transfer_config.kv_role == "kv_consumer"
 
         if get_pp_group().is_last_rank:
             if self.config.tie_word_embeddings:
@@ -793,19 +794,20 @@ class GptOssForCausalLM(nn.Module, SupportsLoRA, SupportsPP):
             sampling_metadata: SamplingMetadata,
             req_ids: list[str],
     ) -> torch.Tensor:
-        HIGH_PROBABILITY_CHOICE = 100
+        HIGH_PROBABILITY_CHOICE = 50
         past_token_lists = sampling_metadata.output_token_ids
         for i, past_tokens_ids in enumerate(past_token_lists):
             # Current processing is only applicable to Chat requests in OpenAI's Harmony format.
             if not req_ids[i].startswith('chat'):
                 continue
             # The first three tokens must be <|channel|>analysis<|message|> in open ai harmony format.
-            if len(past_tokens_ids) == 0:
-                logits[i, 200005] = HIGH_PROBABILITY_CHOICE
-            if len(past_tokens_ids) == 1:
-                logits[i, 35644] = HIGH_PROBABILITY_CHOICE
-            if len(past_tokens_ids) == 2:
-                logits[i, 200008] = HIGH_PROBABILITY_CHOICE
+            if not self.is_pd_seperate_d:
+                if len(past_tokens_ids) == 0:
+                    logits[i, 200005] = HIGH_PROBABILITY_CHOICE
+                if len(past_tokens_ids) == 1:
+                    logits[i, 35644] = HIGH_PROBABILITY_CHOICE
+                if len(past_tokens_ids) == 2:
+                    logits[i, 200008] = HIGH_PROBABILITY_CHOICE
 
             if len(past_tokens_ids) >= 3:
                 # Rule 1: [<|channel|>(200005), final(17196)] → must be followed by <|message|>(200008)
