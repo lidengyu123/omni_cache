@@ -9,8 +9,10 @@ HUGGING_FACE_PROXY="http://username:passward@hostIP:port/"
 PIP_INDEX_URL="https://mirrors.huaweicloud.com/repository/pypi/simple"
 PIP_TRUSTED_HOST="mirrors.huaweicloud.com"
 MODEL_NAME="Qwen/Qwen2.5-0.5B"
-## CANN install mode: whole or spli
+## CANN install mode: whole or split
 CANN_INSTALL_MODE="whole"
+## Custom operator packages to add (comma-separated list or bash script); default empty
+CUSTOM_OPS=""
 # base image tags
 BASE_IMAGE=test-infer-base:0.1
 # L1 image tags
@@ -72,6 +74,9 @@ parse_long_option() {
             ;;
         --pip-trusted-host)
             PIP_TRUSTED_HOST="$2"
+            ;;
+        --custom-ops)
+            CUSTOM_OPS="$2"
             ;;
         --model-name)
             MODEL_NAME="$2"
@@ -139,6 +144,7 @@ echo "BASE_IMAGE: ${BASE_IMAGE}"
 echo "L1_IMAGE: ${L1_IMAGE}"
 echo "L2_IMAGE: ${L2_IMAGE}"
 echo "OMNI_VERSION_NUM: ${OMNI_VERSION_NUM}"
+echo "CUSTOM_OPS: ${CUSTOM_OPS}"
 echo "BUILD_TARGET: ${BUILD_TARGET}"
 echo "=================="
 
@@ -190,6 +196,7 @@ if [[ "${BUILD_TARGET}" == "L2" || "${BUILD_TARGET}" == "both" ]]; then
         --build-arg PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST}" \
         --build-arg OMNI_VERSION_NUM="${OMNI_VERSION_NUM}" \
         --build-arg BASE_IMAGE=${L1_IMAGE} \
+        --build-arg CUSTOM_OPS="${CUSTOM_OPS}" \
         --target omininfer_openai \
         -t ${L2_IMAGE} .
 else
