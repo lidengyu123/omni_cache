@@ -103,7 +103,7 @@ index e604ca33c..d4e840ccc 100644
 +            engine_prompt = TextTokensPrompt(
 +                prompt_token_ids=request.kv_transfer_params["prompt_token_ids"])
 +            if isinstance(request_prompt, str):
-+                self._validate_input(reques, request.kv_transfer_params["prompt_token_ids"], request_prompt)
++                self._validate_input(request, request.kv_transfer_params["prompt_token_ids"], request_prompt)
          else:
 -            # For MistralTokenizer
 -            assert is_list_of(request_prompt, int), (
