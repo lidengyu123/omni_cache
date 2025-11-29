@@ -21,7 +21,7 @@
             "propagate": false
         },
         "vllm.npu_model_runner": {
-            "level": "${VLLM_RUNNER_LOGGING_LEVEL:-DEBUG}",
+            "level": "${VLLM_RUNNER_LOGGING_LEVEL:-INFO}",
             "propagate": true
         }
     },
