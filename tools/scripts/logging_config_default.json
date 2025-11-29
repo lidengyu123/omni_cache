@@ -19,12 +19,12 @@
             "handlers": ["vllm"],
             "level": "${VLLM_LOGGING_LEVEL:-INFO}",
             "propagate": false
-      },
-      "vllm.npu_model_runner": {
+        },
+        "vllm.npu_model_runner": {
             "level": "${VLLM_RUNNER_LOGGING_LEVEL:-DEBUG}",
             "propagate": true
         }
     },
     "version": 1,
     "disable_existing_loggers": false
-  }
+}
