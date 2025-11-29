@@ -35,13 +35,12 @@ from collections import defaultdict
 import torch
 from vllm.distributed.parallel_state import (
     get_tensor_model_parallel_rank, get_tensor_model_parallel_world_size,
-    get_tp_group, get_pp_group)
+    get_tp_group)
 
 from vllm.utils import get_open_port
 from vllm.v1.request import RequestStatus
 import queue
 from concurrent.futures import ThreadPoolExecutor
-from omni.tools.profiler.trace.tracing import get_local_ip
 
 GET_META_MSG = b"get_meta_msg"
 
@@ -50,8 +49,6 @@ BLOCK_RELEASE_DELAY = int(os.environ.get("BLOCK_RELEASE_DELAY", 600))  # seconds
 LLMDATADIST_BASE_PORT = int(os.environ.get("VLLM_LLMDATADIST_BASE_PORT", 15567))
 
 from omni.accelerators.pd.llmdatadist_manager_v1 import LLMDataDistManager, LLMDataDistConfig
-from omni.tools.profiler.apply_profiler_patches import patch_request
-patch_request()
 
 
 @dataclass
@@ -63,7 +60,6 @@ class ReqMeta:
     spec_token_ids: Optional[list[int]]
     remote_dp_rank: Optional[int]
     remote_request_id: Optional[str]
-    trace_headers: Optional[Mapping[str, str]] = None
 
 @dataclass
 class ReqMetaPrefill:
@@ -80,7 +76,6 @@ class DatadistConnectorMetadata(KVConnectorMetadata):
         request_id: str,
         local_block_ids: list[int],
         kv_transfer_params: dict[str, Any],
-        trace_headers: Optional[Mapping[str, str]] = None,
     ):
         self.requests[request_id] = ReqMeta(
             local_block_ids=local_block_ids,
@@ -90,7 +85,6 @@ class DatadistConnectorMetadata(KVConnectorMetadata):
             spec_token_ids=kv_transfer_params["spec_token_ids"],
             remote_dp_rank=kv_transfer_params.get("remote_dp_rank", 0),
             remote_request_id=kv_transfer_params.get("remote_request_id", None),
-            trace_headers=trace_headers  or {},
         )
 
 class DatadistConnectorMetadataPrefill(KVConnectorMetadata):
@@ -217,53 +211,17 @@ class LLMDataDistConnector(KVConnectorBase_V1):
         """Connector does not save explicitly."""
         pass
 
-    def pop_trace_headers(self, req_id: str) -> dict:
-        if self.connector_scheduler is None:
-            raise RuntimeError("self.connector_scheduler cannot be None")                             
-        return self.connector_scheduler.pop_trace_headers(req_id)
-
 class PrefillConnectorScheduler:
     """Implementation of Scheduler side methods"""
 
-    def __init__(self, vllm_config, host_cluster_id: str, host_ip: str, host_port: str, trace_p_port: str):
+    def __init__(self, vllm_config, host_cluster_id: str, host_ip: str, host_port: str):
         self.vllm_config = vllm_config
         self.host_cluster_id = host_cluster_id
         self.host_ip = host_ip
         self.host_port = host_port
-        self.trace_p_port=trace_p_port
         logger.info("Initializing LLMDataDist Scheduler %s %s %s", host_cluster_id, host_ip, host_port)
         # initialize the dict to save requests finish time
         self.requests_finish_time = dict()
-        # req_id -> headers
-        self.sending_trace_headers: dict[str, dict] = {}
-
-        self._transfer_lock = threading.Lock()
-        self.ctx = zmq.Context()
-        self.pull_socket = self.ctx.socket(zmq.PULL)
-        self.pull_socket.bind(f"tcp://{host_ip}:{trace_p_port}")
-        if os.getenv("PROFILING_NAMELIST", None):
-            self._listener_thread = threading.Thread(target=self._listen_worker_headers, daemon=True)
-            self._listener_thread.start()
-
-    def _listen_worker_headers(self):
-        while True:
-            try:
-                msg_str = self.pull_socket.recv_string()
-                msg_list = json.loads(msg_str)
-                for msg in msg_list:
-                    req_id = msg['remote_request_id'] or msg['request_id']
-                    headers = msg.get('trace_headers', {})
-                    with self._transfer_lock:
-                        self.sending_trace_headers[req_id] = headers
-            except Exception as e:
-                logger.error(f"Failed to receive worker header (P): {e}")
-                time.sleep(1)
-
-    def pop_trace_headers(self, req_id: str) -> dict:
-        with self._transfer_lock:
-            trace_headers = self.sending_trace_headers.pop(req_id, {})
-            if trace_headers:
-                return trace_headers
 
     def get_num_new_matched_tokens(
             self, request: "Request",
@@ -317,13 +275,12 @@ class PrefillConnectorScheduler:
 class PrefillConnectorWorker:
     """Implementation of Worker side methods"""
 
-    def __init__(self, vllm_config: "VllmConfig", host_ip: str, host_port: str, trace_p_port: str):
+    def __init__(self, vllm_config: "VllmConfig", host_ip: str, host_port: str):
         # Metadata.
         self.host_ip = host_ip
         self.host_port = host_port
-        self.trace_p_port = trace_p_port
         self.rank = get_tensor_model_parallel_rank()
-        if self.rank == 0 and get_pp_group().is_last_rank:
+        if self.rank == 0:
             self.ctx = zmq.Context()
             self.input_socket = self.ctx.socket(zmq.constants.PULL)
             self.input_socket.bind(f"tcp://{self.host_ip}:{self.host_port}")
@@ -362,7 +319,7 @@ class PrefillConnectorWorker:
         """
         all_done_sending: set[str] = set()
         all_done_recving: set[str] = set()
-        if self.rank == 0 and get_pp_group().is_last_rank:
+        if self.rank == 0:
             # Update requests_finish_time with new finish times from metadata
             with self._transfer_lock:
                 self.requests_finish_time.update(
@@ -388,9 +345,7 @@ class PrefillConnectorWorker:
                 return all_done_sending, all_done_recving
 
             with self._transfer_lock:
-                for item in self.receive_req_list:
-                    req_id = item.get('remote_request_id')#item['remote_request_id']
-                    headers = item.get('trace_headers', {})
+                for req_id in self.receive_req_list:
                     logger.debug(f"Get_finished: request {req_id}")
                     all_done_sending.add(req_id)
                     # if the request's kv has been received, remove it from requests_finish_time
@@ -401,9 +356,6 @@ class PrefillConnectorWorker:
         return all_done_sending, all_done_recving
 
     def get_pulled_kv_req_list(self):
-        path_p = f"tcp://{self.host_ip}:{self.trace_p_port}"
-        socket_p = self.ctx.socket(zmq.PUSH)
-        socket_p.connect(path_p)
         while True:
             try:
                 if self.input_socket.poll(timeout=10) > 0:
@@ -412,34 +364,19 @@ class PrefillConnectorWorker:
                     logger.debug("Received: %s", id_list)
                     with self._transfer_lock:
                         self.receive_req_list.extend(id_list)
-                    if os.getenv("PROFILING_NAMELIST", None):
-                        json_data = json.dumps(id_list)
-                        socket_p.send_string(json_data)
             except Exception as e:
                 logger.error("get pulled kv req list failed: %s", e)
 
 
 class DecodeConnectorScheduler:
     """Implementation of Scheduler side methods"""
-    def __init__(self, vllm_config: VllmConfig, trace_d_port: str):
+    def __init__(self, vllm_config: VllmConfig):
         self.vllm_config = vllm_config
         self.block_size = vllm_config.cache_config.block_size
         self._reqs_need_recv: dict[str, tuple[Request, list[int]]] = {}
         self.processed_request: set[str] = set()
         self.ctx = zmq.Context()
         self.zmq_socket_map = {}
-
-        self.host_ip = get_local_ip()
-        self.trace_d_port = trace_d_port
-        self.recving_trace_headers: dict[str, dict] = {}
-        self._transfer_lock = threading.Lock()
-        self.ctx = zmq.Context()
-        self.pull_socket = self.ctx.socket(zmq.PULL)
-        self.pull_socket.bind(f"tcp://{self.host_ip}:{self.trace_d_port}")
-
-        if os.getenv("PROFILING_NAMELIST", None):
-            self._listener_thread = threading.Thread(target=self._listen_worker_headers, daemon=True)
-            self._listener_thread.start()
 
         additional_config = vllm_config.additional_config
         if additional_config:
@@ -452,26 +389,6 @@ class DecodeConnectorScheduler:
             self.pub = self.context.socket(zmq.PUB)
             kv_rank = self.vllm_config.kv_transfer_config.kv_rank
             self.pub.bind(f"ipc:///tmp/sched-pub-{kv_rank}-{vllm_config.parallel_config.data_parallel_rank_local}")
-
-    def _listen_worker_headers(self):
-        while True:
-            try:
-                msg_str = self.pull_socket.recv_string()
-                msg_list = json.loads(msg_str)
-                for msg in msg_list:
-                    req_id = msg['remote_request_id']
-                    headers = msg.get('trace_headers', {})
-                    with self._transfer_lock:
-                        self.recving_trace_headers[req_id] = headers
-            except Exception as e:
-                logger.error(f"Failed to receive worker header (D): {e}")
-                time.sleep(1)
-
-    def pop_trace_headers(self, req_id: str) -> dict:
-        with self._transfer_lock:
-            trace_headers = self.recving_trace_headers.pop(req_id, {})
-            if trace_headers:
-                return trace_headers
 
     def _send_pulled_kv_req_list(self, path, data):
         if path in self.zmq_socket_map:
@@ -545,7 +462,6 @@ class DecodeConnectorScheduler:
                     request_id=req_id,
                     local_block_ids=block_ids,
                     kv_transfer_params=req.kv_transfer_params,
-                    trace_headers=req.trace_headers  or {},
                 )
             req.kv_transfer_params = None
         self._reqs_need_recv.clear()
@@ -568,14 +484,14 @@ class DecodeConnectorScheduler:
         if request.request_id in self.processed_request:
             self.processed_request.remove(request.request_id)
         if request.status == RequestStatus.FINISHED_ABORTED and request.kv_transfer_params is not None:
-            self._send_pulled_kv_req_list(request.kv_transfer_params.get("remote_host_ip"), [{'request_id': request.request_id, 'trace_headers': request.trace_headers or {}}])
+            self._send_pulled_kv_req_list(request.kv_transfer_params.get("remote_host_ip"), [request.request_id])
         return False, None
 
 
 class DecodeConnectorWorker:
     """Worker implementation for datadist."""
 
-    def __init__(self, vllm_config: "VllmConfig", host_ip: str, host_cluster_id: int, trace_d_port: str):
+    def __init__(self, vllm_config: "VllmConfig", host_ip: str, host_cluster_id: int):
         self.vllm_config = vllm_config
         self.host_cluster_id = host_cluster_id
         self.dp_rank = vllm_config.parallel_config.data_parallel_rank_local
@@ -614,7 +530,6 @@ class DecodeConnectorWorker:
 
         self._transfer_lock = threading.Lock()
         self.host_ip = host_ip
-        self.trace_d_port = trace_d_port
 
         self.ctx = zmq.Context()
         self.zmq_socket_map = {}
@@ -648,17 +563,16 @@ class DecodeConnectorWorker:
             try:
                 if self.input_socket.poll(timeout=10) > 0:
                     data = self.input_socket.recv_json()
-                    request_id = data[0].get("request_id")
-                    remote_host_ip = data[0].get("remote_host_ip")
-                    remote_request_id = data[0].get("remote_request_id", None)
-                    trace_headers = data[0].get("trace_headers", {})
+                    request_id = data.get("request_id")
+                    remote_request_id = data.get("remote_request_id")
+                    remote_host_ip = data.get("remote_host_ip")
                     # if request_id not in dict, set to 0, else do nothing
                     self.tp_sync_req_dict.setdefault(request_id, 0)
                     self.tp_sync_req_dict[request_id] += 1
                     logger.debug(f"{request_id} finish pull kv {self.tp_sync_req_dict[request_id]} times.")
                     if self.tp_sync_req_dict[request_id] == self.vllm_config.parallel_config.tensor_parallel_size:
                         self.tp_sync_req_dict.pop(request_id)
-                        self._send_pulled_kv_req_list(remote_host_ip, [{'remote_request_id': remote_request_id, 'trace_headers': trace_headers or {}}])
+                        self._send_pulled_kv_req_list(remote_host_ip, [remote_request_id])
                         with self._transfer_lock:
                             self._recving_transfers.append(request_id)
             except Exception as e:
@@ -697,8 +611,7 @@ class DecodeConnectorWorker:
                 self._read_blocks(**task)
             except Exception as e:
                 logger.error("KV transfer task failed in thread %s: %s", cluster_id, e)
-                patch_data = [{'request_id': task['request_id'], 'trace_headers': task.get('trace_headers', {})}]
-                self._send_pulled_kv_req_list(task['remote_host_ip'], patch_data)
+                self._send_pulled_kv_req_list(task['remote_host_ip'], [task['request_id']])
                 raise RuntimeError(f"Failed to pull kv for request:{task['request_id']} from cluster:{cluster_id}.")
             q.task_done()
 
@@ -816,8 +729,6 @@ class DecodeConnectorWorker:
                             'local_block_ids': local_blocks,
                             'remote_block_ids': remote_blocks,
                             'remote_host_ip': meta.remote_host,
-                            'prefill_dp_rank': meta.remote_dp_rank,
-                            'trace_headers': meta.trace_headers  or {},
                         }
                         logger.warning(f"*********** dst cluster_id is {cluster_id}.")
                         self.queues[cluster_id].put(task)
@@ -829,8 +740,6 @@ class DecodeConnectorWorker:
                     'local_block_ids': meta.local_block_ids,
                     'remote_block_ids': meta.remote_block_ids,
                     'remote_host_ip': meta.remote_host,
-                    'prefill_dp_rank': meta.remote_dp_rank,
-                    'trace_headers': meta.trace_headers  or {},
                 }
 
                 self.queues[cluster_ids[0]].put(task)
@@ -845,7 +754,6 @@ class DecodeConnectorWorker:
                     remote_request_id=meta.remote_request_id,
                     remote_host_ip=meta.remote_host,
                     prefill_dp_rank=meta.remote_dp_rank,
-                    trace_headers=meta.trace_headers,
                 )
                 futures.append(future)
 
@@ -862,14 +770,13 @@ class DecodeConnectorWorker:
         remote_request_id: str,
         remote_host_ip: str,
         prefill_dp_rank: int,
-        trace_headers: Optional[Mapping[str, str]] = None
     ):
         start = time.time()
         self.datadist_manager.pull_kv(remote_block_ids, local_block_ids, dst_cluster_id, prefill_dp_rank)
 
         if self.vllm_config.parallel_config.tensor_parallel_size == 1:
             # tp=1, send to prefill tp rank0 directly.
-            self._send_pulled_kv_req_list(remote_host_ip, [{'remote_request_id': remote_request_id, 'trace_headers': trace_headers or {}}])
+            self._send_pulled_kv_req_list(remote_host_ip, [remote_request_id])
             with self._transfer_lock:
                 self._recving_transfers.append(request_id)
         else:
@@ -880,14 +787,13 @@ class DecodeConnectorWorker:
                     {
                         "request_id": request_id,
                         "remote_request_id": remote_request_id,
-                        "remote_host_ip": remote_host_ip,
-                        'trace_headers': trace_headers or {}
+                        "remote_host_ip": remote_host_ip
                     }
                 )
             else:
                 torch.distributed.barrier(group=get_tp_group().cpu_group)
                 if get_tensor_model_parallel_rank() == 0:
-                    self._send_pulled_kv_req_list(remote_host_ip, [{'remote_request_id': remote_request_id, 'trace_headers': trace_headers or {}}])
+                    self._send_pulled_kv_req_list(remote_host_ip, [remote_request_id])
                 with self._transfer_lock:
                     self._recving_transfers.append(request_id)
         logger.debug(f" ***** read block, req_id:{request_id}, local_block_ids:{local_block_ids}, remote_block_ids:{remote_block_ids}")
@@ -905,16 +811,10 @@ class DecodeConnectorWorker:
             self.zmq_socket_map[path] = socket
             logger.info(f"create new socket path:{path}")
 
-        path_d = f"tcp://{self.host_ip}:{self.trace_d_port}"
-        socket_d = self.ctx.socket(zmq.PUSH)
-        socket_d.connect(path_d)
-
         try:
             json_data = json.dumps(data)
             socket.send_string(json_data)
             logger.info(f"send string {json_data} path:{path}")
-            if os.getenv("PROFILING_NAMELIST", None):
-                socket_d.send_string(json_data)
         except Exception as e:
             logger.error(f"Failed to send reqest_id {json_data} to prefill: {e}")
 
@@ -965,3 +865,12 @@ def dump_thread_to_file(thread, thread_name: str, folder_path: str):
             f.write(str(thread.native_id))
     except Exception as e:
         logger.error(f"Failed to write thread info to {file_path}: {e}")
+
+def get_local_ip():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(('8.8.8.8', 80))
+        ip = s.getsockname()[0]
+    finally:
+        s.close()
+    return ip
