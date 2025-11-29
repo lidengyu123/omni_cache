@@ -388,7 +388,9 @@ class NPUModelRunner(GPUModelRunner):
         if num_reqs <= 0:
             raise RuntimeError("num_reqs must be greater than 0")
         num_input_tokens = total_num_scheduled_tokens
-        logger.warning(f"current num reqs = {num_reqs}, num_input_tokens = {num_input_tokens}")
+        tp_rank = get_tensor_model_parallel_rank()
+        if tp_rank == 0:
+            logger.warning(f"current num reqs = {num_reqs}, num_input_tokens = {num_input_tokens}")
 
         # OPTIMIZATION: Start copying the block table first.
         # This way, we can overlap the copy with the following CPU operations.
