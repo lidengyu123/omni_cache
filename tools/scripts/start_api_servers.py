@@ -217,7 +217,8 @@ def start_single_node_api_servers(
             with open(os.getenv("VLLM_LOGGING_CONFIG_PATH"), "r") as f:
                 config_json = json.load(f)
             config_json, set_file_handler = replace_logger_file(config_json, logger_path)
-            config_json = set_env_logger_file(config_json)
+            if not set_file_handler:
+                config_json = set_env_logger_file(config_json)
             print(f"Use VLLM_LOGGING_CONFIG: {config_json}")
 
             tmp_file_name = tempfile.mkstemp()[1]
