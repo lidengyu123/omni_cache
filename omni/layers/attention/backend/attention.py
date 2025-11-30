@@ -26,11 +26,12 @@ import torchair as tng
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple, Type
-
+import torch.nn.functional as F
 from vllm.attention.backends.abstract import (AttentionBackend, AttentionImpl,
                                               AttentionLayer, AttentionType)
 from vllm.attention.backends.utils import CommonAttentionState
 from vllm.model_executor.layers.rotary_embedding import DynamicNTKScalingRotaryEmbedding
+from vllm.model_executor.models.utils import extract_layer_index
 from vllm.forward_context import ForwardContext, get_forward_context
 from vllm.utils import (direct_register_custom_op, supports_dynamo, is_pin_memory_available)
 from vllm.v1.core.sched.output import SchedulerOutput
@@ -39,15 +40,24 @@ from vllm.v1.kv_cache_interface import AttentionSpec
 from vllm.v1.worker.block_table import BlockTable
 from vllm.platforms import current_platform
 from vllm.config import (get_current_vllm_config, CompilationLevel)
-from omni.layers.rotary_embedding import QwenMRotaryEmbedding
+from omni.layers.rotary_embedding import QwenMRotaryEmbedding, MRotaryEmbeddingInterleaved
 from omni.layers.attention.backend.attention_dummy_builder import DummyAttentionMetadataBuilder
 from omni.models.config_loader.loader import model_extra_config
 
+# 延迟导入避免循环依赖
+BaseOmniCache = None
+PrefixCopyMeta = None
+def _load_cache_classes():
+    global BaseOmniCache, PrefixCopyMeta
+    if BaseOmniCache is None:
+        from omni.accelerators.cache.omni_cache import BaseOmniCache as _BC, PrefixCopyMeta as _PCM
+        BaseOmniCache = _BC
+        PrefixCopyMeta = _PCM
+
+
 def get_nz_dim():
-    #NZ_DIM = 16 for float16/bfloat16, 32 for int8.
-    if model_extra_config.operator_opt_config.enable_c8:
-        return 32
-    return 16
+    enable_c8 = getattr(model_extra_config.operator_opt_config, "enable_c8", False)
+    return 32 if enable_c8 else 16
 
 class AscendAttentionState(Enum):
     PrefillNoCache = 0
@@ -62,6 +72,10 @@ def unified_ascend_attention_with_output(
         value: torch.Tensor,
         output: torch.Tensor,
         layer_name: str,
+        sink_query: Optional[torch.Tensor] = None,
+        sink_key: Optional[torch.Tensor] = None,
+        sink_value: Optional[torch.Tensor] = None,
+        v_head_size: Optional[int] = None,
 ) -> None:
     forward_context: ForwardContext = get_forward_context()
     attn_metadata = forward_context.attn_metadata
@@ -77,7 +91,11 @@ def unified_ascend_attention_with_output(
                       kv_cache,
                       attn_metadata,
                       output,
-                      trace_flag=False)
+                      trace_flag=False,
+                      sink_query=sink_query,
+                      sink_key=sink_key,
+                      sink_value=sink_value,
+                      v_head_size=v_head_size)
     return
 
 
@@ -128,6 +146,9 @@ class AscendMetadata:
     is_pd_seperate_d: bool = False
     kv_index: Optional[torch.Tensor] = None
     mc2_mask: Optional[torch.Tensor] = None
+    prefix_meta: Optional[PrefixCopyMeta] = None
+    omni_cache: Optional[BaseOmniCache] = None
+    additional_metadata: Optional[Dict[str, Any]] = None
 
     @staticmethod
     def advance_step(metadata, positions, block_size, pad_mask, model_layer):
@@ -168,6 +189,7 @@ class AscendAttentionMetadataBuilder(DummyAttentionMetadataBuilder):
                 current_layers_names = kv_cache_group.layer_names
         self.is_spec_metadata = hasattr(self.runner, "drafter") \
             and sorted(self.runner.drafter.attn_layer_names) == sorted(current_layers_names)
+        self.omni_cache = getattr(self.runner, "omni_cache", None)
 
     def generate_activate_mask(self, actual_seqs_num, batch_size):
         if len(self.decode_gear_list) > 1:
@@ -291,6 +313,24 @@ class AscendAttentionMetadataBuilder(DummyAttentionMetadataBuilder):
 
         attn_state = self.runner.attn_state
 
+        prefix_meta: Optional[PrefixCopyMeta] = None
+        kv_transfer_cfg = self.runner.vllm_config.kv_transfer_config
+        if (self.omni_cache is not None
+            and model_extra_config.operator_opt_config.use_omni_cache
+            and kv_transfer_cfg is not None
+            and kv_transfer_cfg.kv_role != "kv_consumer"
+            and attn_state != AscendAttentionState.DecodeOnly):
+            kv_lens = self.runner.input_batch.num_computed_tokens_cpu[:num_reqs]
+            query_lens_list = query_lens.tolist()
+            block_tables_np = self.block_table.get_numpy_array()[:num_reqs]
+            prefix_meta = self.omni_cache.get_prefill_prefix_copy_meta(
+                block_size=self.block_size,
+                kv_lens=kv_lens,
+                query_lens_list=query_lens_list,
+                block_tables=block_tables_np,
+                attn_state=attn_state,
+            )
+
         if graph_pad_size > 0:
             padding = torch.full((graph_pad_size, ),
                                     0,
@@ -364,7 +404,7 @@ class AscendAttentionMetadataBuilder(DummyAttentionMetadataBuilder):
 
         if hasattr(self.runner.model, 'language_model') and hasattr(self.runner.model.language_model, 'model'):
             first_layer_ind = self.runner.model.language_model.model.start_layer
-            Rotary_List = [QwenMRotaryEmbedding, DynamicNTKScalingRotaryEmbedding]
+            Rotary_List = [QwenMRotaryEmbedding, DynamicNTKScalingRotaryEmbedding, MRotaryEmbeddingInterleaved]
             if type(self.runner.model.language_model.model.layers[first_layer_ind].self_attn.rotary_emb) in Rotary_List:
                 cos, sin = None, None
             else:
@@ -393,7 +433,9 @@ class AscendAttentionMetadataBuilder(DummyAttentionMetadataBuilder):
                                        sin=sin,
                                        is_pd_seperate_d=is_pd_seperate_d,
                                        kv_index=kv_index,
-                                       mc2_mask=self.mc2_mask)
+                                       mc2_mask=self.mc2_mask,
+                                       prefix_meta=prefix_meta,
+                                       omni_cache=self.omni_cache)
         return attn_metadata
 
     def build_dummy(self, num_tokens: int, max_pad_size: int = -1) -> AscendMetadata:
@@ -426,7 +468,7 @@ class AscendAttentionMetadataBuilder(DummyAttentionMetadataBuilder):
 
         if hasattr(self.runner.model, 'language_model') and hasattr(self.runner.model.language_model, 'model'):
             first_layer_ind = self.runner.model.language_model.model.start_layer
-            Rotary_List = [QwenMRotaryEmbedding, DynamicNTKScalingRotaryEmbedding]
+            Rotary_List = [QwenMRotaryEmbedding, DynamicNTKScalingRotaryEmbedding, MRotaryEmbeddingInterleaved]
             if type(self.runner.model.language_model.model.layers[first_layer_ind].self_attn.rotary_emb) in Rotary_List:
                 cos, sin = None, None
             else:
@@ -455,7 +497,10 @@ class AscendAttentionMetadataBuilder(DummyAttentionMetadataBuilder):
             cos=cos,
             sin=sin,
             is_pd_seperate_d=is_pd_seperate_d,
-            mc2_mask=self.mc2_mask
+            kv_index=None,
+            mc2_mask=self.mc2_mask,
+            prefix_meta=None,
+            omni_cache=self.omni_cache,
         )
 
     def mark_static_for_attn_metadata(self, attn_metadata):
@@ -534,15 +579,21 @@ class AscendAttentionBackendImpl(AttentionImpl):
         self.kv_stream = kv_stream
 
     def forward(self, *args, **kwargs):
+        # adapted for Gpt-oss
         if self.attn_sinks is not None:
             if self.use_tnd_pa:
                 return self.forward_sink_pa(*args, **kwargs)
             else:
                 return self.forward_sink(*args, **kwargs)
-        if self.use_tnd_pa:
-            return self.forward_pa(*args, **kwargs)
+        # adapted for Pangu 72Bv2 TODO: Refactor the function
+        elif "sink_key" in kwargs:
+            return self.forward_sink_attention(*args, **kwargs)
+        # other
         else:
-            return self.forward_vanilla(*args, **kwargs)
+            if self.use_tnd_pa:
+                return self.forward_pa(*args, **kwargs)
+            else:
+                return self.forward_vanilla(*args, **kwargs)
 
     def forward_sink(
             self,
@@ -711,6 +762,8 @@ class AscendAttentionBackendImpl(AttentionImpl):
             output: Optional[torch.Tensor] = None,
             trace_flag: bool = True,
     ) -> torch.Tensor:
+        # unsupport enable_c8
+        NZ_DIM = 16
         num_tokens = query.shape[0]
         if output is None:
             output = torch.empty(num_tokens,
@@ -826,7 +879,7 @@ class AscendAttentionBackendImpl(AttentionImpl):
                                  device=query.device)
 
         if attn_metadata is None:
-            return output.view(num_tokens, self.hidden_size)
+            return output.view(num_tokens, -1)
 
         if not (layer._k_scale_float == 1.0 and layer._v_scale_float == 1.0):
             raise RuntimeError("layer._k_scale_float and layer._v_scale_float must both be 1.0")
@@ -854,31 +907,57 @@ class AscendAttentionBackendImpl(AttentionImpl):
             v_scale = None
             sparse_mode = 3
             atten_mask = AscendAttentionBackendImpl.SHARE_MASK_TRIL_SPARSE
+        use_omni_cache = model_extra_config.operator_opt_config.use_omni_cache
+        omni_cache = getattr(attn_metadata, "omni_cache", None)
+        block_size = kv_cache[0].shape[-2] if kv_cache[0].numel() > 0 else 128
 
         # update kv cache
         if kv_cache[0].numel() > 0 or kv_cache[1].numel():
-            block_size = kv_cache[0].shape[-2]
             assert block_size == 128, f"{block_size}"
-            if model_extra_config.operator_opt_config.enable_c8:
-                quant_key = torch_npu.npu_quantize(key.view(-1, self.num_kv_heads * self.head_size), k_scale.view(-1), None, torch.qint8, -1, True)
-                quant_value = torch_npu.npu_quantize(value.view(-1, self.num_kv_heads * self.head_size), v_scale.view(-1), None, torch.qint8, -1, True)
-                quant_key = quant_key.view(-1, self.num_kv_heads, self.head_size).contiguous()
-                quant_value = quant_value.view(-1, self.num_kv_heads, self.head_size).contiguous()
-                torch_npu.npu_scatter_pa_kv_cache(
-                    quant_key,
-                    quant_value,
-                    kv_cache[0],
-                    kv_cache[1],
-                    attn_metadata.slot_mapping.int()
-                )   
+            if attn_metadata.attn_state != AscendAttentionState.DecodeOnly and use_omni_cache and omni_cache is not None:
+                kv_states = [
+                    key.view(-1, 1, self.num_kv_heads * self.head_size),
+                    value.view(-1, 1, self.num_kv_heads * self.head_size),
+                ]
+                stream_for_copy = torch.npu.current_stream()
+                kv_event = torch.npu.Event(blocking=False, enable_timing=False)
+                with torch.npu.stream(stream_for_copy):
+                    kv_event.record(stream_for_copy)
+                try:
+                    layer_idx = extract_layer_index(layer.layer_name)
+                except Exception:
+                    layer_idx = 0
+                omni_cache.synchronize_d2h(kv_states, layer_idx, kv_event)
             else:
-                torch_npu.npu_scatter_pa_kv_cache(
-                    key,
-                    value,
-                    kv_cache[0],
-                    kv_cache[1],
-                    attn_metadata.slot_mapping
-                )         
+                if attn_metadata.attn_state == AscendAttentionState.DecodeOnly and use_omni_cache and omni_cache is not None and getattr(attn_metadata, "prefix_meta", None) is not None:
+                    try:
+                        layer_idx = extract_layer_index(layer.layer_name)
+                    except Exception:
+                        layer_idx = 0
+                    omni_cache.synchronize_h2d(
+                        prefix_meta=attn_metadata.prefix_meta,
+                        layer_idx=layer_idx,
+                    )
+                if model_extra_config.operator_opt_config.enable_c8:
+                    quant_key = torch_npu.npu_quantize(key.view(-1, self.num_kv_heads * self.head_size), k_scale.view(-1), None, torch.qint8, -1, True)
+                    quant_value = torch_npu.npu_quantize(value.view(-1, self.num_kv_heads * self.head_size), v_scale.view(-1), None, torch.qint8, -1, True)
+                    quant_key = quant_key.view(-1, self.num_kv_heads, self.head_size).contiguous()
+                    quant_value = quant_value.view(-1, self.num_kv_heads, self.head_size).contiguous()
+                    torch_npu.npu_scatter_pa_kv_cache(
+                        quant_key,
+                        quant_value,
+                        kv_cache[0],
+                        kv_cache[1],
+                        attn_metadata.slot_mapping.int()
+                    )
+                else:
+                    torch_npu.npu_scatter_pa_kv_cache(
+                        key,
+                        value,
+                        kv_cache[0],
+                        kv_cache[1],
+                        attn_metadata.slot_mapping
+                    )
   
 
         if attn_metadata.attn_state == AscendAttentionState.PrefillNoCache and model_extra_config.operator_opt_config.enable_c8:
@@ -988,7 +1067,7 @@ class AscendAttentionBackendImpl(AttentionImpl):
                                  device=query.device)
 
         if attn_metadata is None:
-            return output.view(num_tokens, self.hidden_size)
+            return output.view(num_tokens, -1)
 
         if not (layer._k_scale_float == 1.0 and layer._v_scale_float == 1.0):
             raise RuntimeError("layer._k_scale_float and layer._v_scale_float must both be 1.0")
@@ -1007,38 +1086,64 @@ class AscendAttentionBackendImpl(AttentionImpl):
         key = key.view(-1, self.num_kv_heads, self.head_size)
         value = value.view(-1, self.num_kv_heads, self.head_size)
         value = value.contiguous()
-
+        use_omni_cache = model_extra_config.operator_opt_config.use_omni_cache
         # update kv cache
+        omni_cache = getattr(attn_metadata, "omni_cache", None)
+        stream_for_reshape_and_cache = torch.npu.current_stream()
         if kv_cache[0].numel() > 0 or kv_cache[1].numel():
             self.key_cache, self.value_cache = kv_cache[0], kv_cache[1]
 
             block_size = self.key_cache.shape[1]
 
             if attn_metadata.attn_state != AscendAttentionState.DecodeOnly:
-                # if prefill does not use paged attention,
-                # (1) saving keys and values into kv_cache, and
-                # (2) GQA
-                # can run simultaneously in two streams
-                if model_extra_config.operator_opt_config.enable_c8:
-                    quant_key = torch_npu.npu_quantize(key.view(-1, self.num_kv_heads * self.head_size), k_scale.view(-1), None, torch.qint8, -1, True)
-                    quant_value = torch_npu.npu_quantize(value.view(-1, self.num_kv_heads * self.head_size), v_scale.view(-1), None, torch.qint8, -1, True)
-                    quant_key = quant_key.view(-1, self.num_kv_heads, self.head_size).contiguous()
-                    quant_value = quant_value.view(-1, self.num_kv_heads, self.head_size).contiguous()
-
-                if self.kv_stream is not None and not hasattr(layer, 'quant_method') and attn_metadata.attn_state == AscendAttentionState.PrefillNoCache:
-                    stream_for_reshape_and_cache = self.kv_stream
-                    self.kv_stream.wait_stream(torch.npu.current_stream())
+                if use_omni_cache and omni_cache is not None:
+                    kv_states = [
+                        key.view(-1, 1, self.num_kv_heads * self.head_size),
+                        value.view(-1, 1, self.num_kv_heads * self.head_size),
+                    ]
+                    stream_for_copy = self.kv_stream if (
+                        self.kv_stream is not None
+                        and not hasattr(layer, 'quant_method')
+                        and attn_metadata.attn_state == AscendAttentionState.PrefillNoCache
+                    ) else torch.npu.current_stream()
+                    kv_event = torch.npu.Event(blocking=False, enable_timing=False)
+                    with torch.npu.stream(stream_for_copy):
+                        kv_event.record(stream_for_copy)
+                    try:
+                        layer_idx = extract_layer_index(layer.layer_name)
+                    except Exception:
+                        layer_idx = 0
+                    omni_cache.synchronize_d2h(kv_states, layer_idx, kv_event)
                 else:
-                    stream_for_reshape_and_cache = torch.npu.current_stream()
-                with torch.npu.stream(stream_for_reshape_and_cache):
-                    torch_npu._npu_reshape_and_cache(
-                        key if not model_extra_config.operator_opt_config.enable_c8 else quant_key,
-                        value if not model_extra_config.operator_opt_config.enable_c8 else quant_value,
-                        self.key_cache.view(self.key_cache.shape[0], block_size, self.num_kv_heads, self.head_size),
-                        self.value_cache.view(self.value_cache.shape[0], block_size, self.num_kv_heads, self.head_size),
-                        attn_metadata.slot_mapping.int()
-                    )
+                    if model_extra_config.operator_opt_config.enable_c8:
+                        quant_key = torch_npu.npu_quantize(key.view(-1, self.num_kv_heads * self.head_size), k_scale.view(-1), None, torch.qint8, -1, True)
+                        quant_value = torch_npu.npu_quantize(value.view(-1, self.num_kv_heads * self.head_size), v_scale.view(-1), None, torch.qint8, -1, True)
+                        quant_key = quant_key.view(-1, self.num_kv_heads, self.head_size).contiguous()
+                        quant_value = quant_value.view(-1, self.num_kv_heads, self.head_size).contiguous()
+
+                    if self.kv_stream is not None and not hasattr(layer, 'quant_method') and attn_metadata.attn_state == AscendAttentionState.PrefillNoCache:
+                        stream_for_reshape_and_cache = self.kv_stream
+                        self.kv_stream.wait_stream(torch.npu.current_stream())
+                    else:
+                        stream_for_reshape_and_cache = torch.npu.current_stream()
+                    with torch.npu.stream(stream_for_reshape_and_cache):
+                        torch_npu._npu_reshape_and_cache(
+                            key if not model_extra_config.operator_opt_config.enable_c8 else quant_key,
+                            value if not model_extra_config.operator_opt_config.enable_c8 else quant_value,
+                            self.key_cache.view(self.key_cache.shape[0], block_size, self.num_kv_heads, self.head_size),
+                            self.value_cache.view(self.value_cache.shape[0], block_size, self.num_kv_heads, self.head_size),
+                            attn_metadata.slot_mapping.int()
+                        )
             else:
+                if use_omni_cache and omni_cache is not None and getattr(attn_metadata, "prefix_meta", None) is not None:
+                    try:
+                        layer_idx = extract_layer_index(layer.layer_name)
+                    except Exception:
+                        layer_idx = 0
+                    omni_cache.synchronize_h2d(
+                        prefix_meta=attn_metadata.prefix_meta,
+                        layer_idx=layer_idx,
+                    )
                 if model_extra_config.operator_opt_config.enable_c8:
                     torch_npu.npu_quant_scatter_(self.key_cache, attn_metadata.slot_indices, key.view(-1, 1, self.num_kv_heads * self.head_size), k_scale.view(-1), axis=-2, quant_axis=-1)
                     torch_npu.npu_quant_scatter_(self.value_cache, attn_metadata.slot_indices, value.view(-1, 1, self.num_kv_heads * self.head_size), v_scale.view(-1), axis=-2, quant_axis=-1)
@@ -1055,19 +1160,35 @@ class AscendAttentionBackendImpl(AttentionImpl):
                     raise RuntimeError("attn_metadata must not be None")
 
                 if len(attn_metadata.query_lens_list) == 1:
-                    attn_output = torch_npu.npu_fused_infer_attention_score(
-                        query.unsqueeze(0),
-                        key.unsqueeze(0),
-                        value.unsqueeze(0),
-                        num_heads=self.num_heads,
-                        num_key_value_heads=self.num_kv_heads,
-                        input_layout="BSND",
-                        scale=self.scale,
-                        sparse_mode=3,
-                        actual_seq_lengths=attn_metadata.query_lens_list,
-                        actual_seq_lengths_kv=attn_metadata.seq_lens_list,
-                        atten_mask=AscendAttentionBackendImpl.SHARE_MASK_TRIL_SPARSE,
-                    )[0].view(-1, self.num_heads, self.head_size)
+                    if attn_metadata.additional_metadata != None and attn_metadata.additional_metadata["model_type"] == "hstu_inference_ranking":
+                        attn_output = torch.ops.mxrec.hstu_jagged(
+                            q=query,
+                            k=key,
+                            v=value,
+                            mask=None,
+                            attn_bias=None,
+                            mask_type=0,
+                            max_seq_len=attn_metadata.max_query_len,
+                            silu_scale=1.0 / (self.head_size ** 0.5),
+                            seq_offset=attn_metadata.additional_metadata["query_start"],
+                            num_context=None,
+                            num_target=attn_metadata.additional_metadata["num_candidates"],
+                            target_group_size=1,
+                        ).view(-1, self.num_heads, self.head_size)
+                    else:
+                        attn_output = torch_npu.npu_fused_infer_attention_score(
+                            query.unsqueeze(0),
+                            key.unsqueeze(0),
+                            value.unsqueeze(0),
+                            num_heads=self.num_heads,
+                            num_key_value_heads=self.num_kv_heads,
+                            input_layout="BSND",
+                            scale=self.scale,
+                            sparse_mode=3,
+                            actual_seq_lengths=attn_metadata.query_lens_list,
+                            actual_seq_lengths_kv=attn_metadata.seq_lens_list,
+                            atten_mask=AscendAttentionBackendImpl.SHARE_MASK_TRIL_SPARSE,
+                        )[0].view(-1, self.num_heads, self.head_size)
 
                     output = output.view_as(attn_output)
                     output.copy_(attn_output)
@@ -1111,48 +1232,79 @@ class AscendAttentionBackendImpl(AttentionImpl):
             if stream_for_reshape_and_cache != torch.npu.current_stream():
                 torch.npu.current_stream().wait_stream(stream_for_reshape_and_cache)
         elif attn_metadata.attn_state == AscendAttentionState.DecodeOnly:
-
-            block_num, block_size = self.key_cache.shape[0], self.key_cache.shape[1]
-
-            num_batch = attn_metadata.seq_lens.shape[0]
-            query = query.view(num_batch, -1, self.num_heads * self.head_size)
-            block_tables = attn_metadata.block_tables
-            attn_output = None
-            if self.enable_graph_mode:
-                attn_output, _ = tng.ops.npu_fused_infer_attention_score(
-                    torch.transpose(query.view(num_batch, -1, self.num_heads, self.head_size), 1, 2),
-                    self.key_cache,
-                    self.value_cache,
-                    num_heads=self.num_heads,
-                    num_key_value_heads=self.num_kv_heads,
-                    input_layout="BNSD",
-                    scale=self.scale,
-                    key_antiquant_scale = k_scale.view(1, -1) if model_extra_config.operator_opt_config.enable_c8 else None,
-                    value_antiquant_scale = v_scale.view(1, -1) if model_extra_config.operator_opt_config.enable_c8 else None,
-                    key_antiquant_mode=0,
-                    value_antiquant_mode=0,
-                    actual_seq_lengths_kv=attn_metadata.seq_lens,
-                    block_table=block_tables,
-                    block_size=block_size,
-                    inner_precise=1
+            if attn_metadata.additional_metadata != None and attn_metadata.additional_metadata["model_type"] == "hstu_inference_ranking":
+                attn_output = torch.ops.mxrec.hstu_paged(
+                    q=query,
+                    k=key,
+                    v=value,
+                    k_cache=self.key_cache,
+                    v_cache=self.value_cache,
+                    mask=None,
+                    attn_bias=None,
+                    mask_type=2,
+                    max_seq_len=attn_metadata.max_query_len,
+                    max_seq_len_k=attn_metadata.additional_metadata["max_seq_len_k"],
+                    silu_scale=1.0 / attn_metadata.max_query_len,
+                    seq_offset=attn_metadata.additional_metadata["query_start"],   
+                    seq_offset_k=attn_metadata.additional_metadata["seq_offset_k"],
+                    seq_offset_t=attn_metadata.additional_metadata["seq_offset_t"],
+                    page_offsets=attn_metadata.additional_metadata["page_offsets"], 
+                    page_ids=attn_metadata.additional_metadata["page_ids"], 
+                    last_page_len=attn_metadata.additional_metadata["last_page_len"],
+                    num_target=attn_metadata.query_lens
                 )
             else:
-                attn_output, _ = torch_npu.npu_fused_infer_attention_score(
-                    query,
-                    self.key_cache,
-                    self.value_cache,
-                    num_heads=self.num_heads,
-                    num_key_value_heads=self.num_kv_heads,
-                    input_layout="BSH",
-                    scale=self.scale,
-                    key_antiquant_scale = k_scale.view(1, -1) if model_extra_config.operator_opt_config.enable_c8 else None,
-                    value_antiquant_scale = v_scale.view(1, -1) if model_extra_config.operator_opt_config.enable_c8 else None,
-                    key_antiquant_mode=0,
-                    value_antiquant_mode=0,
-                    actual_seq_lengths_kv=attn_metadata.seq_lens,
-                    block_table=block_tables,
-                    block_size=block_size,
-                )
+                if model_extra_config.operator_opt_config.use_omni_cache and omni_cache is not None and attn_metadata.prefix_meta is not None:
+                    try:
+                        layer_idx = extract_layer_index(layer.layer_name)
+                    except Exception:
+                        layer_idx = 0
+                    omni_cache.synchronize_h2d(
+                        prefix_meta=attn_metadata.prefix_meta,
+                        layer_idx=layer_idx,
+                    )
+
+                block_num, block_size = self.key_cache.shape[0], self.key_cache.shape[1]
+
+                num_batch = attn_metadata.seq_lens.shape[0]
+                query = query.view(num_batch, -1, self.num_heads * self.head_size)
+                block_tables = attn_metadata.block_tables
+                attn_output = None
+                if self.enable_graph_mode:
+                    attn_output, _ = tng.ops.npu_fused_infer_attention_score(
+                        torch.transpose(query.view(num_batch, -1, self.num_heads, self.head_size), 1, 2),
+                        self.key_cache,
+                        self.value_cache,
+                        num_heads=self.num_heads,
+                        num_key_value_heads=self.num_kv_heads,
+                        input_layout="BNSD",
+                        scale=self.scale,
+                        key_antiquant_scale = k_scale.view(1, -1) if model_extra_config.operator_opt_config.enable_c8 else None,
+                        value_antiquant_scale = v_scale.view(1, -1) if model_extra_config.operator_opt_config.enable_c8 else None,
+                        key_antiquant_mode=0,
+                        value_antiquant_mode=0,
+                        actual_seq_lengths_kv=attn_metadata.seq_lens,
+                        block_table=block_tables,
+                        block_size=block_size,
+                        inner_precise=1
+                    )
+                else:
+                    attn_output, _ = torch_npu.npu_fused_infer_attention_score(
+                        query,
+                        self.key_cache,
+                        self.value_cache,
+                        num_heads=self.num_heads,
+                        num_key_value_heads=self.num_kv_heads,
+                        input_layout="BSH",
+                        scale=self.scale,
+                        key_antiquant_scale = k_scale.view(1, -1) if model_extra_config.operator_opt_config.enable_c8 else None,
+                        value_antiquant_scale = v_scale.view(1, -1) if model_extra_config.operator_opt_config.enable_c8 else None,
+                        key_antiquant_mode=0,
+                        value_antiquant_mode=0,
+                        actual_seq_lengths_kv=attn_metadata.seq_lens,
+                        block_table=block_tables,
+                        block_size=block_size,
+                    )
 
             output = output.view_as(attn_output)
             output.copy_(attn_output)
@@ -1183,8 +1335,144 @@ class AscendAttentionBackendImpl(AttentionImpl):
             output.copy_(attn_output)
             
         return output.view(num_tokens, self.hidden_size)
+    
+    def forward_sink_attention(
+            self,
+            layer: AttentionLayer,
+            query: torch.Tensor,
+            key: torch.Tensor,
+            value: torch.Tensor,
+            kv_cache: Tuple,
+            attn_metadata: AscendMetadata,
+            output: Optional[torch.Tensor] = None,
+            trace_flag: bool = True,
+            sink_pad_params: Optional[dict] = None,
+            sink_query: Optional[torch.Tensor] = None,
+            sink_key: Optional[torch.Tensor] = None,
+            sink_value: Optional[torch.Tensor] = None,
+            v_head_size: Optional[int] = None,
+    ) -> torch.Tensor:
+        assert sink_key is not None, "sink_key must be provided"
+        NZ_DIM = get_nz_dim()
+        num_tokens = query.shape[0]
+        if v_head_size == None:
+            v_head_size = self.head_size
+        if output is None:
+            output = torch.empty(num_tokens,
+                                 self.num_heads,
+                                 v_head_size,
+                                 dtype=query.dtype,
+                                 device=query.device)
 
+        if attn_metadata is None:
+            return output.view(num_tokens, -1)
 
+        if not (layer._k_scale_float == 1.0 and layer._v_scale_float == 1.0):
+            raise RuntimeError("layer._k_scale_float and layer._v_scale_float must both be 1.0")
+        
+        if self.attn_type != AttentionType.DECODER:
+            raise NotImplementedError("Encoder self-attention and "
+                                        "encoder/decoder cross-attention "
+                                        "are not implemented for "
+                                        "PallasAttentionBackendImpl")
+        
+        # View q k v to TND.
+        query = query.view(-1, self.num_heads, self.head_size).contiguous()
+        key = key.view(-1, self.num_kv_heads, self.head_size).contiguous()
+        value = value.view(-1, self.num_kv_heads, v_head_size).contiguous()
+
+        # Update kv cache
+        if kv_cache[0].numel() > 0 or kv_cache[1].numel() > 0:
+            self.key_cache, self.value_cache = kv_cache[0], kv_cache[1]
+            block_size = kv_cache[0].shape[-2]
+            assert block_size == 128, f"Expected block_size=128, got {block_size}"
+            torch_npu.npu_scatter_pa_kv_cache(
+                key,
+                value,
+                kv_cache[0],
+                kv_cache[1],
+                attn_metadata.slot_mapping
+            )         
+
+        # Store sink kv in block 0 (kv cache starts from block 1 and slots 128)
+        if attn_metadata.attn_state == AscendAttentionState.PrefillNoCache:
+            slots = torch.arange(0, 128, device=sink_key.device, dtype=torch.int32)
+            torch_npu.npu_scatter_pa_kv_cache(
+                sink_key,
+                sink_value,
+                kv_cache[0],
+                kv_cache[1],
+                slots
+            )        
+
+        block_size = self.value_cache.shape[-2]
+        num_batch = attn_metadata.query_lens.shape[0]
+        
+        # Sink stored in block 0, so pad block_tables with 0 at the beginning
+        if sink_pad_params is None:
+            block_tables = F.pad(attn_metadata.block_tables, (1, 0, 0, 0), value=0)
+            actual_seq_lengths_kv = attn_metadata.seq_lens + 128
+        else:
+            block_tables = sink_pad_params['sink_block_tables']
+            actual_seq_lengths_kv = sink_pad_params['sink_actual_seq_lengths_kv']
+
+        if self.enable_graph_mode and attn_metadata.attn_state == AscendAttentionState.DecodeOnly:
+            attn_output = tng.ops.npu_fused_infer_attention_score_v2(
+                torch.transpose(query.view(num_batch, -1, self.num_heads, self.head_size), 1, 2),
+                kv_cache[0].view(-1, self.num_kv_heads, self.head_size // NZ_DIM, block_size, NZ_DIM),
+                kv_cache[1].view(-1, self.num_kv_heads, v_head_size // NZ_DIM, block_size, NZ_DIM),
+                num_query_heads=self.num_heads,
+                num_key_value_heads=self.num_kv_heads,
+                input_layout="BNSD",
+                softmax_scale=self.scale,
+                block_table=block_tables,
+                block_size=block_size,
+                sparse_mode=3,
+                atten_mask=AscendAttentionBackendImpl.SHARE_MASK_TRIL_SPARSE,
+                actual_seq_kvlen=actual_seq_lengths_kv,
+                inner_precise=1
+            )[0]
+            attn_output = attn_output[:, :, :, :v_head_size]
+        # TODO: ChunkedPrefill
+        elif self.is_hybrid_chunked_prefill_graph_mode and attn_metadata.attn_state == AscendAttentionState.ChunkedPrefill:
+            attn_output =tng.ops.npu_fused_infer_attention_score_v2(
+                query,
+                kv_cache[0].view(-1, self.num_kv_heads, self.head_size // NZ_DIM, block_size, NZ_DIM),
+                kv_cache[1].view(-1, self.num_kv_heads, v_head_size // NZ_DIM, block_size, NZ_DIM),
+                num_query_heads=self.num_heads,
+                num_key_value_heads=self.num_kv_heads,
+                input_layout="TND",
+                softmax_scale=self.scale,
+                block_table=block_tables,
+                block_size=block_size,
+                sparse_mode=3,
+                atten_mask=AscendAttentionBackendImpl.SHARE_MASK_TRIL_SPARSE,
+                actual_seq_qlen=attn_metadata.query_lens.cumsum(dim=0),
+                actual_seq_kvlen=actual_seq_lengths_kv,
+            )[0]
+        else:
+            atten_mask = ~torch.tril(torch.ones((2048, 2048), device='npu', dtype=torch.bool))
+            attn_output = torch_npu.npu_fused_infer_attention_score_v2(
+                query,
+                kv_cache[0].view(-1, self.num_kv_heads, self.head_size // NZ_DIM, block_size, NZ_DIM),
+                kv_cache[1].view(-1, self.num_kv_heads, v_head_size // NZ_DIM, block_size, NZ_DIM),
+                num_query_heads=self.num_heads,
+                num_key_value_heads=self.num_kv_heads,
+                input_layout="TND",
+                softmax_scale=self.scale,
+                block_table=block_tables,
+                block_size=block_size,
+                sparse_mode=3,
+                atten_mask=atten_mask,
+                actual_seq_qlen=attn_metadata.query_lens.cumsum(dim=0),
+                actual_seq_kvlen=actual_seq_lengths_kv,
+            )[0]
+
+        output = output.view_as(attn_output)
+        output.copy_(attn_output)
+    
+        return output.view(num_tokens, -1)
+        
 class AscendAttentionBackend(AttentionBackend):
     accept_output_buffer: bool = True
 
@@ -1214,12 +1502,25 @@ class AscendAttentionBackend(AttentionBackend):
             block_size: int,
             num_kv_heads: int,
             head_size: int,
+            v_head_size: int = None
     ) -> Tuple[int, ...]:
-        if model_extra_config.operator_opt_config.use_tnd_pa:
-            NZ_DIM = get_nz_dim()
-            return (2, num_blocks, num_kv_heads * head_size // NZ_DIM, block_size, NZ_DIM)
+        if v_head_size is None:
+            if model_extra_config.operator_opt_config.use_tnd_pa:
+                NZ_DIM = get_nz_dim()
+                return (2, num_blocks, num_kv_heads * head_size // NZ_DIM, block_size, NZ_DIM)
+            else:
+                return (2, num_blocks, block_size, num_kv_heads * head_size)
+        # adapted for Pangu 72Bv2, for different K and V head sizes
         else:
-            return (2, num_blocks, block_size, num_kv_heads * head_size)
+            if model_extra_config.operator_opt_config.use_tnd_pa:
+                NZ_DIM = get_nz_dim()
+                k_cache_shape = (num_blocks, num_kv_heads * head_size // NZ_DIM, block_size, NZ_DIM)
+                v_cache_shape = (num_blocks, num_kv_heads * v_head_size // NZ_DIM, block_size, NZ_DIM)
+                return (k_cache_shape, v_cache_shape)
+            else:
+                k_cache_shape = (num_blocks, block_size, num_kv_heads * head_size)
+                v_cache_shape = (num_blocks, block_size, num_kv_heads * v_head_size)
+                return (k_cache_shape, v_cache_shape)
 
     @staticmethod
     def swap_blocks(
@@ -1256,9 +1557,28 @@ class AscendAttentionBackend(AttentionBackend):
     tuple[torch.Tensor, ...]:
         # KVCache needs to store the shape of the reduced dimension [num_blocks, block_size, 1, kv_lora_rank] [num_blocks, block_size, 1, rope_dim]
         # The shape of the augmented dimension is [num_blocks, block_size, head_num, head_dim]
-        layer_kv_caches = torch.zeros(kv_cache_shape,
-                                      dtype=dtype if not model_extra_config.operator_opt_config.enable_c8 else torch.int8,
-                                      device=device)
-        if not int(os.getenv("NO_NPU_MOCK", "0")) and device != "cpu":
-            torch_npu.npu_format_cast(layer_kv_caches, 2)
-        return (layer_kv_caches[0], layer_kv_caches[1])
+        
+        # adapted for Pangu 72Bv2,  for different K and V head sizes
+        if isinstance(kv_cache_shape, tuple) and len(kv_cache_shape) == 2 and isinstance(kv_cache_shape[0], tuple):
+            k_cache_shape, v_cache_shape = kv_cache_shape
+            layer_k_cache = torch.zeros(k_cache_shape,
+                                        dtype=dtype,
+                                        device=device)
+            layer_v_cache = torch.zeros(v_cache_shape,
+                                        dtype=dtype,
+                                        device=device)
+            if not int(os.getenv("NO_NPU_MOCK", "0")) and device != "cpu":
+                layer_k_cache = torch_npu.npu_format_cast(layer_k_cache, 2)
+                layer_v_cache = torch_npu.npu_format_cast(layer_v_cache, 2)
+            
+            return (layer_k_cache, layer_v_cache)
+        else:
+            # Original implementation for same K and V head sizes
+            layer_kv_caches = torch.zeros(
+                kv_cache_shape,
+                dtype=dtype if not getattr(model_extra_config.operator_opt_config, "enable_c8", False) else torch.int8,
+                device=device,
+            )
+            if not int(os.getenv("NO_NPU_MOCK", "0")) and device != "cpu":
+                torch_npu.npu_format_cast(layer_kv_caches, 2)
+            return (layer_kv_caches[0], layer_kv_caches[1])
