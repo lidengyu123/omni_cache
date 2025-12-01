@@ -107,6 +107,17 @@
         "n_shared_experts": null,
         "moe_intermediate_size": 768
     },
+    "qwen3_480b":{
+        "model_type": "qwen3_moe",
+        "hidden_size": 6144,
+        "num_attention_heads": 96,
+        "max_position_embeddings": 262144,
+        "vocab_size": 151936,
+        "intermediate_size": 8192,
+        "n_routed_experts": null,
+        "n_shared_experts": null,
+        "moe_intermediate_size": 2560
+    },
     "longcat-flash":{
         "model_type": null,
         "hidden_size": 6144,
@@ -159,5 +170,16 @@
         "n_routed_experts": null,
         "n_shared_experts": null,
         "moe_intermediate_size": null
+    },
+    "pangu_pro_moe_v2":{
+        "model_type": "PanguProMoE",
+        "hidden_size": 4608,
+        "num_attention_heads": 64,
+        "max_position_embeddings": 131072,
+        "vocab_size": 153600,
+        "intermediate_size": 10240,
+        "n_routed_experts": null,
+        "n_shared_experts": null,
+        "moe_intermediate_size": 1280
     }
 }

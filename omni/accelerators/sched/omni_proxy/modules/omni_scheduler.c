@@ -534,8 +534,7 @@ static void update_prefill_weights(omni_req_group_t *group)
             max_prompt_tokens = req->metrics.prompt_num_tokens;
         }
 
-        ngx_msec_t waited = ngx_current_msec - req->metrics.time_received;
-
+        ngx_msec_t waited = ngx_current_msec - TIMEVAL_TO_MSEC(req->metrics.time_received);
         if (max_wait_time < waited)
         {
             max_wait_time = waited;
@@ -555,8 +554,8 @@ static void update_prefill_weights(omni_req_group_t *group)
             continue;
         }
         omni_req_t *req = omni_info_to_req(info);
-        ngx_msec_t waited = ngx_current_msec - req->metrics.time_received;
 
+        ngx_msec_t waited = ngx_current_msec - TIMEVAL_TO_MSEC(req->metrics.time_received);
         double token_weight = (double)(max_prompt_tokens - req->metrics.prompt_num_tokens) / max_prompt_tokens;
         double time_weight = (double)waited / max_wait_time;
 
@@ -658,7 +657,7 @@ void omni_proxy_schedule_prefill(omni_global_state_t *gs, ngx_http_omni_loc_conf
                 ngx_msec_t delta_ms = algo_estimated_time - now_ms;
 
                 struct timeval est_tv;
-                gettimeofday(&est_tv, NULL);
+                omni_get_current_time(&est_tv);
                 est_tv.tv_sec += delta_ms / 1000;
                 est_tv.tv_usec += (delta_ms % 1000) * 1000;
                 if (est_tv.tv_usec >= 1000000)
@@ -698,7 +697,7 @@ void omni_proxy_schedule_prefill(omni_global_state_t *gs, ngx_http_omni_loc_conf
                     continue;
                 }
                 cnt++;
-                uint32_t m = req->match_depths[j];
+                uint32_t m = req->prefill_match_depths[j];
 
                 uint32_t load_tokens = gs->prefill_states[j].num_tokens;
                 uint32_t running = gs->prefill_states[j].num_running;
@@ -721,7 +720,7 @@ void omni_proxy_schedule_prefill(omni_global_state_t *gs, ngx_http_omni_loc_conf
             {
                 selected = best_idx;
                 ngx_log_error(NGX_LOG_INFO, ngx_cycle->log, 0, "[Prefill-%d] Prefix cache hit on: %d with match_depth %d",
-                              req->slot_index, selected, req->match_depths[selected]);
+                              req->slot_index, selected, req->prefill_match_depths[selected]);
             } else {
                 uint32_t least_load = UINT32_MAX;
                 for (uint32_t m = gs->last_selected_prefill, cnt = 0;
@@ -776,10 +775,9 @@ void omni_proxy_schedule_prefill(omni_global_state_t *gs, ngx_http_omni_loc_conf
 
         omni_global_phase_change_to(req, PHASE_PREFILL_WAITING_SCHEDULE, PHASE_PREFILL_SCHEDULED);
         req->has_prefill_sched = true;
-
-        req->metrics.time_prefill_scheduled = ngx_current_msec;
         struct timeval tv;
-        gettimeofday(&tv, NULL);
+        omni_get_current_time(&tv);
+        req->metrics.time_prefill_scheduled = tv;
         ngx_log_error(NGX_LOG_INFO, ngx_cycle->log, 0,
                             "<<<Action: Enter state P scheduled; Timestamp:%d.%06d; RequestID:%s", tv.tv_sec, tv.tv_usec, req->request_id);
 
@@ -812,6 +810,37 @@ void omni_proxy_schedule_decode(omni_global_state_t *gs, ngx_http_omni_loc_conf_
         uint32_t least_load = UINT32_MAX;
         uint32_t selected = rand() % gs->num_decode_endpoints;
         uint32_t cnt = 0;
+
+        uint32_t best_match = 0;
+        uint32_t best_load_tokens = UINT32_MAX;
+        uint32_t best_running = UINT32_MAX;
+        uint32_t best_idx = UINT32_MAX;
+
+        for (uint32_t j = 0; j < MAX_DECODE_UPSTREAMS && cnt < gs->num_decode_endpoints; j++)
+        {
+            if (gs->decode_states[j].comm.status != STATUS_ENABLE){
+                continue;
+            }
+            cnt++;
+            uint32_t m = req->decode_match_depths[j];
+
+            uint32_t load_tokens = gs->decode_states[j].num_tokens;
+            uint32_t running = gs->decode_states[j].num_running;
+            if (load_tokens > olcf->max_batch_num_token || running > olcf->decode_max_num_seqs)
+            {
+                continue;
+            }
+            if (m > best_match ||
+                (m == best_match && load_tokens < best_load_tokens) ||
+                (m == best_match && load_tokens == best_load_tokens && running < best_running))
+            {
+                best_match = m;
+                best_load_tokens = load_tokens;
+                best_running = running;
+                best_idx = j;
+            }
+        }
+
         for (int m = gs->last_selected_decode;
             m < MAX_DECODE_UPSTREAMS + gs->last_selected_decode && cnt < gs->num_decode_endpoints; m++) {
             int j = m % MAX_DECODE_UPSTREAMS;
@@ -843,9 +872,10 @@ void omni_proxy_schedule_decode(omni_global_state_t *gs, ngx_http_omni_loc_conf_
         omni_global_phase_change_to(req, PHASE_DECODE_WAITING_SCHEDULE, PHASE_DECODE_SCHEDULED);
         req->has_decode_sched = true;
 
-        req->metrics.time_decode_scheduled = ngx_current_msec;
         struct timeval tv;
-        gettimeofday(&tv, NULL);
+        omni_get_current_time(&tv);
+        req->metrics.time_decode_scheduled = tv;
+
         ngx_log_error(NGX_LOG_INFO, ngx_cycle->log, 0,
                             "<<<Action: Enter state D scheduled; Timestamp:%d.%06d; RequestID:%s", tv.tv_sec, tv.tv_usec, req->request_id);
 

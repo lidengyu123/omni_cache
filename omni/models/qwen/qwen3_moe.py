@@ -23,6 +23,7 @@
 """Inference-only Qwen3MoE model compatible with HuggingFace weights."""
 from collections.abc import Iterable
 from typing import Any, Optional, Union, List, Tuple
+import os
 
 import torch
 import torch_npu
@@ -64,13 +65,13 @@ from omni.layers.linear import (RowParallelFlashCommLinear,
                                               QKVParallelFlashCommLinear)
 from omni.layers.rotary_embedding import get_rope
 from omni.layers.attention.backend.attention import AscendAttentionState
+from omni.layers.attention.layer import attention_init_c8
 
 from omni.layers.utils import ConditionalTNGScope
 from omni.models.config_loader.loader import model_extra_config
 from omni.adaptors.vllm.utils import get_attr_by_names
-
-if model_extra_config.task_config.enable_omni_placement:
-    from omni_placement.omni_planner import OmniPlanner
+from omni.adaptors.vllm.compilation.compile_config import NPUCompilationConfig
+from omni.layers.attention.layer import attention_init_c8
 
 logger = init_logger(__name__)
 SEQ_SPLIT_LENGTH = 4096
@@ -81,25 +82,12 @@ class Qwen3MoeSparseMoeBlock(nn.Module):
         self,
         config: PretrainedConfig,
         quant_config: Optional[QuantizationConfig] = None,
+        compilation_config: Optional[NPUCompilationConfig] = None,
         prefix: str = "",
     ):
         super().__init__()
 
         self.n_routed_experts = config.num_experts
-        self.moe_prefix = f"{prefix}.experts"
-        self.planner = None
-        self.moe_layer_idx = None
-        self.expert_mapping = None
-        self.first_k_dense_replace = 0
-        self.redundancy_shared_expert_num = model_extra_config.parall_config.redundancy_shared_expert_num
-        if model_extra_config.task_config.enable_omni_placement:
-            self.planner = OmniPlanner(device="npu",
-                                       rank=get_world_group().rank_in_group,
-                                       world_size=get_world_group().world_size,
-                                       num_experts=self.n_routed_experts,
-                                       num_redundancy_shared_expert_rank=self.redundancy_shared_expert_num)
-            self.moe_layer_idx = OmniPlanner.get_deepseek_v3_moe_layer_idx(self.moe_prefix, first_k_dense_replace=self.first_k_dense_replace)
-            self.expert_mapping = self.planner.expert_mapping_on_current_layer(self.moe_layer_idx)
         self.experts = FusedMoE(num_experts=self.n_routed_experts,
                                 top_k=config.num_experts_per_tok,
                                 hidden_size=config.hidden_size,
@@ -107,10 +95,7 @@ class Qwen3MoeSparseMoeBlock(nn.Module):
                                 renormalize=config.norm_topk_prob,
                                 quant_config=quant_config,
                                 prefix=f"{prefix}.experts",
-                                planner=self.planner,
-                                moe_layer_idx=self.moe_layer_idx,
-                                expert_mapping=self.expert_mapping,
-                                first_k_dense_replace=self.first_k_dense_replace)
+                                compilation_config=compilation_config)
 
         self.gate = ReplicatedLinear(config.hidden_size,
                                      self.n_routed_experts,
@@ -130,7 +115,11 @@ class Qwen3MoeSparseMoeBlock(nn.Module):
                                            is_prefill=is_prefill)
         final_hidden_states = final_hidden_states
 
-        return final_hidden_states.view(orig_shape)
+        if is_prefill or \
+            model_extra_config.operator_opt_config.decode_moe_dispatch_combine or \
+            model_extra_config.operator_opt_config.decode_flash_comm_1:
+            return final_hidden_states.view(orig_shape)
+        return final_hidden_states
 
 
 class Qwen3MoeAttention(nn.Module):
@@ -212,14 +201,28 @@ class Qwen3MoeAttention(nn.Module):
             base=rope_theta,
             rope_scaling=rope_scaling,
         )
-        self.attn = Attention(
-            self.num_heads,
-            self.head_dim,
-            self.scaling,
-            num_kv_heads=self.num_kv_heads,
-            cache_config=cache_config,
-            quant_config=quant_config,
-            prefix=f"{prefix}.attn")
+        if model_extra_config.operator_opt_config.enable_c8:
+            Attention.__init__ = attention_init_c8
+            self.attn = Attention(
+                self.num_heads,
+                self.head_dim,
+                self.scaling,
+                num_kv_heads=self.num_kv_heads,
+                cache_config=cache_config,
+                quant_config=quant_config,
+                prefix=f"{prefix}.attn",
+                total_num_kv_heads=self.total_num_kv_heads
+            )
+        else:
+            self.attn = Attention(
+                self.num_heads,
+                self.head_dim,
+                self.scaling,
+                num_kv_heads=self.num_kv_heads,
+                cache_config=cache_config,
+                quant_config=quant_config,
+                prefix=f"{prefix}.attn"
+            )
         
         self.q_norm = RMSNorm(self.head_dim, eps=rms_norm_eps)
         self.k_norm = RMSNorm(self.head_dim, eps=rms_norm_eps)
@@ -229,10 +232,15 @@ class Qwen3MoeAttention(nn.Module):
         positions: torch.Tensor,
         hidden_states: torch.Tensor,
         kv_cache: Tuple[torch.Tensor, torch.Tensor],
-        attn_metadata: AttentionMetadata,
+        attn_metadata: AttentionMetadata
     ) -> torch.Tensor:
-        is_prefill = attn_metadata is None or not attn_metadata.is_pd_seperate_d
-        qkv, _ = self.qkv_proj(hidden_states, x_transform='AG', is_prefill = is_prefill)
+        is_prefill = os.environ.get("ROLE", "") == "prefill"
+        if is_prefill or \
+            model_extra_config.operator_opt_config.decode_moe_dispatch_combine or \
+            model_extra_config.operator_opt_config.decode_flash_comm_1:
+            qkv, _ = self.qkv_proj(hidden_states, x_transform='AG', is_prefill = is_prefill)
+        else:
+            qkv, _ = self.qkv_proj(hidden_states, is_prefill = is_prefill)
         q, k, v = qkv.split([self.q_size, self.kv_size, self.kv_size], dim=-1)
 
         q_by_head = q.view(*q.shape[:-1], q.shape[-1] // self.head_dim,
@@ -275,7 +283,12 @@ class Qwen3MoeAttention(nn.Module):
             ).transpose(0, 1).contiguous().view(local_s, -1)
             output,_ = self.o_proj.forward(attn_output)
         else:
-            output, _ = self.o_proj(attn_output, reduce_type="RS")
+            if is_prefill or \
+                model_extra_config.operator_opt_config.decode_moe_dispatch_combine or \
+                model_extra_config.operator_opt_config.decode_flash_comm_1:
+                output, _ = self.o_proj(attn_output, reduce_type="RS")
+            else:
+                output, _ = self.o_proj(attn_output, reduce_type="AR")
         return output
 
 
@@ -286,6 +299,7 @@ class Qwen3MoeDecoderLayer(nn.Module):
         config: PretrainedConfig,
         cache_config: Optional[CacheConfig] = None,
         quant_config: Optional[QuantizationConfig] = None,
+        compilation_config: Optional[NPUCompilationConfig] = None,
         prefix: str = "",
     ) -> None:
         super().__init__()
@@ -319,6 +333,7 @@ class Qwen3MoeDecoderLayer(nn.Module):
             (layer_idx + 1) % config.decoder_sparse_step == 0):
             self.mlp = Qwen3MoeSparseMoeBlock(config=config,
                                               quant_config=quant_config,
+                                              compilation_config=compilation_config,
                                               prefix=f"{prefix}.mlp")
         else:
             raise NotImplementedError("Qwen3MoeMLP not implemented")
@@ -337,31 +352,30 @@ class Qwen3MoeDecoderLayer(nn.Module):
     ) -> torch.Tensor:
         if isinstance(attn_metadata, dict):
             attn_metadata = attn_metadata[self.layer_name]
+        is_prefill = attn_metadata is None or not attn_metadata.is_pd_seperate_d
         # Self Attention
         if residual is None:
             residual = hidden_states
-            if model_extra_config.operator_opt_config.use_prefetch:
-                QKV_PREFETCH_SIZE = model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024
-                torch_npu.npu_prefetch(self.self_attn.qkv_proj.weight, residual , QKV_PREFETCH_SIZE)
             hidden_states = self.input_layernorm(hidden_states)
         else:
             hidden_states, residual = self.input_layernorm(
                 hidden_states, residual)
+
+        if model_extra_config.operator_opt_config.use_prefetch and not is_prefill:
+            torch_npu.npu_prefetch(self.self_attn.qkv_proj.weight, hidden_states, model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024)
+            torch_npu.npu_prefetch(self.self_attn.o_proj.weight, hidden_states, model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024)
+
         hidden_states = self.self_attn(
             positions=positions,
             hidden_states=hidden_states,
             kv_cache=kv_cache,
-            attn_metadata=attn_metadata,
+            attn_metadata=attn_metadata
         )
 
         # Fully Connected
         hidden_states, residual = self.post_attention_layernorm(
             hidden_states, residual)
-        forward_context: ForwardContext = get_forward_context()
-        attn_metadata = forward_context.attn_metadata
-        if isinstance(attn_metadata, dict):
-            attn_metadata = attn_metadata[next(iter(attn_metadata))]
-        is_prefill = attn_metadata is None or not attn_metadata.is_pd_seperate_d
+    
         if is_prefill and model_extra_config.operator_opt_config.enable_mlp_seq_split:
             local_length = hidden_states.shape[0]
             reduce_length = torch.tensor(local_length, dtype=torch.int64, device="npu")
@@ -388,16 +402,18 @@ class Qwen3MoeModel(nn.Module):
                  config: PretrainedConfig,
                  cache_config: Optional[CacheConfig] = None,
                  quant_config: Optional[QuantizationConfig] = None,
+                 compilation_config: Optional[NPUCompilationConfig] = None,
                  prefix: str = ""):
         super().__init__()
 
         config = config
         cache_config = cache_config
-        quant_config = quant_config
 
+        self.quant_config = quant_config
         self.padding_idx = config.pad_token_id
         self.vocab_size = config.vocab_size
         self.config = config
+        self.quant_config = quant_config
         self.embed_tokens = VocabParallelEmbedding(
             config.vocab_size,
             config.hidden_size,
@@ -408,6 +424,7 @@ class Qwen3MoeModel(nn.Module):
             lambda prefix: Qwen3MoeDecoderLayer(config=config,
                                                 cache_config=cache_config,
                                                 quant_config=quant_config,
+                                                compilation_config=compilation_config,
                                                 prefix=prefix),
             prefix=f"{prefix}.layers",
         )
@@ -428,7 +445,7 @@ class Qwen3MoeModel(nn.Module):
         tp_size = get_tp_group().world_size
         tp_rank = get_tp_group().rank_in_group
 
-        assert x.shape[0] % tp_size == 0, f"x can't be divided along tp_size {tp_size}!"
+        assert x.shape[0] % tp_size == 0, f"x {x.shape[0]} can't be divided along tp_size {tp_size}!"
         slice_size = x.shape[0] // tp_size
         x_slice = x[tp_rank * slice_size: (tp_rank + 1) * slice_size]
 
@@ -454,10 +471,13 @@ class Qwen3MoeModel(nn.Module):
             hidden_states = intermediate_tensors["hidden_states"]
             residual = intermediate_tensors["residual"]
 
-        # 采用FlashComm1.0, 通过slice使用hidden_states转为DP
         aux_hidden_states = []
-        hidden_states = self.get_tp_slice(hidden_states)
-
+        is_prefill = os.environ.get("ROLE", "") == "prefill"
+        if is_prefill or \
+            model_extra_config.operator_opt_config.decode_moe_dispatch_combine or \
+            model_extra_config.operator_opt_config.decode_flash_comm_1:
+            # 采用FlashComm1.0, 通过slice使用hidden_states转为DP
+            hidden_states = self.get_tp_slice(hidden_states)
         for i in range(self.start_layer, self.end_layer):
             if i in self.aux_hidden_state_layers:
                 aux_hidden_states.append(hidden_states + residual)
@@ -466,18 +486,24 @@ class Qwen3MoeModel(nn.Module):
                                             hidden_states,
                                             residual,
                                             kv_caches[i] if kv_caches is not None else None,
-                                            attn_metadata)
+                                            attn_metadata
+                                            )
 
         if not get_pp_group().is_last_rank:
             return IntermediateTensors({
                 "hidden_states": hidden_states,
                 "residual": residual
             })
-        hidden_states, _ = self.norm(hidden_states, residual, y_transform='AG')
+        if is_prefill or \
+            model_extra_config.operator_opt_config.decode_moe_dispatch_combine or \
+            model_extra_config.operator_opt_config.decode_flash_comm_1:
+            hidden_states, _ = self.norm(hidden_states, residual, y_transform='AG')
+        else:
+            hidden_states, _ = self.norm(hidden_states, residual)
         if len(aux_hidden_states) > 0:
             return aux_hidden_states, hidden_states
         return hidden_states
-
+    
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         stacked_params_mapping = [
             # (param_name, shard_name, shard_id)
@@ -494,21 +520,42 @@ class Qwen3MoeModel(nn.Module):
             ckpt_up_proj_name="up_proj",
             num_experts=self.config.num_experts)
 
+        kv_scale_mapping = {
+            "k_scale",
+            "v_scale",
+            "kv_cache_scale",
+        }
+
         params_dict = dict(self.named_parameters())
         loaded_params: set[str] = set()
+
+        # Pre-compute MTP layer prefixex to skip
+        num_mtp_layers = getattr(self.config, "num_nextn_predict_layers", 0)
+        mtp_prefix = []
+        if self.config.architectures[0] == "Qwen3MoeForCausalLM" and num_mtp_layers > 0:
+            mtp_prefix = [f"layers.{self.config.num_hidden_layers+layer_idx}" 
+                            for layer_idx in range(num_mtp_layers)]
+
         for name, loaded_weight in weights:
-            ### The weight_scale often has shape (n,1)
+            # Skip MTP layers
+            if mtp_prefix and name.startswith(tuple(mtp_prefix)):
+                continue
+
+            # The weight_scale often has shape (n,1)
             if 'weight_scale' in name:
                 loaded_weight = loaded_weight.view(-1)
-
-            num_mtp_layers = getattr(self.config, "num_nextn_predict_layers", 0)
-
-            if self.config.architectures[0] == "Qwen3MoeForCausalLM" and num_mtp_layers > 0:
-                mtp_prefix = [f"layers.{self.config.num_hidden_layers+layer_idx}" for layer_idx in range(num_mtp_layers)]
-
-                if name.startswith(tuple(mtp_prefix)):
+            if (self.quant_config is not None and 
+                (scale_name := self.quant_config.get_cache_scale(name))):
+                # Loading kv cache quantization scales
+                if scale_name not in params_dict:
                     continue
-
+                param = params_dict[scale_name]
+                weight_loader = getattr(param, "weight_loader",
+                                        default_weight_loader)
+                loaded_weight = loaded_weight.view(-1)
+                weight_loader(param, loaded_weight)
+                loaded_params.add(scale_name)
+                continue
             for (param_name, weight_name, shard_id) in stacked_params_mapping:
 
                 if weight_name not in name:
@@ -546,7 +593,9 @@ class Qwen3MoeModel(nn.Module):
                                 expert_id=expert_id)
                     break
                 else:
-
+                    if any(key in name for key in kv_scale_mapping):
+                        name = self.quant_config.get_cache_scale(name)
+                        loaded_weight = loaded_weight.view(-1)
                     if is_pp_missing_parameter(name, self):
                         continue
                     if name not in params_dict:
@@ -578,9 +627,13 @@ class Qwen3MoeForCausalLM(nn.Module, SupportsPP, GraphCompileConfiguration):
         super().__init__()
         config = vllm_config.model_config.hf_config
         quant_config = vllm_config.quant_config
+        compilation_config = vllm_config.npu_compilation_config
         self.config = config
         self.quant_config = quant_config
-        self.model = Qwen3MoeModel(config, vllm_config.cache_config, quant_config,
+        self.model = Qwen3MoeModel(config, 
+                                   vllm_config.cache_config, 
+                                   quant_config,
+                                   compilation_config=compilation_config,
                                    prefix=f"model")
         self.lm_head = ParallelLMHead(config.vocab_size,
                                       config.hidden_size,

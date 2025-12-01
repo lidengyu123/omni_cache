@@ -11,7 +11,7 @@ import torch
 import torch_npu
 import torchair as tng
 import torch.distributed as dist
-
+from vllm.config import CompilationLevel
 from vllm.distributed import get_pp_group, get_world_group
 from vllm.distributed import get_tp_group, get_dp_group, get_ep_group
 from vllm.model_executor.layers.quantization import QuantizationConfig
@@ -22,7 +22,7 @@ from vllm.forward_context import ForwardContext, get_forward_context
 
 from omni.layers.utils import ConditionalTNGScope
 from omni.models.config_loader.loader import model_extra_config
-
+from omni.adaptors.vllm.compilation.compile_config import NPUCompilationConfig
 class FusedMoeWeightScaleSupported(Enum):
     CHANNEL = 'channel'
 
@@ -492,7 +492,8 @@ class UnquantizedFusedMoEMethod(FusedMoEMethodBase):
                 custom_routing_function=custom_routing_function,
                 scoring_func=scoring_func,
                 e_score_correction_bias=e_score_correction_bias,
-                indices_type=None
+                indices_type=None,
+                finished=~layer.mc2_mask if layer.mc2_mask is not None else None
             )
             topk_ids = topk_ids.int()
             topk_ids = layer.apply_expert_load_balance(
@@ -581,6 +582,104 @@ class UnquantizedFusedMoEMethod(FusedMoEMethodBase):
 
         return output_combine
 
+    def apply_allreduce_decode(
+            self,
+            layer: torch.nn.Module,
+            x: torch.Tensor,
+            router_logits: torch.Tensor,
+            top_k: int,
+            renormalize: bool,
+            use_grouped_topk: bool = False,
+            topk_group: Optional[int] = None,
+            num_expert_group: Optional[int] = None,
+            global_num_experts: int = -1,
+            expert_range: List[int] = None,
+            custom_routing_function: Optional[Callable] = None,
+            scoring_func: str = 'softmax',
+            e_score_correction_bias: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        topk_weights, topk_ids = FusedMoE.select_experts(
+            hidden_states=x,
+            router_logits=router_logits,
+            use_grouped_topk=use_grouped_topk,
+            top_k=top_k,
+            renormalize=renormalize,
+            topk_group=topk_group,
+            num_expert_group=num_expert_group,
+            custom_routing_function=custom_routing_function,
+            scoring_func=scoring_func,
+            e_score_correction_bias=e_score_correction_bias,
+            indices_type=None,
+            finished=~layer.mc2_mask if layer.mc2_mask is not None else None
+        )
+        topk_ids = layer.apply_expert_load_balance(
+            topk_ids=topk_ids,
+            best_topk_ids=None
+        )
+        sorted_tokens, expanded_x_idx, expert_tokens, _ = torch_npu.npu_moe_init_routing_v2(
+            x,
+            topk_ids,
+            scale=None,
+            offset=None,
+            active_num=topk_ids.numel(),
+            expert_num=global_num_experts,
+            expert_capacity=-1,
+            drop_pad_mode=0,
+            expert_tokens_num_type=1,
+            expert_tokens_num_flag=True,
+            active_expert_range=expert_range,
+            quant_mode=-1,
+            row_idx_type=0
+        )
+
+        gate_up_proj = torch_npu.npu_grouped_matmul(
+            [sorted_tokens],
+            [layer.w13_weight],
+            bias=None,
+            group_list=expert_tokens,
+            split_item=3,
+            output_dtype=sorted_tokens.dtype,
+            group_type=0,
+            group_list_type=1
+        )[0]
+        x = torch_npu.npu_swiglu(gate_up_proj)
+        y = torch_npu.npu_grouped_matmul(
+            [x],
+            [layer.w2_weight],
+            bias=None,
+            group_list=expert_tokens,
+            split_item=3,
+            output_dtype=x.dtype,
+            group_type=0,
+            group_list_type=1
+        )[0]
+
+        # 将不在本rank的专家的topk_weights置为0
+        valid_mask = (topk_ids >= expert_range[0]) & (topk_ids < expert_range[1])
+        topk_weights = topk_weights * valid_mask.to(topk_weights.dtype)
+
+        # 旧版cann中expanded_x_idx包含负数会有精度问题，需要消除负数
+        expanded_x_idx = (expanded_x_idx + expanded_x_idx.shape[0]) % expanded_x_idx.shape[0]
+
+        y = torch_npu.npu_moe_finalize_routing(
+            y, None, None, None,
+            topk_weights, # 数据类型要求与y一致
+            expanded_x_idx,
+            topk_ids,
+            drop_pad_mode=2
+        )
+        
+        y = get_tp_group().all_reduce(y)
+
+        if model_extra_config.task_config.enable_omni_placement:
+            layer.planner.record_activation(
+                layer.moe_layer_idx,
+                expert_tokens,
+                support_multi_stream=model_extra_config.operator_opt_config.moe_multi_stream_tune
+            )
+
+        return y
+
     def apply(
         self,
         layer: torch.nn.Module,
@@ -641,6 +740,22 @@ class UnquantizedFusedMoEMethod(FusedMoEMethodBase):
                     topk_group,
                     num_expert_group,
                     global_num_experts,
+                    custom_routing_function,
+                    scoring_func,
+                    e_score_correction_bias
+                )
+            elif not model_extra_config.operator_opt_config.decode_flash_comm_1:
+                return self.apply_allreduce_decode(
+                    layer,
+                    x,
+                    router_logits,
+                    top_k,
+                    renormalize,
+                    use_grouped_topk,
+                    topk_group,
+                    num_expert_group,
+                    global_num_experts,
+                    expert_range,
                     custom_routing_function,
                     scoring_func,
                     e_score_correction_bias
@@ -808,17 +923,15 @@ class FusedMoE(torch.nn.Module):
         ep_size: Optional[int] = None,
         dp_size: Optional[int] = None,
         prefix: str = "",
+        compilation_config: Optional[NPUCompilationConfig] = None,
         custom_routing_function: Optional[Callable] = None,
         scoring_func: str = "softmax",
         e_score_correction_bias: Optional[torch.Tensor] = None,
         apply_router_weight_on_input: bool = False,
         activation: str = "silu",
-        **kwargs
     ):
         super().__init__()
-        self.planner = kwargs.get("planner", None)
-        self.moe_layer_idx = kwargs.get("moe_layer_idx", None)
-        self.expert_mapping = kwargs.get("expert_mapping", None)
+        self.is_prefill = os.environ.get("ROLE", "") == "prefill"
         self.is_prefill_instance = os.environ.get("ROLE", "") == "prefill"
         self.prefix = prefix
 
@@ -836,7 +949,6 @@ class FusedMoE(torch.nn.Module):
         )
 
         self.global_num_experts = num_experts
-
         moe_dispatch_combine = os.environ.get('MOE_DISPATCH_COMBINE', '0') == '1'
         if moe_dispatch_combine:
             # 适配dispatch_combine算子
@@ -849,14 +961,40 @@ class FusedMoE(torch.nn.Module):
                 self.all2all_global_rank)
             self.moe_rs_group = get_pp_group().device_group
             self.moe_rs_group_rank = get_pp_group().rank_in_group
-            self.moe_rs_group_name = self.moe_rs_group._get_backend(torch.device('npu')).get_hccl_comm_name(self.moe_rs_group_rank)
+            if os.getenv("ASCEND_PLATFORM", "A3") == "A2" and compilation_config.level != CompilationLevel.NO_COMPILATION:
+                self.moe_rs_group_name = self.moe_all_to_all_group_name
+            else:
+                self.moe_rs_group_name = self.moe_rs_group._get_backend(torch.device('npu')).get_hccl_comm_name(self.moe_rs_group_rank)
+        self.planner = None
+        self.moe_layer_idx = None
+        self.expert_mapping = None
+        self.num_of_redundant_experts = 0
+        if model_extra_config.task_config.enable_omni_placement:
+            from omni.accelerators.placement.omni_placement.omni_planner import OmniPlanner
+            self.planner = OmniPlanner(device="npu",
+                                       rank=get_world_group().rank_in_group,
+                                       world_size=get_world_group().world_size,
+                                       num_experts=self.global_num_experts)
+            self.moe_layer_idx = int(self.prefix.split(sep='.')[-3])
+            self.expert_mapping = self.planner.expert_mapping_on_current_layer(self.moe_layer_idx)
+            self.num_of_redundant_experts = self.planner.get_num_of_redundant_experts(moe_layer_idx=self.moe_layer_idx,
+                                                                                      num_expert_per_device_origin=self.global_num_experts // self.ep_size,
+                                                                                      rank_device=self.ep_rank)
 
         # Determine expert maps
         if self.use_ep:
-            self.local_num_experts, self.expert_range = determine_expert_range(
-                ep_size=self.ep_size,
-                ep_rank=self.ep_rank,
-                global_num_experts=self.global_num_experts)
+            if self.is_prefill or \
+                model_extra_config.operator_opt_config.decode_moe_dispatch_combine or \
+                model_extra_config.operator_opt_config.decode_flash_comm_1:
+                self.local_num_experts, self.expert_range = determine_expert_range(
+                    ep_size=self.ep_size,
+                    ep_rank=self.ep_rank,
+                    global_num_experts=self.global_num_experts)
+            else:
+                self.local_num_experts, self.expert_range = determine_expert_range(
+                    ep_size=get_tp_group().world_size,
+                    ep_rank=get_tp_group().rank_in_group,
+                    global_num_experts=self.global_num_experts)
         else:
             self.local_num_experts, self.expert_range = (self.global_num_experts,
                                                        None)
@@ -883,7 +1021,7 @@ class FusedMoE(torch.nn.Module):
                              "non-grouped topk.")
 
         moe = MoEConfig(
-            num_experts=self.global_num_experts,
+            num_experts=self.global_num_experts + self.num_of_redundant_experts,
             experts_per_token=top_k,
             hidden_dim=hidden_size,
             intermediate_size_per_partition=self.intermediate_size_per_partition,
@@ -911,14 +1049,6 @@ class FusedMoE(torch.nn.Module):
         assert quant_method is not None
         assert isinstance(quant_method, FusedMoEMethodBase)
         self.quant_method = quant_method
-        
-        self.num_of_redundant_experts = 0
-        if model_extra_config.task_config.enable_omni_placement:
-            self.num_of_redundant_experts = self.planner.get_num_of_redundant_experts(moe_layer_idx=self.moe_layer_idx,
-                                                                                      num_expert_per_device_origin=self.local_num_experts,
-                                                                                      rank_device=get_world_group().rank_in_group - model_extra_config.parall_config.redundancy_shared_expert_num)
-        
-
         moe_quant_params = {
             "num_experts": self.local_num_experts + self.num_of_redundant_experts,
             "hidden_size": hidden_size,
@@ -996,6 +1126,9 @@ class FusedMoE(torch.nn.Module):
                                        loaded_weight: torch.Tensor,
                                        tp_rank: int):
         # for per channel weight quantization
+
+        if loaded_weight.dim() > 1:
+            loaded_weight = loaded_weight.squeeze(-1)
         if shard_id == "w2":
             expert_data.copy_(loaded_weight)
         elif shard_id in ("w1", "w3"):
@@ -1053,19 +1186,18 @@ class FusedMoE(torch.nn.Module):
     def weight_loader(self, param: torch.nn.Parameter,
                       loaded_weight: torch.Tensor, weight_name: str,
                       shard_id: str, expert_id: int) -> None:
-        ep_rank = get_ep_group().rank_in_group - model_extra_config.parall_config.redundancy_shared_expert_num
         # ENABLE_OMNI_PLANNER
         if model_extra_config.task_config.enable_omni_placement:
             # OMNI_PLANNER: determine the expert deployment based on the pattern
+            local_num_experts = self.global_num_experts // self.ep_size
             exists_locally, local_pos = self.planner.is_expert_on_current_rank(self.moe_layer_idx, expert_id,
-                                                                                ep_rank, self.local_num_experts)
+                                                                                self.ep_rank, local_num_experts)
             # if the re-deployed expert is not on the current rank, then skip the weight_loader
             if not exists_locally:
                 return
             # if the re-deployed expert is on the current rank, then update the id of the expert
             else:
-                expert_id = ep_rank * self.local_num_experts + local_pos
-            expert_id -= ep_rank * self.local_num_experts
+                expert_id = local_pos
         else:
             expert_id = self._map_global_expert_id_to_local_expert_id(expert_id)
         if expert_id is None:
@@ -1111,22 +1243,25 @@ class FusedMoE(torch.nn.Module):
 
     def apply_expert_load_balance(
             self,
-            topk_ids: torch.Tensor,
+            tokens: torch.Tensor = None,
+            topk_ids: torch.Tensor = None,
+            token_expert_scores: torch.Tensor = None,
             best_topk_ids: Optional[torch.Tensor] = None
     ) -> torch.Tensor:
         # omni placement
         if self.planner is not None:
-            _, topk_ids, _ = self.planner.plan(
-                layer_idx_moe=self.moe_layer_idx,
-                tokens=None,
-                token_expert_ids=topk_ids,
-                token_expert_scores=None,
-                expert_mapping=self.expert_mapping
-            )
+            if self.planner.is_moe_layer(self.moe_layer_idx):
+                _, topk_ids, _ = self.planner.plan(
+                    layer_idx_moe=self.moe_layer_idx,
+                    tokens=tokens,
+                    token_expert_ids=topk_ids,
+                    token_expert_scores=token_expert_scores,
+                    expert_mapping=self.expert_mapping
+                )
 
         # Forced load balance
         if model_extra_config.operator_opt_config.best_ep:
-            if self.is_prefill_instance:
+            if self.is_prefill:
                 t = (topk_ids.shape[0] * 8) // 256
                 topk_ids = torch.arange(256, device=current_platform.device_type, dtype=torch.int32).unsqueeze(
                     0).repeat(t + 1, 1).view(-1, 8)[:topk_ids.shape[0]]
@@ -1150,7 +1285,8 @@ class FusedMoE(torch.nn.Module):
                        scoring_func: str = "softmax",
                        e_score_correction_bias: Optional[torch.Tensor] = None,
                        routed_scaling_factor: Optional[torch.Tensor] = None,
-                       indices_type: Optional[torch.dtype] = None):
+                       indices_type: Optional[torch.dtype] = None,
+                       finished: Optional[torch.dtype] = None):
         # DeepSeekV2 uses grouped_top_k
         if e_score_correction_bias is None:
             e_score_correction_bias = FusedMoE.ZERO_CORRECTION_BIAS
@@ -1181,7 +1317,8 @@ class FusedMoE(torch.nn.Module):
 
             topk_weights, topk_ids, _ = torch_npu.npu_moe_gating_top_k_softmax(
                 router_logits.float(),
-                k=top_k
+                k=top_k,
+                finished=finished
             )
             if renormalize:
                 topk_weights /= topk_weights.sum(dim=-1, keepdim=True)
@@ -1210,9 +1347,14 @@ class FusedMoE(torch.nn.Module):
         if isinstance(attn_metadata, dict):
             attn_metadata = attn_metadata[next(iter(attn_metadata))]
         if attn_metadata is not None and attn_metadata.mc2_mask is not None:
-            mc2_mask_slice_size = hidden_states.shape[0]
-            mc2_mask_slice_id = get_tp_group().rank_in_group
-            self.mc2_mask = attn_metadata.mc2_mask[mc2_mask_slice_id * mc2_mask_slice_size : (mc2_mask_slice_id + 1) * mc2_mask_slice_size]
+            if self.is_prefill or \
+                model_extra_config.operator_opt_config.decode_moe_dispatch_combine or \
+                model_extra_config.operator_opt_config.decode_flash_comm_1:
+                mc2_mask_slice_size = hidden_states.shape[0]
+                mc2_mask_slice_id = get_tp_group().rank_in_group
+                self.mc2_mask = attn_metadata.mc2_mask[mc2_mask_slice_id * mc2_mask_slice_size : (mc2_mask_slice_id + 1) * mc2_mask_slice_size]
+            else:
+                self.mc2_mask = attn_metadata.mc2_mask
 
         final_hidden_states = self.quant_method.apply(
             layer=self,

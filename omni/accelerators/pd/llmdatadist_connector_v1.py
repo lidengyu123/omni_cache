@@ -401,9 +401,11 @@ class PrefillConnectorWorker:
         return all_done_sending, all_done_recving
 
     def get_pulled_kv_req_list(self):
-        path_p = f"tcp://{self.host_ip}:{self.trace_p_port}"
-        socket_p = self.ctx.socket(zmq.PUSH)
-        socket_p.connect(path_p)
+        if os.getenv("PROFILING_NAMELIST", None):
+            path_p = f"tcp://{self.host_ip}:{self.trace_p_port}"
+            socket_p = self.ctx.socket(zmq.PUSH)
+            socket_p.connect(path_p)
+
         while True:
             try:
                 if self.input_socket.poll(timeout=10) > 0:
@@ -796,7 +798,10 @@ class DecodeConnectorWorker:
             else:
                 logger.error(f"Unexpected type for meta.local_block_ids[0]: {type(meta.local_block_ids[0])}")
                 raise RuntimeError(f"Unexpected type for meta.local_block_ids[0]: {type(meta.local_block_ids[0])}")
-            cluster_ids = self.datadist_manager.get_real_remote_cluster_ids(meta)
+            if os.getenv("ENABLE_PD_MOCKUP", "0") == "1":
+                cluster_ids = [0]
+            else:
+                cluster_ids = self.datadist_manager.get_real_remote_cluster_ids(meta)
             if self.multi_rank_pull_kv:
                 # If multi_rank_pull_kv is enabled, each DP rank will pull kv from multiple P ranks
                 # and the cluster_ids are obtained from registered_link_infos
@@ -883,6 +888,9 @@ class DecodeConnectorWorker:
         trace_headers: Optional[Mapping[str, str]] = None
     ):
         start = time.time()
+        if hasattr(self.vllm_config.model_config.hf_config, 'param_sink_with_value'):
+            local_block_ids.insert(0, 0)
+            remote_block_ids.insert(0, 0)
         self.datadist_manager.pull_kv(remote_block_ids, local_block_ids, dst_cluster_id)
 
         if self.vllm_config.parallel_config.tensor_parallel_size == 1:
@@ -922,19 +930,25 @@ class DecodeConnectorWorker:
             socket.connect(path)
             self.zmq_socket_map[path] = socket
             logger.info(f"create new socket path:{path}")
-
-        path_d = f"tcp://{self.host_ip}:{self.trace_d_port}"
-        socket_d = self.ctx.socket(zmq.PUSH)
-        socket_d.connect(path_d)
-
         try:
             json_data = json.dumps(data)
             socket.send_string(json_data)
             logger.info(f"send string {json_data} path:{path}")
-            if os.getenv("PROFILING_NAMELIST", None):
-                socket_d.send_string(json_data)
         except Exception as e:
             logger.error(f"Failed to send reqest_id {json_data} to prefill: {e}")
+        
+        if os.getenv("PROFILING_NAMELIST", None):
+            path_d = f"tcp://{self.host_ip}:{self.trace_d_port}"
+            if path_d in self.zmq_socket_map:
+                socket_d = self.zmq_socket_map[path_d]
+            else:
+                socket_d = self.ctx.socket(zmq.PUSH)
+                socket_d.connect(path_d)
+                self.zmq_socket_map[path_d] = socket_d
+            try:
+                socket_d.send_string(json_data)
+            except Exception as e:
+                logger.error(f"Failed to send {json_data} to DecodeConnectorScheduler: {e}")
 
     def get_finished(self, metadata: DatadistConnectorMetadata) -> tuple[set[str], set[str]]:
         # for decode size, done_sending is no need

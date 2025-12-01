@@ -1,5 +1,7 @@
 from omni.adaptors.vllm.utils import get_attr_by_names
+from vllm.logger import init_logger
 
+logger = init_logger(__name__)
 # The following patches are corresponding to vllm-0.9.0 
 def patch_pangu():
     from vllm.config import ModelConfig
@@ -11,7 +13,7 @@ def patch_pangu():
         if not hasattr(self.hf_text_config, "model_type"):
             return False
         elif self.hf_text_config.model_type in \
-            ('deepseek_v2', 'deepseek_v3', 'deepseek_v32', 'deepseek_mtp', 'pangu_ultra_moe', 'longcat_flash', 'kimi_k2'):
+            ('deepseek_v2', 'deepseek_v3', 'deepseek_v32', 'deepseek_mtp', 'pangu_ultra_moe', 'longcat_flash', 'kimi_k2', 'pangu_moe_v2_mtp'):
             return kv_lora_dim is not None
         elif self.hf_text_config.model_type == 'eagle':
             # if the model is an EAGLE module, check for the
@@ -77,13 +79,13 @@ def patch_pangu():
                 "n_predict": n_predict,
                 "architectures": ["PanguUltraMoEMTPModel"]
             })
-        if hf_config.model_type == "qwen3_moe":
-            hf_config.model_type = "qwen3_mtp"
-        if hf_config.model_type == "qwen3_mtp":
+        if hf_config.model_type == "PanguProMoE":
+            hf_config.model_type = "pangu_moe_v2_mtp"
+        if hf_config.model_type == "pangu_moe_v2_mtp":
             n_predict = getattr(hf_config, "num_nextn_predict_layers", None)
             hf_config.update({
                 "n_predict": n_predict,
-                "architectures": ["Qwen3MTPModel"]
+                "architectures": ["PanguProMoEMTPModel"]
             })
 
         if hf_config.architectures[0] == "MiMoForCausalLM":
@@ -119,6 +121,8 @@ def patch_pangu():
                     self.target_model_config.hf_text_config.model_type \
                         == "pangu_ultra_moe" or
                     self.target_model_config.hf_text_config.model_type \
+                        == "PanguProMoE" or
+                    self.target_model_config.hf_text_config.model_type \
                         == "qwen3_moe"):
                 # use the draft model from the same model:
                 self.model = self.target_model_config.model
@@ -133,6 +137,7 @@ def patch_pangu():
         if self.method is None and (self.model is not None
                                     and self.model in ("ngram", "[ngram]")):
             self.method = "ngram"
+        
 
         if self.method in ("ngram", "[ngram]"):
             # Unified to "ngram" internally
@@ -212,25 +217,38 @@ def patch_pangu():
                       "deepseek_mtp"):
                     self.method = "deepseek_mtp"
                     if self.num_speculative_tokens > 1:
-                        print(
+                        logger.info(
                                 "All Deepseek MTP models only have " \
                                 "one layer. Might need some code changes " \
                                 "to support multiple layers."
                             )
                 elif (self.draft_model_config.hf_config.model_type ==
-                      "qwen3_mtp"):
+                      "qwen3_moe" and self.method == "deepseek_mtp"):
                     self.method = "qwen3_mtp"
-                    if self.num_speculative_tokens > 1:
-                        print(
+                    n_predict = getattr(self.draft_model_config.hf_config, "num_nextn_predict_layers", None)
+                    self.draft_model_config.hf_config.model_type = "qwen3_mtp"
+                    self.draft_model_config.hf_config.n_predict = n_predict
+                    self.draft_model_config.hf_config.architectures = ["Qwen3MTPModel"]
+                    if self.num_speculative_tokens > 1: 
+                        logger.info(
                                 "All Qwen3 MTP models only have " \
                                 "one layer. Might need some code changes " \
+                                "to support multiple layers."
+                            )
+                elif (self.draft_model_config.hf_config.model_type ==
+                        "pangu_moe_v2_mtp"):
+                    self.method = "pangu_moe_v2_mtp"
+                    if self.num_speculative_tokens > 1:
+                        print(
+                                "All Pangu MTP models only have "
+                                "one layer. Might need some code changes "
                                 "to support multiple layers."
                             )
                 elif (self.draft_model_config.hf_config.model_type ==
                       "pangu_ultra_moe_mtp"):
                     self.method = "pangu_ultra_moe_mtp"
                     if self.num_speculative_tokens > 1:
-                        print(
+                        logger.info(
                                 "All Pangu Ultra MoE MTP models only have " \
                                 "one layer. Might need some code changes " \
                                 "to support multiple layers."
@@ -303,7 +321,12 @@ def patch_pangu():
         self._verify_args()
 
     def use_eagle(self) -> bool:
-        return self.method in ("eagle", "eagle3", "deepseek_mtp", "ernie_mtp","pangu_ultra_moe_mtp","qwen3_mtp")
+        return self.method in ("eagle", "eagle3", "deepseek_mtp", "ernie_mtp","pangu_ultra_moe_mtp","qwen3_mtp","pangu_moe_v2_mtp")
+
+    def patch_chat_utils():
+        from vllm.entrypoints.chat_utils import BaseMultiModalItemTracker
+        from omni.adaptors.vllm.entrypoints.chat_utils import _placeholder_str_add_pangu
+        BaseMultiModalItemTracker._placeholder_str = _placeholder_str_add_pangu
 
     def patch_chat_utils():
         from vllm.entrypoints.chat_utils import BaseMultiModalItemTracker
@@ -324,4 +347,4 @@ def patch_pangu():
     from omni.adaptors.vllm.entrypoints.openai.tool_parsers import register_tool
     register_reasoning()
     register_tool()
-    print("++++++++++++++++++++++patch_pangu++++++++++++++++++++++++++++")
+    logger.info("++++++++++++++++++++++patch_pangu++++++++++++++++++++++++++++")

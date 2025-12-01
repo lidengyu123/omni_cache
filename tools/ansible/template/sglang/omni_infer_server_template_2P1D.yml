@@ -22,6 +22,7 @@
   environment:
     # Global Configuration 
     LOG_PATH: "/data/log_path"
+    TRACE_PATH: "/data/trace_path"
     MODEL_PATH: "/data/models/DeepSeek-R1-w8a8-fusion"
     LOG_PATH_IN_EXECUTOR: "/data/log_path_in_executor"
     CODE_PATH: "/data/local_code_path"
@@ -33,13 +34,18 @@
     DOCKER_NAME_C: "sglang_proxy_container"
     SCRIPTS_PATH: "/tmp/scripts_path"
     GLOO_SOCKET_IFNAME: "network_interface"
+    USE_OMNI_PROXY: "1"
 
   vars:
-    
+    TRACE_PATH: "/data/trace_path"
+    TRACE_SYNC_PATH: "/data/trace_sync_path"
+
     docker_run_cmd: |
       docker run -it --shm-size=500g \
         -e CODE_PATH=$CODE_PATH \
         -e LOG_PATH=$LOG_PATH \
+        -e PYTHONHASHSEED=123 \
+        -e TRACE_PATH=$TRACE_PATH \
         --net=host \
         --privileged=true \
         -u root \
@@ -81,8 +87,22 @@
       export HCCL_DETERMINISTIC=false
       export HCCL_OP_EXPANSION_MODE="AIV"
       export GLOO_SOCKET_IFNAME={{ansible_env.GLOO_SOCKET_IFNAME}}
+      export PYTORCH_NPU_ALLOC_CONF="expandable_segments:True"
       # export PYTHONPATH=${CODE_PATH}/omniinfer/infer_engines/sglang/python:${CODE_PATH}/omniinfer:$PYTHONPATH
       export ROLE=prefill
+      export SGLANG_DISAGGREGATION_THREAD_POOL_SIZE=6
+      export SGLANG_DISAGGREGATION_QUEUE_SIZE=2
+      export SGLANG_CLIP_MAX_NEW_TOKENS_ESTIMATION=128
+      export ASCEND_CONNECT_TIMEOUT=30000
+      export ASCEND_TRANSFER_TIMEOUT=30000
+      # export TASK_QUEUE_ENABLE=2
+      # export CPU_AFFINITY_CONF=1
+      # export OMP_NUM_THREADS=1
+      export SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT=1200
+
+      # export PROFILING_NAMELIST_ENGINE_STEP=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/sglang_trace_namelist_engine_step.yml
+      # export PROFILING_NAMELIST_TIME_ANALYSIS=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/time_analysis_namelist.yml
+      # export OMNILOGGER_ARGS="$TRACE_PATH,P{{ kv_rank }},01"
 
       rm -rf .torchair_cache/
       python3 -m sglang.launch_server \
@@ -101,17 +121,17 @@
         --port $API_PORT \
         --trust-remote-code \
         --tp-size 16 \
-        --mem-fraction-static 0.90 \
+        --mem-fraction-static 0.80 \
         --disaggregation-transfer-backend mooncake \
         --disable-radix-cache \
-        --max-prefill-tokens 30000 \
-        --max-total-tokens 30000 \
+        --max-prefill-tokens 21000 \
+        --max-total-tokens 43000 \
         --speculative-algorithm MTP \
         --speculative-num-steps 1 \
         --speculative-num-draft-tokens 1 \
         --speculative-eagle-topk 1 \
         --chunked-prefill-size -128 \
-        --max-running-requests 32 > ${LOG_PATH}/run_prefill_sglang.log 2>&1 &
+        --max-running-requests 16 > ${LOG_PATH}/run_prefill_sglang.log 2>&1 &
 
     run_sglang_server_decode_cmd: |
       #!/bin/bash
@@ -121,10 +141,18 @@
       export HCCL_INTRA_ROCE_ENABLE=1
       export HCCL_DETERMINISTIC=false
       export HCCL_OP_EXPANSION_MODE="AIV"
-      export HCCL_BUFFSIZE=550
+      export HCCL_BUFFSIZE=700
       export GLOO_SOCKET_IFNAME={{ansible_env.GLOO_SOCKET_IFNAME}}
       # export PYTHONPATH=${CODE_PATH}/omniinfer/infer_engines/sglang/python:${CODE_PATH}/omniinfer:$PYTHONPATH
+      export PYTORCH_NPU_ALLOC_CONF="expandable_segments:True"
+      export ASCEND_CONNECT_TIMEOUT=30000
+      export ASCEND_TRANSFER_TIMEOUT=30000
       export ROLE=decode
+      export SGLANG_DISAGGREGATION_WAITING_TIMEOUT=1200
+
+      # export PROFILING_NAMELIST_ENGINE_STEP=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/sglang_trace_namelist_engine_step.yml
+      # export PROFILING_NAMELIST_TIME_ANALYSIS=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/time_analysis_namelist.yml
+      # export OMNILOGGER_ARGS="$TRACE_PATH,D{{ node_rank }},01"
 
       dp=$(echo -n "$DECODE_DATA_PARALLEL_SIZE" | tr -cd ',' | wc -c)
       ((dp++))
@@ -167,11 +195,13 @@
         --ep-size ${dp} \
         --pp-size 1 \
         --enable-multi-api-server \
-        --max-running-requests 2048 > ${LOG_PATH}/run_decode_sglang.log 2>&1 &
+        --max-running-requests 1024 > ${LOG_PATH}/run_decode_sglang.log 2>&1 &
 
     run_proxy_cmd: |
       #!/bin/bash
+      . ~/.bashrc
 
+      export PYTHONHASHSEED=123
       prefill_result="{{ PREFILL_API_SERVER_LIST }}"
       prefill_result=`echo "$prefill_result" | awk '$1=$1'`
 
@@ -236,21 +266,41 @@
       baseurl=http://mirrors.tools.huawei.com/openeuler/openEuler-22.03-LTS-SP4/update/aarch64/
       enabled=1
       gpgcheck=0" > /etc/yum.repos.d/openeuler.repo
-
+      
+      bash build.sh >> ${LOG_PATH}/install_nginx.log 2>&1
+      cd /workspace/omniinfer/omni/accelerators/sched/omni_proxy
+      bash build.sh --skip-extras >> ${LOG_PATH}/install_nginx.log 2>&1
       unset http_proxy
       unset https_proxy
-      bash build.sh >> ${LOG_PATH}/install_nginx.log 2>&1
 
-      bash global_proxy.sh \
-        --listen-port "$PROXY_NODE_PORT" \
-        --prefill-servers-list "$prefill_result" \
-        --decode-servers-list "$decode_result" \
-        --log-file ${LOG_PATH}/nginx_error.log \
-        --log-level error \
-        --core-num 4 \
-        --start-core-index 0 \
-        --engine-type sglang \
-        --bootstrap-port 8998 >> ${LOG_PATH}/nginx_error.log 2>&1
+
+      if [ ${USE_OMNI_PROXY} = "1" ]; then
+        cd /workspace/omniinfer/tools/scripts
+        bash omni_proxy.sh \
+          --omni-proxy-schedule-algo default \
+          --stream-ops off \
+          --listen-port "$PROXY_NODE_PORT" \
+          --prefill-endpoints "$prefill_result" \
+          --decode-endpoints "$decode_result" \
+          --log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_error.log \
+          --log-level info \
+          --access-log-file ${LOG_PATH}/{{ inventory_hostname }}/nginx_access.log \
+          --core-num 4 \
+          --start-core-index 0 \
+          --omni-proxy-pd-policy parallel >> ${LOG_PATH}/nginx_error.log 2>&1
+      else
+        cd /workspace/omniinfer/tools/scripts
+        bash global_proxy.sh \
+          --listen-port "$PROXY_NODE_PORT" \
+          --prefill-servers-list "$prefill_result" \
+          --decode-servers-list "$decode_result" \
+          --log-file ${LOG_PATH}/nginx_error.log \
+          --log-level error \
+          --core-num 4 \
+          --start-core-index 0 \
+          --engine-type sglang \
+          --bootstrap-port 8998 >> ${LOG_PATH}/nginx_error.log 2>&1
+      fi
 
     kill_python_processes_cmd: |
       #!/bin/bash
@@ -283,6 +333,7 @@
       -e API_PORT=$API_PORT
       -e NODE_RANK=$NODE_RANK
       -e HOST_IP=$HOST_IP
+      -e USE_OMNI_PROXY=$USE_OMNI_PROXY
       -d $DOCKER_NAME_P 
       /bin/bash -c {{ansible_env.SCRIPTS_PATH}}/sglang_run_for_p.sh
 
@@ -302,6 +353,8 @@
       {{ docker_exec_cmd }}
       -e PREFILL_LB_SDK=$PREFILL_LB_SDK
       -e DECODE_LB_SDK=$DECODE_LB_SDK
+      -e USE_OMNI_PROXY=$USE_OMNI_PROXY
+      -e MODEL_PATH=$MODEL_PATH      
       -d $DOCKER_NAME_C
       /bin/bash -c $SCRIPTS_PATH/run_proxy_server.sh
 
@@ -843,3 +896,18 @@
       delegate_to: localhost
       tags: 
         - fetch_log
+
+    # - name: Delete the historical trace files on the server.
+    #   command: bash -c "rm -rf {{ TRACE_PATH }}/trace/*"
+    #   tags:
+    #     - rm_trace
+
+    # - name: Sync the remote trace logs to the local directory.
+    #   synchronize:
+    #     src: "{{ TRACE_PATH }}/trace/"
+    #     dest: "{{ TRACE_SYNC_PATH }}/sync"
+    #     mode: pull
+    #     rsync_opts:
+    #       - "--archive"
+    #       - "--compress"
+    #   tags: collect_trace

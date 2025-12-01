@@ -59,6 +59,7 @@ class TaskConfig:
     enable_chunked_prefill: bool = False
     enable_graph_mode: bool = True
     enable_attn_ffn_disaggregation: bool = False
+    low_latency: bool = False
 
 
 @dataclass
@@ -68,6 +69,7 @@ class ModelParallelConfig:
     attn_sp_size: int = 1
     redundancy_shared_expert_num: int = 0
     attn_dies: int = 0
+    enable_share_expert_tp: bool = False
     eh_proj_tp_size: int = 1
 
  
@@ -82,6 +84,7 @@ class ModelOperatorOptConfig:
     gmm_nz: bool = False
     unquant_bmm_nz: bool = False
     decode_moe_dispatch_combine: bool = True
+    decode_flash_comm_1: bool = True # decode节点开启FlashComm1优化
     use_super_kernel: bool = False
     enable_prefill_micro_batch: bool = False
     use_mlaprolog: bool = False
@@ -91,7 +94,6 @@ class ModelOperatorOptConfig:
     shared_experts_to_gmm: bool = False # 当redundancy_shared_expert_num > 0时，共享专家使用GMM代替BMM进行计算（限定收益场景：EP288 + 单die bs >= 48，仅针对Decode阶段）
     enable_gmm_swiglu_quant: bool = False # 当redundancy_shared_expert_num > 0时，使用npu_grouped_matmul_swiglu_quant_v2融合算子
     mtp_remove_redundant_kv: bool = False # MTP场景下，去除FIA算子对同一请求的冗余KV cache搬运，当前不支持与Omni Attention同时使用
-
     use_prefetch: bool = True # 是否开启预取
     expert_gate_up_prefetch: int = 50 # 默认预取大小为 50Mb；如果是权重是BF16型，设置为 30Mb
     expert_down_prefetch: int = 28 # 当权重是w8a8且ep_size > 64 时，默认预取大小为 28Mb，否则为0
@@ -108,11 +110,13 @@ class ModelOperatorOptConfig:
     prefill_enable_mla_alltoall_local: bool = False
     fa_quant: bool = False
     use_omni_cache: bool = False
+    tp_nnodes: int = 1
     c8_calib_path: str = None # 计算faquant的scale采集的kv_cache的calib地址，在test_config_prefill.json赋值
     experts_pruning: bool = False
-    use_tnd_pa: bool = False  # 稠密模型使用新CANN包FIA算子，以TND+PA格式计算attention
+    use_tnd_pa: bool = True  # 稠密模型使用新CANN包FIA算子，以TND+PA格式计算attention
 
     enable_dsa: bool = False # 使能mla = Indexer + select FA
+    enable_indexer_quant: bool = False # 使能indexer量化
     max_split_token_ratio_threshold: float = 0.8 # Split hidden_states in prefill if token duplication ratio exceeds threshold, to avoid GMM OOM.
     max_split_token_count_threshold: int = 32768 # Split hidden_states in prefill if token duplication count exceeds threshold, to avoid GMM OOM.
    
@@ -122,10 +126,12 @@ class ModelOperatorOptConfig:
     ascend_operator_fusion_pass_set: str = '' #用于控制关闭算子融合，为空代表不关闭任何算子融合
 
     enable_mlp_seq_split: bool = False # 模型大 + 权重大 + 长序列场景下会OOM，需要切分长度时打开以避免OOM，默认切分大小为4096
+    enable_mla_prefill_multistream: bool = False # mla prefill阶段qkv计算启用多流
     decode_experts_pruning: bool = False
     new_w4_op: bool = False # w4a8新算子
     enable_c8: bool = False # GQA使能C8
-
+    
+    enable_scmoe_multi_stream: bool = False # 龙猫ScMoe架构多流开启
     def __post_init__(self):
 
         # Check the dependencies of use_prefetch and prefetch_Mb
@@ -133,6 +139,10 @@ class ModelOperatorOptConfig:
             self.expert_gate_up_prefetch = 0
             self.expert_down_prefetch = 0
             self.attn_prefetch = 0
+            self.dense_mlp_prefetch = 0
+            self.lm_head_prefetch = 0
+            self.shared_expert_gate_up_prefetch = 0
+            self.shared_expert_down_prefetch = 0
             logger.warning(f"[WARNING] When enable_prefetch is false, prefetch_Mb must be set to 0.")
 
             
@@ -266,7 +276,8 @@ def _load_best_practice_config():
     config_map = {
         (c["model"], c["hardware"], c["precision"], c["pd_disaggregation"],c["prefill_node_num"],c["decode_node_num"]): \
         (c["prefill_config_file"], c["decode_config_file"])
-        for c in configs_data if c.get("pd_disaggregation") is not None and c.get("attn_ffn_disaggregation") is None
+        for c in configs_data if c.get("pd_disaggregation") is not None and c.get("attn_ffn_disaggregation") is None \
+            and c.get("low_latency") is None
     }
 
     node_elasticly_config_map = {
@@ -281,15 +292,26 @@ def _load_best_practice_config():
         for c in configs_data if c.get("pd_disaggregation") is not None and c.get("attn_ffn_disaggregation") is not None
     }
 
-    return config_map, node_elasticly_config_map, afd_config_map
+    low_latency_map = {
+        (c["model"], c["hardware"], c["precision"], c["pd_disaggregation"],c["prefill_node_num"],c["decode_node_num"]): \
+        (c["prefill_config_file"], c["decode_config_file"])
+        for c in configs_data if c.get("pd_disaggregation") is not None and c.get("attn_ffn_disaggregation") is None \
+            and c.get("low_latency") is not None
+    }
+
+    return config_map, node_elasticly_config_map, afd_config_map, low_latency_map
 
 
 
 def _get_best_practice_config(task_config):
-    config_map, node_elasticly_config_map, afd_config_map = _load_best_practice_config()
+    config_map, node_elasticly_config_map, afd_config_map, low_latency_map = _load_best_practice_config()
 
     if task_config.enable_attn_ffn_disaggregation:
         best_practice_model_config_path = afd_config_map.get((task_config.model_name,
+            task_config.hardware_platform, task_config.quant_type, task_config.is_pd_disaggregation,
+            task_config.prefill_node_num,task_config.decode_node_num), None)
+    elif task_config.low_latency:
+        best_practice_model_config_path = low_latency_map.get((task_config.model_name,
             task_config.hardware_platform, task_config.quant_type, task_config.is_pd_disaggregation,
             task_config.prefill_node_num,task_config.decode_node_num), None)
     elif not task_config.enable_pd_elastic_scaling:
@@ -335,6 +357,10 @@ def _init_model_extra_config(task_config):
             operator_opt_config = ModelOperatorOptConfig(**filter_dict_by_dataclass(ModelOperatorOptConfig, config_data['operator_optimization_config']))
         except KeyError:
             operator_opt_config = ModelOperatorOptConfig(**filter_dict_by_dataclass(ModelOperatorOptConfig, config_data['operator_optimizition_config']))
+
+        setattr(operator_opt_config, 'use_omni_cache', getattr(operator_opt_config, 'use_omni_cache', False))
+        setattr(operator_opt_config, 'use_omni_cache', os.getenv("ENABLE_OMNI_CACHE") == "1")
+        setattr(operator_opt_config, 'tp_nnodes', int(os.environ.get("OMNI_CACHE_TP_NNODES", "1")))
 
         setattr(model_extra_config, 'task_config', task_config)
         setattr(model_extra_config, 'parall_config', parall_config)
