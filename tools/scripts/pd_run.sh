@@ -397,13 +397,18 @@ fi
 export ENABLE_APC_EVENT=0
 
 # path to local dir of profile, comment to disable profile api
-export VLLM_TORCH_PROFILER_DIR=/tmp/profiling
+# export VLLM_TORCH_PROFILER_DIR=/tmp/profiling
 
 # enable middleware
 if [[ -n "$VALIDATORS_CONFIG_PATH" ]]; then
     EXTRA_ARGS="$EXTRA_ARGS --middleware omni.adaptors.vllm.entrypoints.middleware.param_check.ValidateSamplingParams"
 else
     EXTRA_ARGS="$EXTRA_ARGS"
+fi
+
+if [[ -z "$VLLM_LOGGING_CONFIG_PATH" ]]; then
+    SCRIPT_DIR=$(dirname "$(realpath "$0")")
+    export VLLM_LOGGING_CONFIG_PATH=$SCRIPT_DIR"/logging_config_default.json"
 fi
 
 # Print current configuration
@@ -455,6 +460,7 @@ echo "RAY_PORT: $RAY_PORT"
 echo "RAY_MIN_WORKER_PORT: $RAY_MIN_WORKER_PORT"
 echo "RAY_MAX_WORKER_PORT: $RAY_MAX_WORKER_PORT"
 echo "PRINT_SCREEN: $PRINT_SCREEN"
+echo "VLLM_LOGGING_CONFIG_PATH: $VLLM_LOGGING_CONFIG_PATH"
 echo "=================="
 
 # Execute Python script
