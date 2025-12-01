@@ -78,6 +78,7 @@ class NPUWorker(WorkerBase):
             # Additional parameters for compatibility with vllm
             **kwargs):
         """Initialize the worker for Ascend."""
+        
         if envs.VLLM_LOGGING_CONFIG_PATH:
             from vllm.logger import _configure_vllm_root_logger
             _configure_vllm_root_logger()
