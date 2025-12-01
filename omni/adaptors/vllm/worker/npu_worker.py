@@ -81,7 +81,6 @@ class NPUWorker(WorkerBase):
         if envs.VLLM_LOGGING_CONFIG_PATH:
             from vllm.logger import _configure_vllm_root_logger
             _configure_vllm_root_logger()
-
         if envs.VLLM_ENABLE_V1_MULTIPROCESSING:
             if envs.VLLM_USE_RAY_SPMD_WORKER:
                 import ray
