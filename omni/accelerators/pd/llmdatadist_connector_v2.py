@@ -134,7 +134,7 @@ class LLMDataDistConnector(KVConnectorBase_V1):
             self.connector_worker = None
         elif role == KVConnectorRole.WORKER:
             if self.is_prefill:
-                self.connector_worker = PrefillConnectorWorker(vllm_config, str(self.host_ip), str(self.host_port)
+                self.connector_worker = PrefillConnectorWorker(vllm_config, str(self.host_ip), str(self.host_port))
             else:
                 self.connector_worker = DecodeConnectorWorker(vllm_config, str(self.host_ip), self.host_cluster_id)
             self.connector_scheduler = None
