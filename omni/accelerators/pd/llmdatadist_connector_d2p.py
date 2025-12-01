@@ -28,9 +28,10 @@ if TYPE_CHECKING:
     from vllm.forward_context import ForwardContext
 
 from .llmdatadist_connector_v1 import (
-    PrefillConnectorScheduler as V1PrefillConnectorScheduler,
-    DecodeConnectorScheduler as V1DecodeConnectorScheduler,
-    LLMDataDistConnector, PrefillConnectorWorker, DecodeConnectorWorker,
+    LLMDataDistConnector as LLMDataDistConnector_V1,
+    PrefillConnectorScheduler as PrefillConnectorScheduler_V1,
+    DecodeConnectorScheduler as DecodeConnectorScheduler_V1,
+    PrefillConnectorWorker, DecodeConnectorWorker,
     DatadistConnectorMetadata, DatadistConnectorMetadataPrefill,
     ReqMeta, ReqMetaPrefill,
     handle_exception,
@@ -51,11 +52,13 @@ ZMQ_PREFILL_PUSH_INFORMATION_TO_DECODE_BASE_PORT = int(
     os.environ.get("ZMQ_PREFILL_PUSH_INFORMATION_TO_DECODE_BASE_PORT", "17557")
 )
 
+LLMDataDistConnector = LLMDataDistConnector_V1
+
 # --------------------------------------------------------------------------
 # Prefill side
 # --------------------------------------------------------------------------
 
-class PrefillConnectorScheduler(V1PrefillConnectorScheduler):
+class PrefillConnectorScheduler(PrefillConnectorScheduler_V1):
     def __init__(
         self,
         vllm_config: VllmConfig,
@@ -208,7 +211,7 @@ class PrefillConnectorScheduler(V1PrefillConnectorScheduler):
         return delay_free_blocks, payload
 
 
-class DecodeConnectorScheduler(V1DecodeConnectorScheduler):
+class DecodeConnectorScheduler(DecodeConnectorScheduler_V1):
 
     def __init__(self, vllm_config: VllmConfig, trace_d_port: str):
         super().__init__(vllm_config, trace_d_port)
