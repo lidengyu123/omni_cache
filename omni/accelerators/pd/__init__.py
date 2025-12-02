@@ -10,8 +10,19 @@ from vllm.distributed.kv_transfer.kv_connector.factory import \
 def register():
     KVConnectorFactory.register_connector(
         "AscendHcclConnectorV1",
-        "omni.accelerators.pd.omni_cache_connector_v1" if os.getenv("ENABLE_OMNI_CACHE", "0") == "1" 
-                            else "omni.accelerators.pd.llmdatadist_connector_v1",
+        (
+            "omni.accelerators.pd.omni_cache_connector_d2p"
+            if os.getenv("ENABLE_D_SIDE_FIRST", "0") == "1" and os.getenv("ENABLE_OMNI_CACHE", "0") == "1"
+            else (
+                "omni.accelerators.pd.llmdatadist_connector_d2p"
+                if os.getenv("ENABLE_D_SIDE_FIRST", "0") == "1"
+                else (
+                    "omni.accelerators.pd.omni_cache_connector_v1"
+                    if os.getenv("ENABLE_OMNI_CACHE", "0") == "1"
+                    else "omni.accelerators.pd.llmdatadist_connector_v1"
+                )
+            )
+        ),
         "LLMDataDistConnector"
     )
 
@@ -26,7 +37,7 @@ def register():
         "omni.accelerators.pd.ems_connector",
         "EmsConnector"
     )
-    
+
     KVConnectorFactory.register_connector(
         "SwapKVConnector",
         "omni.accelerators.pd.swap_kv_connector",
