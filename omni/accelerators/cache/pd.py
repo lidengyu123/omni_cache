@@ -119,7 +119,7 @@ class OmniBiGroupDataDistManager(LLMDataDistManager):
                 used_ids.add(cur_id)
 
                 prompt_cache_key = BlocksCacheKey(
-                    prompt_cluster_id=prompt_cluster_id, model_id=cur_id)
+                    prompt_cluster_id=prompt_cluster_id + cluster_id_pp_offset, model_id=cur_id)
                 if flag == 0:
                     if USE_NEW_DATADIST:
                         ret = self._pull_blocks(prompt_cache_key, kv_cache,
