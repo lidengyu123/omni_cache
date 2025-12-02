@@ -2,33 +2,57 @@
 # Copyright (c) 2025 Huawei Technologies Co., Ltd. All Rights Reserved.
 
 import json
-import os
-import time
+from collections.abc import Iterator
+import math
 import threading
-import pickle
 from typing import TYPE_CHECKING, Any, Optional, Union, Mapping, Dict, List
+import zmq
+import os
+import pickle
+import threading
+import time
+from typing import TYPE_CHECKING, Any, Optional
 
 import zmq
 from vllm.config import VllmConfig
 from vllm.distributed.kv_transfer.kv_connector.v1.base import (
     KVConnectorBase_V1, KVConnectorMetadata, KVConnectorRole)
+from vllm.distributed.parallel_state import get_tensor_model_parallel_rank
+from vllm.envs import VLLM_RPC_TIMEOUT
 from vllm.logger import logger
 from vllm.v1.core.kv_cache_manager import KVCacheBlocks
 from vllm.v1.core.sched.output import SchedulerOutput
-from vllm.v1.request import Request, RequestStatus
 
-from omni.tools.profiler.apply_profiler_patches import patch_request
+from omni.accelerators.pd.utils import get_config_from_dict_or_env
+
+if TYPE_CHECKING:
+    from vllm.config import VllmConfig, KVTransferConfig
+    from vllm.attention.backends.abstract import AttentionMetadata
+    from vllm.forward_context import ForwardContext
+    from vllm.v1.request import Request
+from vllm.v1.request import Request
+from vllm.utils import round_down
+from dataclasses import dataclass
+from collections import defaultdict
+import torch
+from vllm.distributed.parallel_state import (
+    get_tensor_model_parallel_rank, get_tensor_model_parallel_world_size,
+    get_tp_group, get_pp_group)
+
+from vllm.utils import get_open_port
+from vllm.v1.request import RequestStatus
+import queue
+from concurrent.futures import ThreadPoolExecutor
 from omni.tools.profiler.trace.tracing import get_local_ip
-
-patch_request()
 
 if TYPE_CHECKING:
     from vllm.config import KVTransferConfig
     from vllm.attention.backends.abstract import AttentionMetadata
     from vllm.forward_context import ForwardContext
 
+from omni.accelerators.pd.utils import get_config_from_dict_or_env
+
 from .llmdatadist_connector_v1 import (
-    LLMDataDistConnector as LLMDataDistConnector_V1,
     PrefillConnectorScheduler as PrefillConnectorScheduler_V1,
     DecodeConnectorScheduler as DecodeConnectorScheduler_V1,
     PrefillConnectorWorker, DecodeConnectorWorker,
@@ -37,6 +61,10 @@ from .llmdatadist_connector_v1 import (
     handle_exception,
     dump_thread_to_file,
 )
+
+from omni.accelerators.pd.llmdatadist_manager import LLMDataDistManager, LLMDataDistConfig
+from omni.tools.profiler.apply_profiler_patches import patch_request
+patch_request()
 
 GET_META_MSG = b"get_meta_msg"
 
@@ -52,7 +80,116 @@ ZMQ_PREFILL_PUSH_INFORMATION_TO_DECODE_BASE_PORT = int(
     os.environ.get("ZMQ_PREFILL_PUSH_INFORMATION_TO_DECODE_BASE_PORT", "17557")
 )
 
-LLMDataDistConnector = LLMDataDistConnector_V1
+class LLMDataDistConnector(KVConnectorBase_V1):
+    def __init__(self, vllm_config: VllmConfig, role: KVConnectorRole):
+        if vllm_config.kv_transfer_config is None:
+            raise RuntimeError("vllm_config.kv_transfer_config cannot be None")
+
+        if vllm_config.model_config.is_deepseek_mla:
+            vllm_config.kv_transfer_config.kv_parallel_size = 1
+            logger.info("Set kv_parallel_size to 1 when use deepseek mla model.")
+
+        self.datadist_config = LLMDataDistConfig(vllm_config, ignore_load_rank=True)
+        self.cluster_id_start = self.datadist_config.cluster_id_start
+        self.host_ip = self.datadist_config.local_group.host_ip
+        # Introduce the environment variable VLLM_LLMDATADIST_ZMQ_PORT to resolve ZMQ connection conflicts during
+        # multi-P deployments on the same machine.
+        # This variable should not be set separately unless specifically required for this scenario.
+        self.host_port = get_config_from_dict_or_env(vllm_config.kv_transfer_config, "kv_port",
+                                                     "VLLM_LLMDATADIST_ZMQ_PORT", "5568", int)
+        dp_rank = vllm_config.parallel_config.data_parallel_rank
+        self.host_port += dp_rank
+        self.is_prefill = vllm_config.kv_transfer_config.kv_role == "kv_producer"
+
+        if role == KVConnectorRole.SCHEDULER:
+            if self.is_prefill:
+                self.connector_scheduler = PrefillConnectorScheduler(vllm_config, self.cluster_id_start, self.host_ip, str(self.host_port), str(self.host_port + 1000))
+            else:
+                self.connector_scheduler = DecodeConnectorScheduler(vllm_config, str(self.host_port + 2000))
+            self.connector_worker = None
+        elif role == KVConnectorRole.WORKER:
+            if self.is_prefill:
+                self.connector_worker = PrefillConnectorWorker(vllm_config, str(self.host_ip), str(self.host_port), str(self.host_port + 1000))
+            else:
+                self.connector_worker = DecodeConnectorWorker(vllm_config, str(self.host_ip), self.cluster_id_start, str(self.host_port + 2000))
+            self.connector_scheduler = None
+
+    ############################################################
+    # Scheduler Side Methods
+    ############################################################
+
+    def get_num_new_matched_tokens(
+            self, request: "Request",
+            num_computed_tokens: int) -> tuple[int, bool]:
+        if self.connector_scheduler is None:
+            raise RuntimeError("self.connector_scheduler cannot be None")
+        return self.connector_scheduler.get_num_new_matched_tokens(request, num_computed_tokens)
+
+    def update_state_after_alloc(self, request: "Request",
+                                 blocks: "KVCacheBlocks",
+                                 num_external_tokens: int):
+        if self.connector_scheduler is None:
+            raise RuntimeError("self.connector_scheduler cannot be None")
+        return self.connector_scheduler.update_state_after_alloc(request, blocks, num_external_tokens)
+
+    def build_connector_meta(
+            self,
+            scheduler_output: SchedulerOutput,
+    ) -> KVConnectorMetadata:
+        if self.connector_scheduler is None:
+            raise RuntimeError("self.connector_scheduler cannot be None")
+        return self.connector_scheduler.build_connector_metadata(scheduler_output)
+
+    def request_finished(
+            self,
+            request: "Request",
+            block_ids: list[int],
+            spec_token_ids: Optional[list[int]] = []
+    ) -> tuple[bool, Optional[dict[str, Any]]]:
+        if self.connector_scheduler is None:
+            raise RuntimeError("self.connector_scheduler cannot be None")
+        return self.connector_scheduler.request_finished(request, block_ids, spec_token_ids)
+
+    ############################################################
+    # Worker Side Methods
+    ############################################################
+    def register_kv_caches(self, kv_caches: dict[str, torch.Tensor]):
+        if self.connector_worker is None:
+            raise RuntimeError("self.connector_worker cannot be None")
+        return self.connector_worker.register_kv_caches(kv_caches)
+
+    def get_finished(self,
+                     finished_req_ids: set[str]) -> tuple[set[str], set[str]]:
+        """Get the finished recving and sending requests."""
+        if self.connector_worker is None:
+            raise RuntimeError("self.connector_worker cannot be None")
+        return self.connector_worker.get_finished(self._connector_metadata)
+
+    def start_load_kv(self, forward_context: "ForwardContext",
+                      **kwargs) -> None:
+        if self.connector_worker is None:
+            raise RuntimeError("self.connector_worker cannot be None")
+        if not isinstance(self._connector_metadata, Union[DatadistConnectorMetadata, DatadistConnectorMetadataPrefill]):
+            raise RuntimeError("self._connector_metadata must be an instance of DatadistConnectorMetadata or DatadistConnectorMetadataPrefill")
+        self.connector_worker.start_load_kv(self._connector_metadata)
+
+    def wait_for_layer_load(self, layer_name: str) -> None:
+        """Connector does not do layerwise saving."""
+        pass
+
+    def save_kv_layer(self, layer_name: str, kv_layer: torch.Tensor,
+                      attn_metadata: "AttentionMetadata", **kwargs) -> None:
+        """Connector does not save explicitly."""
+        pass
+
+    def wait_for_save(self):
+        """Connector does not save explicitly."""
+        pass
+
+    def pop_trace_headers(self, req_id: str) -> dict:
+        if self.connector_scheduler is None:
+            raise RuntimeError("self.connector_scheduler cannot be None")                             
+        return self.connector_scheduler.pop_trace_headers(req_id)
 
 # --------------------------------------------------------------------------
 # Prefill side
