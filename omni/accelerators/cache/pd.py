@@ -166,19 +166,19 @@ class OmniBiGroupDataDistManager(LLMDataDistManager):
                         else:
                             self._pull_blocks(prompt_cache_key, kv_cache,
                                             group_src_blocks, group_tgt_blocks)
-                        else:
-                            if len(group_tgt_blocks) == 0:
-                                continue
-                            tmp_src, tmp_tgt = group_src_blocks, group_tgt_blocks
-                            if len(group_src_blocks) < omni_max_blocks:
-                                tmp_tgt = group_tgt_blocks[:len(group_src_blocks)]
-                            elif len(group_src_blocks) > omni_max_blocks:
-                                tmp_src = group_src_blocks[:sink] + group_src_blocks[-recent:]
-                            if len(tmp_src) != len(tmp_tgt):
-                                raise RuntimeError("src and tgt cannot match for omni kv caches. "
-                                                f"{src_blocks=}, {tgt_blocks=}, "
-                                                f"{tmp_src=}, {tmp_tgt=}, "
-                                                f"{len(tmp_src)=}, {len(tmp_tgt)=}.")
+                    else:
+                        if len(group_tgt_blocks) == 0:
+                            continue
+                        tmp_src, tmp_tgt = group_src_blocks, group_tgt_blocks
+                        if len(group_src_blocks) < omni_max_blocks:
+                            tmp_tgt = group_tgt_blocks[:len(group_src_blocks)]
+                        elif len(group_src_blocks) > omni_max_blocks:
+                            tmp_src = group_src_blocks[:sink] + group_src_blocks[-recent:]
+                        if len(tmp_src) != len(tmp_tgt):
+                            raise RuntimeError("src and tgt cannot match for omni kv caches. "
+                                            f"{src_blocks=}, {tgt_blocks=}, "
+                                            f"{tmp_src=}, {tmp_tgt=}, "
+                                            f"{len(tmp_src)=}, {len(tmp_tgt)=}.")
                         if USE_NEW_DATADIST:
                             ret = self._pull_blocks(prompt_cache_key, kv_cache,
                                             tmp_src, tmp_tgt)
