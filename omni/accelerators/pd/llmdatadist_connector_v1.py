@@ -125,7 +125,7 @@ class LLMDataDistConnector(KVConnectorBase_V1):
             vllm_config.kv_transfer_config.kv_parallel_size = 1
             logger.info("Set kv_parallel_size to 1 when use deepseek mla model.")
 
-        if ENABLE_DYNAMIC_LLMDATADIST:
+        if FLAG_ENABLE_DYNAMIC_LLMDATADIST:
             local_host_ip = get_local_ip()
             local_host_port = LLMDATADIST_BASE_PORT
             self.datadist_config = LLMDataDistConfig(vllm_config, local_host_ip, local_host_port, ignore_load_rank=True)
@@ -356,7 +356,7 @@ class PrefillConnectorWorker:
             if use_omni_attn_mgr:
                 manager_cls = OmniBiGroupDataDistManager
                 logger.warning(f"PrefillingConnector is using Omni datadist manager for KV transfer.")
-        if ENABLE_DYNAMIC_LLMDATADIST:
+        if FLAG_ENABLE_DYNAMIC_LLMDATADIST:
             self.datadist_manager = manager_cls(vllm_config, self.host_ip, LLMDATADIST_BASE_PORT)
         else:
             self.datadist_manager = manager_cls(vllm_config)
@@ -366,7 +366,7 @@ class PrefillConnectorWorker:
 
     def register_kv_caches(self, kv_caches: dict[str, torch.Tensor]):
         self.datadist_manager.register_memory(kv_caches)
-        if not FLAG_ENABLE_DYNAMIC_LLMDATADIST
+        if not FLAG_ENABLE_DYNAMIC_LLMDATADIST:
             self.datadist_manager.register_link()
 
     def start_load_kv(self, metadata: DatadistConnectorMetadataPrefill):
