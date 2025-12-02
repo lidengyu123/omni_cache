@@ -60,6 +60,11 @@ from omni.adaptors.vllm.worker.cache_engine import CacheEngine
 from omni.adaptors.vllm.utils import get_attr_by_names
 from omni.accelerators.pd.omni_cache_connector_v1 import decode_h2d_trigger
 
+profiling_is_set = os.getenv("PROFILING_NAMELIST", None) is not None
+if profiling_is_set:
+    from omni.tools.profiler.apply_profiler_patches import patch_ModelRunnerOutput
+    patch_ModelRunnerOutput()
+
 if TYPE_CHECKING:
     import xgrammar as xgr  # type: ignore[import-untyped]
     from vllm.v1.core.sched.output import SchedulerOutput
@@ -248,6 +253,8 @@ class NPUModelRunner(GPUModelRunner):
         self.finished_sending = set()
         self.finished_recving = set()
         self.loading_kv_failure = set()
+        self.finished_sending_headers = dict()
+        self.finished_recving_headers = dict()
 
     def _init_graph_options(self):
         from vllm.utils import supports_dynamo
@@ -927,7 +934,7 @@ class NPUModelRunner(GPUModelRunner):
                     **model_kwargs,
                 )
             self.maybe_wait_for_kv_save()
-            finished_sending, finished_recving = self.get_finished_kv_transfers(scheduler_output)
+            finished_sending, finished_recving, finished_sending_headers, finished_recving_headers = self.get_finished_kv_transfers(scheduler_output)
             start_fc_exit = time.time()
         if isinstance(forward_results, tuple):
             raw_hidden_states, hidden_states = forward_results
@@ -964,14 +971,17 @@ class NPUModelRunner(GPUModelRunner):
                 filename = os.path.join(self.training_data_save_path, f"hidden-states-{time.time_ns()}.pt")
                 torch.save(data, filename)
 
-        return hidden_states, raw_hidden_states, input_ids, finished_sending, finished_recving
+        if profiling_is_set:
+            return hidden_states, raw_hidden_states, input_ids, finished_sending, finished_recving, finished_sending_headers, finished_recving_headers
+        else:
+            return hidden_states, raw_hidden_states, input_ids, finished_sending, finished_recving
 
     def kv_connector_no_forward(
             self, scheduler_output: "SchedulerOutput") -> ModelRunnerOutput:
         # KV send/recv even if no work to do.
         with set_forward_context(None, self.vllm_config):
             self.maybe_setup_kv_connector(scheduler_output)
-            finished_sending, finished_recving = (
+            finished_sending, finished_recving, finished_sending_headers, finished_recving_headers = (
                 self.get_finished_kv_transfers(scheduler_output))
             loading_kv_failure = self.get_loading_kv_failure_req_ids()
         if not finished_sending and not finished_recving and not loading_kv_failure:
@@ -981,6 +991,9 @@ class NPUModelRunner(GPUModelRunner):
         output.finished_sending = finished_sending
         output.finished_recving = finished_recving
         output.loading_kv_failure = loading_kv_failure
+        if profiling_is_set:
+            output.finished_sending_headers= finished_sending_headers
+            output.finished_recving_headers=finished_recving_headers
         return output
 
     @staticmethod
@@ -1074,12 +1087,20 @@ class NPUModelRunner(GPUModelRunner):
                     self.omni_cache.ascend_cl_stream.sync()
                 else:
                     logger.warning("==== omni_cache is None, cannot sync ascend_cl_stream ====")
-            hidden_states, raw_hidden_states, input_ids, temp_finished_sending, temp_finished_recving = self._execute_model(scheduler_output,
+            if profiling_is_set:
+                hidden_states, raw_hidden_states, input_ids, temp_finished_sending, temp_finished_recving, temp_finished_sending_headers, temp_finished_recving_headers = self._execute_model(scheduler_output,
+                                                    attn_metadata, graph_pad_size, sample_indices, positions, intermediate_tensors)
+            else:
+                hidden_states, raw_hidden_states, input_ids, temp_finished_sending, temp_finished_recving = self._execute_model(scheduler_output,
                                                    attn_metadata, graph_pad_size, sample_indices, positions, intermediate_tensors)
             if temp_finished_sending is not None:
                 self.finished_sending.update(temp_finished_sending)
             if temp_finished_recving is not None:
                 self.finished_recving.update(temp_finished_recving)
+            if profiling_is_set and temp_finished_sending_headers is not None:
+                self.finished_sending_headers.update(temp_finished_sending_headers)
+            if profiling_is_set and temp_finished_recving_headers is not None:
+                self.finished_recving_headers.update(temp_finished_recving_headers)
             tmp_loading_kv_failure = self.get_loading_kv_failure_req_ids()
             if tmp_loading_kv_failure is not None:
                 self.loading_kv_failure.update(tmp_loading_kv_failure)
@@ -1259,7 +1280,7 @@ class NPUModelRunner(GPUModelRunner):
                     selected_token_ranks=positions[:hidden_states.shape[0]].cpu()
                 )
 
-        return ModelRunnerOutput(
+        output = ModelRunnerOutput(
             req_ids=self.input_batch.req_ids,
             req_id_to_index=self.input_batch.req_id_to_index,
             sampled_token_ids=cached_sampled_token_ids,
@@ -1270,6 +1291,10 @@ class NPUModelRunner(GPUModelRunner):
             finished_recving=finished_recving,
             loading_kv_failure=loading_kv_failure,
         )
+        if profiling_is_set:
+            output.finished_sending_headers = finished_sending_headers
+            output.finished_recving_headers = finished_recving_headers
+        return output
 
     def recompute_fallback(self, scheduler_output: "SchedulerOutput"):
         remove_req_indices = []
