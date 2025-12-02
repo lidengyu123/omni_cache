@@ -698,7 +698,7 @@
       "precision": "bf16",
       "prefill_node_num": 1,
       "decode_node_num": 1,        
-      "pd_disaggregation": false,
+      "pd_disaggregation": true,
       "prefill_config_file": "glm4_bf16_a3_1p1d_p.json",
       "decode_config_file": "glm4_bf16_a3_1p1d_d.json"
    },
@@ -708,7 +708,7 @@
       "precision": "bf16",
       "prefill_node_num": 1,
       "decode_node_num": 2,        
-      "pd_disaggregation": false,
+      "pd_disaggregation": true,
       "prefill_config_file": "glm4_bf16_a3_1p1d_p.json",
       "decode_config_file": "glm4_bf16_a3_1p1d_d.json"
    },
@@ -718,7 +718,7 @@
       "precision": "w8a8",
       "prefill_node_num": 1,
       "decode_node_num": 1,        
-      "pd_disaggregation": false,
+      "pd_disaggregation": true,
       "prefill_config_file": "glm4_bf16_a3_1p1d_p.json",
       "decode_config_file": "glm4_bf16_a3_1p1d_d.json"
    },
@@ -728,7 +728,7 @@
       "precision": "w8a8",
       "prefill_node_num": 1,
       "decode_node_num": 2,        
-      "pd_disaggregation": false,
+      "pd_disaggregation": true,
       "prefill_config_file": "glm4_bf16_a3_1p1d_p.json",
       "decode_config_file": "glm4_bf16_a3_1p1d_d.json"
    }

@@ -9,6 +9,6 @@
         "unquant_bmm_nz": true,
         "decode_moe_dispatch_combine": true,
         "cast_w2_scale_f32": true,
-        "e_score_correction_bias": true
+        "enable_e_score_correction_bias": true
     }
 }

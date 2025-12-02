@@ -39,7 +39,7 @@ index da46be48f..1d378f213 100644
  ]
 diff --git a/vllm/transformers_utils/configs/glm4_moe.py b/vllm/transformers_utils/configs/glm4_moe.py
 new file mode 100644
-index 000000000..c9f4e5a49
+index 000000000..d6798ed55
 --- /dev/null
 +++ b/vllm/transformers_utils/configs/glm4_moe.py
 @@ -0,0 +1,236 @@
@@ -58,8 +58,8 @@ index 000000000..c9f4e5a49
 +# See the License for the specific language governing permissions and
 +# limitations under the License.
 +
-+from ...configuration_utils import PretrainedConfig
-+from ...modeling_rope_utils import rope_config_validation
++from transformers import PretrainedConfig
++from transformers.modeling_rope_utils import rope_config_validation
 +
 +
 +class Glm4MoeConfig(PretrainedConfig):

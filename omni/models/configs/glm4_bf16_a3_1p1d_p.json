@@ -7,6 +7,6 @@
         "use_tnd_pa": true,
         "unquant_bmm_nz": true,
         "decode_moe_dispatch_combine": false,
-        "e_score_correction_bias": true
+        "enable_e_score_correction_bias": true
     }
 }
