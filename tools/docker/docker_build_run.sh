@@ -20,7 +20,7 @@ START_SERVER="True"
 # base image tags
 BASE_IMAGE=test-infer-base:0.1
 # L1 image tags
-L1_IMAGE=test-infer-base:0.1
+L1_IMAGE=test-infer-meddle:0.1
 L2_IMAGE=test-infer-omniinfer:0.1
 BRANCH=master
 ## BUILD_TARGET: which Dockerfiles to build: L1, L2, or both
