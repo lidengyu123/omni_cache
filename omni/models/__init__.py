@@ -101,6 +101,14 @@ def register_model():
     ModelRegistry.register_model(
         "PanguProMoEForCausalLM",
         "omni.models.pangu.pangu_pro_moe.pangu_moe:PanguProMoEForCausalLM")
+    
+    ModelRegistry.register_model(
+        "PanguProMoEV2ForCausalLM",
+        "omni.models.pangu.pangu_pro_moe_v2.pangu_moe_v2:PanguProMoEV2ForCausalLM")
+
+    ModelRegistry.register_model(
+        "PanguProMoEMTPModel",
+        "omni.models.pangu.pangu_pro_moe_v2.pangu_moe_v2_mtp:PanguProMoEMTP")
 
     ModelRegistry.register_model(
         "PanguEmbeddedForCausalLM",
@@ -138,6 +146,14 @@ def register_model():
     ModelRegistry.register_model(
         "GptOssForCausalLM",
         "omni.models.openai.gpt_oss:GptOssForCausalLM")
+
+    ModelRegistry.register_model(
+        "HSTUInferenceForCausalLM",
+        "omni.models.hstu.hstu:HSTUInferenceForCausalLM")
+
+    from vllm.transformers_utils.config import _CONFIG_REGISTRY
+    from omni.models.hstu.hstu_config import HSTUInferenceRankingConfig
+    _CONFIG_REGISTRY["hstu_inference_ranking"] = HSTUInferenceRankingConfig
 
     if (
         int(os.getenv("RANDOM_MODE", default='0')) or

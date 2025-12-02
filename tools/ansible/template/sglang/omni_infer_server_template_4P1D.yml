@@ -84,6 +84,9 @@
       #!/bin/bash
 
       . ~/.bashrc
+      # export PROFILING_NAMELIST_ENGINE_STEP=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/sglang_trace_namelist_engine_step.yml
+      # export PROFILING_NAMELIST_TIME_ANALYSIS=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/time_analysis_namelist.yml
+      # export OMNILOGGER_ARGS="$TRACE_PATH,P{{ kv_rank }},01"
       export HCCL_INTRA_ROCE_ENABLE=1
       export HCCL_DETERMINISTIC=false
       export HCCL_OP_EXPANSION_MODE="AIV"
@@ -96,12 +99,10 @@
       export SGLANG_CLIP_MAX_NEW_TOKENS_ESTIMATION=128
       export ASCEND_CONNECT_TIMEOUT=30000
       export ASCEND_TRANSFER_TIMEOUT=30000
-      export TASK_QUEUE_ENABLE=2
-      export CPU_AFFINITY_CONF=1
-      export OMP_NUM_THREADS=1
-
-      # export PROFILING_NAMELIST_TIME_ANALYSIS=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/time_analysis_namelist.yml
-      # export OMNILOGGER_ARGS="$TRACE_PATH,P{{ kv_rank }},01"
+      # export TASK_QUEUE_ENABLE=2
+      # export CPU_AFFINITY_CONF=1
+      # export OMP_NUM_THREADS=1
+      export SGLANG_DISAGGREGATION_BOOTSTRAP_TIMEOUT=1200
 
       rm -rf .torchair_cache/
       python3 -m sglang.launch_server \
@@ -137,6 +138,10 @@
 
       . ~/.bashrc
 
+      # export PROFILING_NAMELIST_ENGINE_STEP=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/sglang_trace_namelist_engine_step.yml
+      # export PROFILING_NAMELIST_TIME_ANALYSIS=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/time_analysis_namelist.yml
+      # export OMNILOGGER_ARGS="$TRACE_PATH,D{{ node_rank }},01"
+
       export HCCL_INTRA_ROCE_ENABLE=1
       export HCCL_DETERMINISTIC=false
       export HCCL_OP_EXPANSION_MODE="AIV"
@@ -148,8 +153,7 @@
       export ASCEND_TRANSFER_TIMEOUT=30000
       export ROLE=decode
 
-      # export PROFILING_NAMELIST_TIME_ANALYSIS=${CODE_PATH}/omniinfer/omni/adaptors/sglang/patches/profiler_patches/assets/time_analysis_namelist.yml
-      # export OMNILOGGER_ARGS="$TRACE_PATH,D{{ node_rank }},01"
+      export SGLANG_DISAGGREGATION_WAITING_TIMEOUT=1200
 
       dp=$(echo -n "$DECODE_DATA_PARALLEL_SIZE" | tr -cd ',' | wc -c)
       ((dp++))
@@ -192,6 +196,7 @@
         --ep-size ${dp} \
         --pp-size 1 \
         --enable-multi-api-server \
+        --context-length 44000 \
         --max-running-requests 2048 > ${LOG_PATH}/run_decode_sglang.log 2>&1 &
 
     run_proxy_cmd: |
@@ -266,7 +271,7 @@
       
       bash build.sh >> ${LOG_PATH}/install_nginx.log 2>&1
       cd /workspace/omniinfer/omni/accelerators/sched/omni_proxy
-      bash build.sh >> ${LOG_PATH}/install_nginx.log 2>&1      
+      bash build.sh --skip-extras >> ${LOG_PATH}/install_nginx.log 2>&1
       unset http_proxy
       unset https_proxy
 
