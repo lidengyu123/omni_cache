@@ -13,17 +13,22 @@ MODEL_NAME="Qwen/Qwen2.5-0.5B"
 CANN_INSTALL_MODE="whole"
 ## Custom operator packages to add (comma-separated list or bash script); default empty
 CUSTOM_OPS=""
+## NPU platform information (910B or 910C); default 910C
+NPU_PLATFORM="910C"
+## Whether to start the apiserver at the end (True/False). Default True
+START_SERVER="True"
 # base image tags
 BASE_IMAGE=test-infer-base:0.1
 # L1 image tags
 L1_IMAGE=test-infer-base:0.1
 L2_IMAGE=test-infer-omniinfer:0.1
-OMNI_VERSION_NUM=master
+BRANCH=master
 ## BUILD_TARGET: which Dockerfiles to build: L1, L2, or both
 # - L1: only build Dockerfile.base
 # - L2: only build Dockerfile.omniinfer
 # - both: build Dockerfile.base first, then Dockerfile.omniinfer (default)
 BUILD_TARGET="both"
+
 
 # Print usage/help
 print_help() {
@@ -31,19 +36,21 @@ print_help() {
 Usage: $0 [options]
 
 Options:
-  -h, --help                         Show this help message and exit
-  --arch <arch>                      Target architecture (default: ${ARCH})
-  --proxy <proxy>                    HTTP proxy to use when building (default: ${PROXY})
-  --hugging-face-proxy <proxy>      Proxy passed to the runtime container for model downloads (default: ${HUGGING_FACE_PROXY})
-  --pip-index-url <url>             PIP index URL used during build (default: ${PIP_INDEX_URL})
-  --pip-trusted-host <host>         PIP trusted host (default: ${PIP_TRUSTED_HOST})
-  --model-name <name>               Model name used at runtime (default: ${MODEL_NAME})
-  --cann-install-mode <mode>        CANN install mode for Dockerfile.base: whole or split (default: ${CANN_INSTALL_MODE})
-  --base-image <image>              Tag for the base image build (default: ${BASE_IMAGE})
-  --L1-image <image>               Tag for the dev image build (default: ${L1_IMAGE})
-  --L2-image <image>              Tag for the apiserver/user image build (default: ${L2_IMAGE})
-  --omni-version-num <tag>          Omni code version/branch to include (default: ${OMNI_VERSION_NUM})
-  --build-target <L1|L2|both> Select which builds to run (default: ${BUILD_TARGET})
+    -h, --help                         Show this help message and exit
+    --arch <arch>                      Target architecture (default: ${ARCH})
+    --proxy <proxy>                    HTTP proxy to use when building (default: ${PROXY})
+    --hugging-face-proxy <proxy>      Proxy passed to the runtime container for model downloads (default: ${HUGGING_FACE_PROXY})
+    --pip-index-url <url>             PIP index URL used during build (default: ${PIP_INDEX_URL})
+    --pip-trusted-host <host>         PIP trusted host (default: ${PIP_TRUSTED_HOST})
+    --model-name <name>               Model name used at runtime (default: ${MODEL_NAME})
+    --cann-install-mode <mode>        CANN install mode for Dockerfile.base: whole or split (default: ${CANN_INSTALL_MODE})
+    --npu-platform <platform>         NPU platform (910B or 910C) (default: ${NPU_PLATFORM})
+    --base-image <image>              Tag for the base image build (default: ${BASE_IMAGE})
+    --L1-image <image>               Tag for the dev image build (default: ${L1_IMAGE})
+    --L2-image <image>              Tag for the apiserver/user image build (default: ${L2_IMAGE})
+    --branch <tag>                    Omni code version/branch to include (default: ${BRANCH})
+    --build-target <L1|L2|both> Select which builds to run (default: ${BUILD_TARGET})
+    --start-server <True|False>     Whether to start the apiserver after build (default: ${START_SERVER})
 
 Examples:
     $0 --arch aarch64 --L2-image my-image:latest --model-name "Qwen/Qwen2.5-0.5B"
@@ -78,6 +85,9 @@ parse_long_option() {
         --custom-ops)
             CUSTOM_OPS="$2"
             ;;
+        --npu-platform)
+            NPU_PLATFORM="$2"
+            ;;
         --model-name)
             MODEL_NAME="$2"
             ;;
@@ -93,8 +103,11 @@ parse_long_option() {
         --L2-image)
             L2_IMAGE="$2"
             ;;
-        --omni-version-num)
-            OMNI_VERSION_NUM="$2"
+        --branch)
+            BRANCH="$2"
+            ;;
+        --start-server)
+            START_SERVER="$2"
             ;;
         --build-target)
             BUILD_TARGET="$2"
@@ -140,12 +153,14 @@ echo "PIP_INDEX_URL: ${PIP_INDEX_URL}"
 echo "PIP_TRUSTED_HOST: ${PIP_TRUSTED_HOST}"
 echo "MODEL_NAME: ${MODEL_NAME}"
 echo "CANN_INSTALL_MODE: ${CANN_INSTALL_MODE}"
+echo "NPU_PLATFORM: ${NPU_PLATFORM}"
 echo "BASE_IMAGE: ${BASE_IMAGE}"
 echo "L1_IMAGE: ${L1_IMAGE}"
 echo "L2_IMAGE: ${L2_IMAGE}"
-echo "OMNI_VERSION_NUM: ${OMNI_VERSION_NUM}"
+echo "BRANCH: ${BRANCH}"
 echo "CUSTOM_OPS: ${CUSTOM_OPS}"
 echo "BUILD_TARGET: ${BUILD_TARGET}"
+echo "START_SERVER: ${START_SERVER}"
 echo "=================="
 
 # Validate BUILD_TARGET
@@ -157,6 +172,12 @@ fi
 # validate cann install mode
 if [[ ! "${CANN_INSTALL_MODE}" =~ ^(whole|split)$ ]]; then
     echo "Unknown CANN_INSTALL_MODE: ${CANN_INSTALL_MODE}. Use one of: whole, split." >&2
+    exit 2
+fi
+
+# validate npu platform
+if [[ ! "${NPU_PLATFORM}" =~ ^(910B|910C)$ ]]; then
+    echo "Unknown NPU_PLATFORM: ${NPU_PLATFORM}. Use one of: 910B, 910C." >&2
     exit 2
 fi
 
@@ -175,7 +196,7 @@ if [[ "${BUILD_TARGET}" == "L1" || "${BUILD_TARGET}" == "both" ]]; then
         -t ${L1_IMAGE} .
     # If the user only wanted to build the base image, stop here
     if [[ "${BUILD_TARGET}" == "L1" ]]; then
-        echo "BUILD_TARGET=L1 selected — finished building base image. Exiting."
+        echo "BUILD_TARGET=L1 selected — finished building L1 image. Exiting."
         exit 0
     fi
 else
@@ -187,14 +208,15 @@ fi
 ## step into dev container:
 # docker run --rm -it -u root ${DEV_IMAGE}
 
-## USER_IMAGE：build user image with apiserver
+## L2_IMAGE user image with apiserver
 if [[ "${BUILD_TARGET}" == "L2" || "${BUILD_TARGET}" == "both" ]]; then
     echo "Building apiserver/user image (Dockerfile.omniinfer) -> ${L2_IMAGE}"
     docker build --progress=plain --no-cache -f Dockerfile.omniinfer \
         --build-arg HTTP_PROXY="${PROXY}" \
         --build-arg PIP_INDEX_URL="${PIP_INDEX_URL}" \
         --build-arg PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST}" \
-        --build-arg OMNI_VERSION_NUM="${OMNI_VERSION_NUM}" \
+        --build-arg BRANCH="${BRANCH}" \
+        --build-arg NPU_PLATFORM="${NPU_PLATFORM}" \
         --build-arg BASE_IMAGE=${L1_IMAGE} \
         --build-arg CUSTOM_OPS="${CUSTOM_OPS}" \
         --target omininfer_openai \
@@ -203,23 +225,34 @@ else
     echo "Skipping Dockerfile.omniinfer build (BUILD_TARGET=${BUILD_TARGET})"
 fi
 
-## start apiserver and download model
-docker run --rm -it --shm-size=500g \
-    --net=host --privileged=true \
-    --device=/dev/davinci_manager \
-    --device=/dev/hisi_hdc \
-    --device=/dev/devmm_svm \
-    -e PORT=8301 \
-    -e ASCEND_RT_VISIBLE_DEVICES=1 \
-    -e HTTP_PROXY="${HUGGING_FACE_PROXY}" \
-    -e MODEL_NAME="${MODEL_NAME}" \
-    ${USER_IMAGE} \
-    --model "${MODEL_NAME}"
-
-# curl -X POST http://127.0.0.1:8301/v1/completions -H "Content-Type:application/json" -d '{"temperature":0,"max_tokens":50,"prompt": "how are you?"}'
 
 ## get dist whl,rpm files
-TEMP_CONTAINER=dist_$(date +"%Y-%m-%d_%H%M%S")
-docker run --name ${TEMP_CONTAINER} -d ${USER_IMAGE} 
-docker cp ${TEMP_CONTAINER}:/dist ${TEMP_CONTAINER}/
+# Create a temp container name that includes a sanitized L2 image identifier
+# so it's easy to distinguish artifacts when building different images.
+# Sanitize image tag to allowed Docker name characters (alphanumeric, . _ -)
+SAFE_L2_IMAGE=$(echo "${L2_IMAGE}" | sed 's/[:\/]/_/g; s/[^a-zA-Z0-9._-]/_/g')
+TEMP_CONTAINER="dist_${SAFE_L2_IMAGE}_$(date +"%Y-%m-%d_%H%M%S")"
+echo "Using temporary container: ${TEMP_CONTAINER}"
+docker run --name ${TEMP_CONTAINER} -d ${L2_IMAGE}
+docker cp ${TEMP_CONTAINER}:/workspace/dist ${TEMP_CONTAINER}/
 docker rm -f ${TEMP_CONTAINER}
+
+
+## start apiserver and download model (controlled by START_SERVER)
+if [[ "${START_SERVER}" == "True" || "${START_SERVER}" == "true" || "${START_SERVER}" == "1" ]]; then
+    docker run --rm -it --shm-size=500g \
+        --net=host --privileged=true \
+        --device=/dev/davinci_manager \
+        --device=/dev/hisi_hdc \
+        --device=/dev/devmm_svm \
+        -e PORT=8301 \
+        -e ASCEND_RT_VISIBLE_DEVICES=1 \
+        -e HTTP_PROXY="${HUGGING_FACE_PROXY}" \
+        -e MODEL_NAME="${MODEL_NAME}" \
+        ${USER_IMAGE} \
+        --model "${MODEL_NAME}"
+else
+    echo "Skipping starting apiserver (START_SERVER=${START_SERVER})"
+fi
+
+# curl -X POST http://127.0.0.1:8301/v1/completions -H "Content-Type:application/json" -d '{"temperature":0,"max_tokens":50,"prompt": "how are you?"}'
