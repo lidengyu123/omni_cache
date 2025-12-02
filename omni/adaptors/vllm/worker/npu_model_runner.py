@@ -6,7 +6,7 @@
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
-#     http://www.apache.org/licenses/LICENSE-2.0
+#     http://www.apache.org/licenses/LICENSE-2.0  
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
@@ -989,8 +989,8 @@ class NPUModelRunner(GPUModelRunner):
         output.finished_recving = finished_recving
         output.loading_kv_failure = loading_kv_failure
         if profiling_is_set:
-            output.finished_sending_headers= finished_sending_headers
-            output.finished_recving_headers=finished_recving_headers
+            output.finished_sending_headers = finished_sending_headers
+            output.finished_recving_headers = finished_recving_headers
         return output
 
     @staticmethod
@@ -1257,10 +1257,14 @@ class NPUModelRunner(GPUModelRunner):
 
         finished_sending = self.finished_sending
         finished_recving = self.finished_recving
+        finished_sending_headers = self.finished_sending_headers
+        finished_recving_headers = self.finished_recving_headers
         loading_kv_failure = self.loading_kv_failure
         self.finished_sending = set()
         self.finished_recving = set()
         self.loading_kv_failure = set()
+        self.finished_sending_headers = dict()
+        self.finished_recving_headers = dict()
         
         prompt_logprobs_dict = {}
         if len(scheduler_output.scheduled_new_reqs) > 0 and scheduler_output.scheduled_new_reqs[0].sampling_params.prompt_logprobs:
