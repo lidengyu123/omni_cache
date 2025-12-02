@@ -26,12 +26,12 @@ class OmniBiGroupDataDistManager(LLMDataDistManager):
             super().__init__(vllm_config, local_host_ip, host_port)
         else:
             super().__init__(vllm_config)
-        self.registerd_kv_caches: list[list[Cache]] = [[], []]
+        self.registered_kv_caches: list[list[Cache]] = [[], []]
 
     @override
     def register_memory(self, kv_caches: dict[str, torch.Tensor]):
-        if any(len(group_cache) > 0 for group_cache in self.registerd_kv_caches):
-            raise ValueError("Attr `registerd_kv_caches` must be empty before register kv_caches.")
+        if any(len(group_cache) > 0 for group_cache in self.registered_kv_caches):
+            raise ValueError("Attr `registered_kv_caches` must be empty before register kv_caches.")
         # NOTE: flatten_kv_caches is a nested list like [[k1,k2,...,kL], [v1,v2,...,vL]]
         # if KV is just one tensor, then it's [[kv1,kv2,...,kvL]]
         flatten_kv_caches: list[list[torch.Tensor]] = unzip_kv_cache_dict(kv_caches)
@@ -69,7 +69,7 @@ class OmniBiGroupDataDistManager(LLMDataDistManager):
         for model_id, sub_kv_caches in enumerate(flatten_kv_caches):
             # sub_kv_caches is a list of Tensors, whose length is number of layers
 
-            for flag in range(len(self.registerd_kv_caches)):
+            for flag in range(len(self.registered_kv_caches)):
                 group_kv_caches = [sub_kv_caches[j] for j in layer_idx[flag]]
                 cache_desc = CacheDesc(num_tensors=len(group_kv_caches), shape=tuple(group_kv_caches[0].shape),
                                        data_type=TORCH_DTYPE_TO_NPU_DTYPE[group_kv_caches[0].dtype])
@@ -88,8 +88,8 @@ class OmniBiGroupDataDistManager(LLMDataDistManager):
                     cache_key = None
 
                 cache = self.data_dist_engine.cache_manager.register_blocks_cache(cache_desc, cache_addrs, cache_key)
-                self.registerd_kv_caches[flag].append(cache)
-        logger.error(f" ***** registerd_kv_caches num:{sum([len(group_kv_caches) for group_kv_caches in self.registerd_kv_caches])}")
+                self.registered_kv_caches[flag].append(cache)
+        logger.error(f" ***** registered_kv_caches num:{sum([len(group_kv_caches) for group_kv_caches in self.registered_kv_caches])}")
 
     @override
     def pull_kv(self, src_blocks: list[int], tgt_blocks: list[list[int]], prompt_cluster_id: int, prefill_dp_rank: int=0):
@@ -106,13 +106,13 @@ class OmniBiGroupDataDistManager(LLMDataDistManager):
         torch.npu.set_device(f"npu:{self.local_rank}")
         sink, recent = itfc.SINK, itfc.RECENT
         omni_max_blocks = sink + recent
-        N = len(self.registerd_kv_caches[0])
+        N = len(self.registered_kv_caches[0])
         used_ids = set()
 
-        for flag in range(len(self.registerd_kv_caches)):
+        for flag in range(len(self.registered_kv_caches)):
             group_src_blocks: list[int] = src_blocks[flag]
             group_tgt_blocks: list[int] = tgt_blocks[flag]
-            for model_id, kv_cache in enumerate(self.registerd_kv_caches[flag]):
+            for model_id, kv_cache in enumerate(self.registered_kv_caches[flag]):
                 cur_id = flag * N + model_id
                 if cur_id in used_ids:
                     raise RuntimeError(f"Error! ID already pulled. {N=}, {model_id=}, {used_ids=}, {cur_id=}.")
