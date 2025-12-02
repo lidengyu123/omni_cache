@@ -6,7 +6,7 @@
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
-#     http://www.apache.org/licenses/LICENSE-2.0
+#     http://www.apache.org/licenses/LICENSE-2.0 
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
@@ -971,10 +971,7 @@ class NPUModelRunner(GPUModelRunner):
                 filename = os.path.join(self.training_data_save_path, f"hidden-states-{time.time_ns()}.pt")
                 torch.save(data, filename)
 
-        if profiling_is_set:
-            return hidden_states, raw_hidden_states, input_ids, finished_sending, finished_recving, finished_sending_headers, finished_recving_headers
-        else:
-            return hidden_states, raw_hidden_states, input_ids, finished_sending, finished_recving
+        return hidden_states, raw_hidden_states, input_ids, finished_sending, finished_recving, finished_sending_headers, finished_recving_headers
 
     def kv_connector_no_forward(
             self, scheduler_output: "SchedulerOutput") -> ModelRunnerOutput:
@@ -1087,12 +1084,8 @@ class NPUModelRunner(GPUModelRunner):
                     self.omni_cache.ascend_cl_stream.sync()
                 else:
                     logger.warning("==== omni_cache is None, cannot sync ascend_cl_stream ====")
-            if profiling_is_set:
-                hidden_states, raw_hidden_states, input_ids, temp_finished_sending, temp_finished_recving, temp_finished_sending_headers, temp_finished_recving_headers = self._execute_model(scheduler_output,
+            hidden_states, raw_hidden_states, input_ids, temp_finished_sending, temp_finished_recving, temp_finished_sending_headers, temp_finished_recving_headers = self._execute_model(scheduler_output,
                                                     attn_metadata, graph_pad_size, sample_indices, positions, intermediate_tensors)
-            else:
-                hidden_states, raw_hidden_states, input_ids, temp_finished_sending, temp_finished_recving = self._execute_model(scheduler_output,
-                                                   attn_metadata, graph_pad_size, sample_indices, positions, intermediate_tensors)
             if temp_finished_sending is not None:
                 self.finished_sending.update(temp_finished_sending)
             if temp_finished_recving is not None:
