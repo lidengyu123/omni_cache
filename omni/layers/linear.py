@@ -266,14 +266,15 @@ class AscendRowParallelLinear(LinearBase):
                  quant_config: Optional[QuantizationConfig] = None,
                  prefix: str = ""):
         
+        super().__init__(input_size, output_size, skip_bias_add, params_dtype,
+                         quant_config, prefix)
+        
         if quant_config is None or (quant_config.ignore is not None and prefix in quant_config.ignore):
             self.quant_method: Optional[
                 QuantizeMethodBase] = AscendUnquantizedLinearMethod()
         else:
             self.quant_method = quant_config.get_quant_method(self,
                                                             prefix=prefix)
-        super().__init__(input_size, output_size, skip_bias_add, params_dtype,
-                         quant_config, prefix)
 
         if self.quant_method is None:
             raise RuntimeError("self.quant_method must not be None")
