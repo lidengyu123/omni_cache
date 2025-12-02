@@ -52,7 +52,6 @@ GET_META_MSG = b"get_meta_msg"
 logger = init_logger(__name__)
 
 from .omni_cache_connector_v1 import (
-    LLMDataDistConnector as LLMDataDistConnector_V1,
     PrefillConnectorWorker, DecodeConnectorWorker,
     DatadistConnectorMetadata, DatadistConnectorMetadataPrefill,
     ReqMeta, ReqMetaPrefill, DTypeUtils, RouterDealerClient, _SendItem, PendingReq, _ZMQSendProxy,
@@ -62,7 +61,6 @@ from .omni_cache_connector_v1 import (
     stdout_reader,
     stdout_printer,
     decode_h2d_trigger,
-    get_local_ip,
     PrefillConnectorScheduler as PrefillConnectorScheduler_V1,
     DecodeConnectorScheduler as DecodeConnectorScheduler_V1,
 )
@@ -104,7 +102,124 @@ ZMQ_PREFILL_PUSH_INFORMATION_TO_DECODE_BASE_PORT = int(
 # seconds, used to free blocks after a delay once the request is finished
 BLOCK_RELEASE_DELAY = 3000
 
-LLMDataDistConnector = LLMDataDistConnector_V1
+class LLMDataDistConnector(KVConnectorBase_V1):
+    def __init__(self, vllm_config: VllmConfig, role: KVConnectorRole):
+        if vllm_config.kv_transfer_config is None:
+            raise RuntimeError("vllm_config.kv_transfer_config cannot be None")
+
+        if vllm_config.model_config.is_deepseek_mla:
+            vllm_config.kv_transfer_config.kv_parallel_size = 1
+            logger.info("Set kv_parallel_size to 1 when using deepseek MLA model.")
+
+        # self.datadist_config = LLMDataDistConfig(vllm_config, ignore_load_rank=True)
+        self.is_prefill = vllm_config.kv_transfer_config.kv_role == "kv_producer"
+        if self.is_prefill:
+            target_ip = get_local_ip()
+            if target_ip not in NODE_IP_SPECS:
+                raise ValueError(f"Local IP {target_ip} not found in P_NODE_LIST {P_NODE_LIST}")
+            node_idx = NODE_IP_SPECS.index(target_ip)
+            self.cluster_id_start = node_idx // CLUSTER_SIZE
+            self.host_ip = NODE_IP_SPECS[self.cluster_id_start * CLUSTER_SIZE]
+            # Resolve ZMQ port conflicts in multi-P deployments on the same machine.
+            self.host_port = get_config_from_dict_or_env(
+                vllm_config.kv_transfer_config, "kv_port",
+                "VLLM_LLMDATADIST_ZMQ_PORT", "5568", int)
+            dp_rank = vllm_config.parallel_config.data_parallel_rank
+            self.host_port += dp_rank
+        else:
+            # in decode instance, these twos are not used, just send some random thing to it
+            self.host_ip = "127.0.0.1"
+            self.cluster_id_start = 0
+
+        if role == KVConnectorRole.SCHEDULER:
+            if self.is_prefill:
+                self.connector_scheduler = PrefillConnectorScheduler(
+                    vllm_config, self.cluster_id_start, self.host_ip, str(self.host_port))
+            else:
+                self.connector_scheduler = DecodeConnectorScheduler(vllm_config)
+            self.connector_worker = None
+        elif role == KVConnectorRole.WORKER:
+            if self.is_prefill:
+                self.connector_worker = PrefillConnectorWorker(
+                    vllm_config, str(self.host_ip), str(self.host_port))
+            else:
+                self.connector_worker = DecodeConnectorWorker(
+                    vllm_config, str(self.host_ip), self.cluster_id_start)
+            self.connector_scheduler = None
+
+    ############################################################
+    # Scheduler Side Methods
+    ############################################################
+
+    def get_num_new_matched_tokens(
+            self, request: "Request",
+            num_computed_tokens: int) -> Tuple[int, bool]:
+        if self.connector_scheduler is None:
+            raise RuntimeError("self.connector_scheduler cannot be None")
+        return self.connector_scheduler.get_num_new_matched_tokens(request, num_computed_tokens)
+
+    def update_state_after_alloc(self, request: "Request",
+                                 blocks: "KVCacheBlocks",
+                                 num_external_tokens: int):
+        if self.connector_scheduler is None:
+            raise RuntimeError("self.connector_scheduler cannot be None")
+        return self.connector_scheduler.update_state_after_alloc(request, blocks, num_external_tokens)
+
+    def build_connector_meta(
+            self,
+            scheduler_output: SchedulerOutput,
+    ) -> KVConnectorMetadata:
+        if self.connector_scheduler is None:
+            raise RuntimeError("self.connector_scheduler cannot be None")
+        return self.connector_scheduler.build_connector_metadata(scheduler_output)
+
+    def request_finished(
+            self,
+            request: "Request",
+            block_ids: List[int],
+            spec_token_ids: Optional[List[int]] = None
+    ) -> Tuple[bool, Optional[dict]]:
+        if self.connector_scheduler is None:
+            raise RuntimeError("self.connector_scheduler cannot be None")
+        return self.connector_scheduler.request_finished(request, block_ids, spec_token_ids or [])
+
+    ############################################################
+    # Worker Side Methods
+    ############################################################
+    def register_kv_caches(self, kv_pool_mmap_path, data_type, block_len_dtype, omni_cache=None):
+        data_type = 'bf16'
+        if self.connector_worker is None:
+            raise RuntimeError("self.connector_worker cannot be None")
+        return self.connector_worker.register_kv_caches(kv_pool_mmap_path, data_type, block_len_dtype, omni_cache)
+
+    def get_finished(self,
+                     finished_req_ids: set[str]) -> Tuple[set[str], set[str]]:
+        """Get the finished recving and sending requests."""
+        if self.connector_worker is None:
+            raise RuntimeError("self.connector_worker cannot be None")
+        # finished_req_ids is currently not used; we forward internal metadata
+        return self.connector_worker.get_finished(self._connector_metadata)
+
+    def start_load_kv(self, forward_context: "ForwardContext",
+                      **kwargs) -> None:
+        if self.connector_worker is None:
+            raise RuntimeError("self.connector_worker cannot be None")
+        if not isinstance(self._connector_metadata, (DatadistConnectorMetadata, DatadistConnectorMetadataPrefill)):
+            raise RuntimeError("self._connector_metadata must be DatadistConnectorMetadata or DatadistConnectorMetadataPrefill")
+        self.connector_worker.start_load_kv(self._connector_metadata)
+
+    def wait_for_layer_load(self, layer_name: str) -> None:
+        """Connector does not do layerwise saving."""
+        pass
+
+    def save_kv_layer(self, layer_name: str, kv_layer: torch.Tensor,
+                      attn_metadata: "AttentionMetadata", **kwargs) -> None:
+        """Connector does not save explicitly."""
+        pass
+
+    def wait_for_save(self):
+        """Connector does not save explicitly."""
+        pass
 
 class PrefillConnectorScheduler(PrefillConnectorScheduler_V1):
 
