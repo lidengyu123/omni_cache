@@ -104,7 +104,10 @@ class AscendMergedColumnParallelLinear(LinearBase):
             })
         else:
             self.register_parameter("bias", None)
-        self.throw_dequant = True
+        
+        prefix_replace = prefix.replace("gate_up_proj", "down_proj")
+        self.throw_dequant = False if quant_config is None or \
+                    (quant_config.ignore is not None and prefix_replace in quant_config.ignore ) else True
 
     def forward(self, input_):
         bias = self.bias if not self.skip_bias_add else None

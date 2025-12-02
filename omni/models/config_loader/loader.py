@@ -132,6 +132,8 @@ class ModelOperatorOptConfig:
     
     enable_scmoe_multi_stream: bool = False # 龙猫ScMoe架构多流开启
     enable_mla_prefill_multistream: bool = False # mla prefill阶段qkv计算启用多流
+
+    enable_e_score_correction_bias: bool = False # moe部分是否启用e_score_correction_bias
     
     def __post_init__(self):
 
