@@ -513,7 +513,7 @@ start_ray_log_rotate(){
 
 setup_multi_server_ray_backend_logging_config() {
     [ -z "$VLLM_LOGGING_CONFIG_PATH" ] || [ ! -f "$VLLM_LOGGING_CONFIG_PATH" ] && return
-    grep -q '"omni_logging_format":"true"' "$VLLM_LOGGING_CONFIG_PATH" && return
+    grep -q '"omni_logging_format":true' "$VLLM_LOGGING_CONFIG_PATH" && return
     local temp_file=$(mktemp)
     cp "$VLLM_LOGGING_CONFIG_PATH" "$temp_file"
     sed -i 's|"filename": *"[^"]*"|"filename": "'"$LOG_DIR"'/server_0.log"|g' "$temp_file"
