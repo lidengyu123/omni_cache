@@ -5,6 +5,7 @@ import json
 import time
 from collections import defaultdict, namedtuple
 from functools import cached_property
+from typing import Optional
 
 import llm_datadist
 import torch
@@ -64,6 +65,28 @@ RETRYABLE_CODES = [
 
 NUM_DIE_PER_MACH = int(os.getenv("NUM_DIE_PER_MACH", "16"))
 
+def get_kv_producer_pp_partitions(num_hidden_layers: int, pp_size: int, num_mtp_layers: int = 0, kv_producer_pp_partitions_str: Optional[str] = None) -> list[int]:
+    if kv_producer_pp_partitions_str is not None and kv_producer_pp_partitions_str != "null":
+        try:
+            partitions = [
+                int(layer) for layer in kv_producer_pp_partitions_str.split(",")
+            ]
+        except ValueError as err:
+            raise ValueError("Invalid partition string: {}".format(kv_producer_pp_partitions_str)) from err
+        if len(partitions) != pp_size:
+            raise ValueError(f"len(partitions)={len(partitions)} does not match pp_size={pp_size}")
+        if sum(partitions) != num_hidden_layers:
+            raise ValueError(f"sum(partitions)={sum(partitions)} does not match num_hidden_layers={num_hidden_layers}")
+    else:
+        layers_per_partition = num_hidden_layers // pp_size
+        partitions = [layers_per_partition for _ in range(pp_size)]
+        remaining_layers = num_hidden_layers % pp_size
+        if remaining_layers:
+            for i in range(2, remaining_layers + 2):
+                partitions[-i] += 1
+    partitions[-1] += num_mtp_layers
+    return partitions
+
 class LLMDataDistConfig:
     """
     Configuration for the separate deployment.
@@ -96,6 +119,13 @@ class LLMDataDistConfig:
         # will be used in d side to checkout which P rank is selected to build kv link
         self.kv_parallel_size = self.kv_transfer_config.kv_parallel_size
         self.kv_producer_dp_size = self.kv_transfer_config.kv_connector_extra_config.get("kv_producer_dp_size", 1)
+        self.kv_producer_pp_size = self.kv_transfer_config.kv_connector_extra_config.get("kv_producer_pp_size", 1)
+        hf_config = vllm_config.model_config.hf_config
+        num_mtp_layers = getattr(hf_config, 'num_nextn_predict_layers', getattr(hf_config, 'num_mtp_layers', getattr(hf_config, 'n_predict', 0)))
+        self.kv_producer_pp_partitions = get_kv_producer_pp_partitions(hf_config.num_hidden_layers,
+                                                                       self.kv_producer_pp_size,
+                                                                       num_mtp_layers,
+                                                                       self.kv_transfer_config.kv_connector_extra_config.get("kv_producer_pp_partitions", None))
 
         host_ip_list = self._get_worker_ips()
         self.host_ip_list = host_ip_list
@@ -326,29 +356,44 @@ class LLMDataDistManager:
 
     def pull_kv(self, src_blocks, tgt_blocks, prompt_cluster_id, prefill_dp_rank):
         """ pull kv from remote cache to local cache, support to refresh link when pull kv fails """
-        torch.npu.set_device(f"npu:{self.local_rank}")
-        for model_id, kv_cache in enumerate(self.registered_kv_caches):
-            prompt_cache_key = BlocksCacheKey(
-                prompt_cluster_id=prompt_cluster_id, model_id=model_id)
-            ret = self._pull_blocks(prompt_cache_key, kv_cache,
+        if os.getenv("ENABLE_PD_MOCKUP", "0") == "1":
+            return
+        torch.npu.set_device(f"npu:{self.local_rank}")  
+        if self.data_dist_config.kv_producer_pp_size > 1:
+            for pp_stage_ind, cur_pp_stage_kv_caches in enumerate(self.registered_kv_caches):
+                for model_id, kv_cache in enumerate(cur_pp_stage_kv_caches):
+                    cluster_id_pp_offset = pp_stage_ind * self.prefill_tp_dp_size
+                    prompt_cache_key = BlocksCacheKey(
+                        prompt_cluster_id=prompt_cluster_id + cluster_id_pp_offset, model_id=model_id
+                    )
+                    ret = self._pull_blocks(prompt_cache_key, kv_cache,
                                     src_blocks, tgt_blocks)
-            if not ret:
-                logger.warning(f"======= failed pull kv with {prompt_cluster_id=} ========")
-                self._refresh_link(prompt_cluster_id, prefill_dp_rank, self.rank)
-                logger.warning(f"======= successfully rebuild kv link with {prompt_cluster_id=} ========")
-                ret_updated = self._pull_blocks(prompt_cache_key, kv_cache,
-                                src_blocks, tgt_blocks)
-                if not ret_updated:
-                    raise RuntimeError(f"Failed to pull kv even if rebuild the kv link!")
+                    if not ret:
+                        self._refresh_link(prompt_cluster_id, prefill_dp_rank, self.rank)
+                        ret_updated = self._pull_blocks(prompt_cache_key, kv_cache,
+                                        src_blocks, tgt_blocks)
+                        if not ret_updated:
+                            raise RuntimeError(f"Failed to pull kv even if rebuild the kv link!")
+        else:
+            for model_id, kv_cache in enumerate(self.registered_kv_caches):
+                prompt_cache_key = BlocksCacheKey(
+                    prompt_cluster_id=prompt_cluster_id, model_id=model_id)
+                ret = self._pull_blocks(prompt_cache_key, kv_cache,
+                                    src_blocks, tgt_blocks)
+                if not ret:
+                    self._refresh_link(prompt_cluster_id, prefill_dp_rank, self.rank)
+
+                    ret_updated = self._pull_blocks(prompt_cache_key, kv_cache,
+                                    src_blocks, tgt_blocks)
+                    if not ret_updated:
+                        raise RuntimeError(f"Failed to pull kv even if rebuild the kv link!")
 
     def _refresh_link(self, prompt_cluster_id, prefill_dp_rank, d_rank):
         """ refresh the kv link: unlink + link """
-        logger.warning(f"======= refresh_link with {prompt_cluster_id=} ========")
         (host_cluster_id, prefill_dp_rank, d_rank) = \
             self._get_host_cluster_id(prompt_cluster_id, prefill_dp_rank, d_rank)
         if host_cluster_id is not None:
             self.close_link(host_cluster_id, prefill_dp_rank, d_rank)
-            logger.warning(f"======= rebuild_link with {prompt_cluster_id=} ========")
             self.register_link(host_cluster_id, prefill_dp_rank, d_rank)
         else:
             raise RuntimeError(f"Unregistered host cluster id!!!")
@@ -416,22 +461,55 @@ class LLMDataDistManager:
         # spec model.
         flatten_kv_caches = maybe_split_kv_caches_for_spec_layers(flatten_kv_caches)
 
+        if self.data_dist_config.kv_producer_pp_size > 1:
+            if self.data_dist_config.is_prefill:
+                self._register_caches_prefill(flatten_kv_caches)
+            else:
+                self._register_caches_decode(flatten_kv_caches)
+        else:
+            for model_id, sub_kv_caches in enumerate(flatten_kv_caches):
+                cache_desc = CacheDesc(num_tensors=len(sub_kv_caches), shape=tuple(sub_kv_caches[0].shape),
+                                    data_type=TORCH_DTYPE_TO_NPU_DTYPE[sub_kv_caches[0].dtype])
+
+                cache_addrs = [int(item.data_ptr()) for item in sub_kv_caches]
+
+                if self.data_dist_config.is_prefill:
+                    cache_key = BlocksCacheKey(self.data_dist_engine.cluster_id, model_id=model_id)
+                else:
+                    cache_key = None
+
+                cache = self.data_dist_engine.cache_manager.register_blocks_cache(cache_desc, cache_addrs, cache_key)
+                self.registered_kv_caches.append(cache)
+
+        logger.info(f" ***** registered_kv_caches num:{len(self.registered_kv_caches)}")
+
+    def _register_caches_prefill(self, flatten_kv_caches):
         for model_id, sub_kv_caches in enumerate(flatten_kv_caches):
             cache_desc = CacheDesc(num_tensors=len(sub_kv_caches), shape=tuple(sub_kv_caches[0].shape),
-                                data_type=TORCH_DTYPE_TO_NPU_DTYPE[sub_kv_caches[0].dtype])
+                                   data_type=TORCH_DTYPE_TO_NPU_DTYPE[sub_kv_caches[0].dtype])
 
             cache_addrs = [int(item.data_ptr()) for item in sub_kv_caches]
 
-            if self.data_dist_config.is_prefill:
-                cache_key = BlocksCacheKey(self.data_dist_engine.cluster_id, model_id=model_id)
-            else:
-                cache_key = None
+            cache_key = BlocksCacheKey(self.data_dist_engine.cluster_id, model_id=model_id)
 
             cache = self.data_dist_engine.cache_manager.register_blocks_cache(cache_desc, cache_addrs, cache_key)
             self.registered_kv_caches.append(cache)
-        logger.debug(f" ***** registered_kv_caches num:{len(self.registered_kv_caches)}")
 
-# reuse the existing code
+
+    def _register_caches_decode(self, flatten_kv_caches):
+        prefill_pp_partitions = self.data_dist_config.kv_producer_pp_partitions
+        cnt_layer_num = 0
+        for cur_pp_stage_layer_num in prefill_pp_partitions:
+            cur_pp_stage_kv_caches = []
+            for origin_sub_kv_caches in flatten_kv_caches:
+                sub_kv_caches = origin_sub_kv_caches[cnt_layer_num : cnt_layer_num + cur_pp_stage_layer_num]
+                cache_desc = CacheDesc(num_tensors=len(sub_kv_caches), shape=tuple(sub_kv_caches[0].shape), data_type=TORCH_DTYPE_TO_NPU_DTYPE[sub_kv_caches[0].dtype])
+                cache_addrs = [int(item.data_ptr()) for item in sub_kv_caches]
+                cache = self.data_dist_engine.cache_manager.register_blocks_cache(cache_desc, cache_addrs, None)
+                cur_pp_stage_kv_caches.append(cache)
+            self.registered_kv_caches.append(cur_pp_stage_kv_caches)
+            cnt_layer_num += cur_pp_stage_layer_num
+
 def unzip_kv_cache_dict(kv_caches: dict[str, torch.Tensor], ):
     # Convert kv_caches dict to a list of tensors in the order of layer_index.
     _, first_kv_cache = next(iter(kv_caches.items()))
