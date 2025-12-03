@@ -5,6 +5,7 @@ import re
 import argparse
 from typing import Any, Union
 
+
 def replace_env(config_str):
     def replacer(match):
         var, default = match.groups()
