@@ -27,6 +27,9 @@ from vllm.distributed.parallel_state import (get_tp_group, get_dp_group, get_wor
 import os
 import socket
 import struct
+import asyncio
+import inspect
+from concurrent.futures import TimeoutError as FutureTimeoutError
 
 logger = init_logger(__name__)
 
@@ -323,42 +326,55 @@ class LLMDataDistManager:
             self.registered_link_infos.pop((host_cluster_id, prefill_dp_rank, d_rank), None)
         logger.info(f"rank:{self.rank} unlinked with : {remote_host_ip}, {prompt_cluster_id_list=}")
 
-    def _pull_blocks(self, src_cache_key, dst_cache, src_blocks, dst_blocks):
-        """" pull kv from remote cache to local cache, support return error state if pull kv fails """
+    async def _pull_blocks(self, src_cache_key, dst_cache, src_blocks, dst_blocks):
+        """Pull kv from remote cache to local cache; return False on failure."""
+        pull_sync = self.data_dist_engine.cache_manager.pull_blocks
+        
         for attempt in range(KV_CACHE_RETRY_TIMES):
             try:
-                self.data_dist_engine.cache_manager.pull_blocks(
-                    src_cache_key, dst_cache, src_blocks, dst_blocks
-                )
+                if hasattr(asyncio, 'to_thread'):
+                    await asyncio.to_thread(
+                        pull_sync, src_cache_key, dst_cache, src_blocks, dst_blocks
+                    )
+                else: 
+                    loop = asyncio.get_event_loop()
+                    await loop.run_in_executor(
+                        None, pull_sync, src_cache_key, dst_cache, src_blocks, dst_blocks
+                    )
                 return True
+                
+            except asyncio.CancelledError:
+                raise RuntimeError("Pull blocks operation cancelled")
+                
             except LLMException as e:
-                code = e.status_code
+                code = getattr(e, "status_code", None)
                 if code in RETRYABLE_CODES:
                     logger.info(
-                        f"kv cache pull blocks failed, need retry"
-                        f"(attempt {attempt + 1}/{KV_CACHE_RETRY_TIMES}): {e}"
+                        "kv cache pull blocks failed, retry (%d/%d): %s",
+                        attempt + 1, KV_CACHE_RETRY_TIMES, e
                     )
                     if attempt < KV_CACHE_RETRY_TIMES - 1:
-                        time.sleep(KV_CACHE_RETRY_WAIT_SECOND)
+                        await asyncio.sleep(KV_CACHE_RETRY_WAIT_SECOND)
                         continue
-                    logger.error(
-                        f"kv cache pull blocks failed after {KV_CACHE_RETRY_TIMES} attempts: {e}"
-                    )
+                    logger.error("kv cache pull blocks failed after %d attempts: %s", 
+                            KV_CACHE_RETRY_TIMES, e)
                     return False
                 else:
-                    logger.error(f"kv cache pull blocks failed (non-retryable): {e}")
+                    logger.error("kv cache pull blocks failed (non-retryable): %s", e)
                     return False
+                    
             except (TypeError, ValueError) as e:
-                logger.error(f"kv cache pull blocks input error: {e}")
+                logger.error("kv cache pull blocks input error: %s", e)
                 return False
-        logger.error("kv cache pull blocks exhausted attempts without success")
+                
+        logger.error("kv cache pull blocks exhausted attempts")
         return False
 
     def pull_kv(self, src_blocks, tgt_blocks, prompt_cluster_id, prefill_dp_rank):
         """ pull kv from remote cache to local cache, support to refresh link when pull kv fails """
         if os.getenv("ENABLE_PD_MOCKUP", "0") == "1":
             return
-        torch.npu.set_device(f"npu:{self.local_rank}")  
+        torch.npu.set_device(f"npu:{self.local_rank}")
         if self.data_dist_config.kv_producer_pp_size > 1:
             for pp_stage_ind, cur_pp_stage_kv_caches in enumerate(self.registered_kv_caches):
                 for model_id, kv_cache in enumerate(cur_pp_stage_kv_caches):
@@ -366,27 +382,23 @@ class LLMDataDistManager:
                     prompt_cache_key = BlocksCacheKey(
                         prompt_cluster_id=prompt_cluster_id + cluster_id_pp_offset, model_id=model_id
                     )
-                    ret = self._pull_blocks(prompt_cache_key, kv_cache,
-                                    src_blocks, tgt_blocks)
+                    ret = self._run_coro_sync(lambda: self._pull_blocks(prompt_cache_key, kv_cache, src_blocks, tgt_blocks))
                     if not ret:
                         self._refresh_link(prompt_cluster_id, prefill_dp_rank, self.rank)
-                        ret_updated = self._pull_blocks(prompt_cache_key, kv_cache,
-                                        src_blocks, tgt_blocks)
+
+                        ret_updated = self._run_coro_sync(lambda: self._pull_blocks(prompt_cache_key, kv_cache, src_blocks, tgt_blocks))
                         if not ret_updated:
-                            raise RuntimeError(f"Failed to pull kv even if rebuild the kv link!")
+                            raise RuntimeError("Failed to pull kv even if rebuild the kv link!")
         else:
             for model_id, kv_cache in enumerate(self.registered_kv_caches):
-                prompt_cache_key = BlocksCacheKey(
-                    prompt_cluster_id=prompt_cluster_id, model_id=model_id)
-                ret = self._pull_blocks(prompt_cache_key, kv_cache,
-                                    src_blocks, tgt_blocks)
+                prompt_cache_key = BlocksCacheKey(prompt_cluster_id=prompt_cluster_id, model_id=model_id)
+                ret = self._run_coro_sync(lambda: self._pull_blocks(prompt_cache_key, kv_cache, src_blocks, tgt_blocks))
                 if not ret:
                     self._refresh_link(prompt_cluster_id, prefill_dp_rank, self.rank)
 
-                    ret_updated = self._pull_blocks(prompt_cache_key, kv_cache,
-                                    src_blocks, tgt_blocks)
+                    ret_updated = self._run_coro_sync(lambda: self._pull_blocks(prompt_cache_key, kv_cache, src_blocks, tgt_blocks))
                     if not ret_updated:
-                        raise RuntimeError(f"Failed to pull kv even if rebuild the kv link!")
+                        raise RuntimeError("Failed to pull kv even if rebuild the kv link!")
 
     def _refresh_link(self, prompt_cluster_id, prefill_dp_rank, d_rank):
         """ refresh the kv link: unlink + link """
@@ -509,6 +521,50 @@ class LLMDataDistManager:
                 cur_pp_stage_kv_caches.append(cache)
             self.registered_kv_caches.append(cur_pp_stage_kv_caches)
             cnt_layer_num += cur_pp_stage_layer_num
+
+    def _run_coro_sync(self, coro_or_callable, timeout: float | None = None):
+        # Normalize to coroutine or synchronous result
+        coro = None
+        # If caller passed a coroutine object already
+        if inspect.iscoroutine(coro_or_callable):
+            coro = coro_or_callable
+        # If caller passed an "async def" function (coroutine function)
+        elif inspect.iscoroutinefunction(coro_or_callable):
+            coro = coro_or_callable()
+        # If it's any callable, call it and inspect the return value
+        elif callable(coro_or_callable):
+            result = coro_or_callable()
+            if inspect.iscoroutine(result):
+                coro = result
+            else:
+                # It's a synchronous result (not a coroutine) — return it directly.
+                return result
+        else:
+            raise ValueError(f"Expected coroutine or callable, got {type(coro_or_callable)}")
+
+        # At this point `coro` is a coroutine object (awaitable).
+        # Decide how to run it from sync context.
+        try:
+            running_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+
+        if running_loop is None:
+            # No loop in current thread: safe to create a temporary loop and run it.
+            return asyncio.run(coro)
+        else:
+            # There is a running loop in current thread -> cannot use asyncio.run.
+            # need a separate loop (e.g. self._main_loop) running in another thread.
+            main_loop = getattr(self, "_main_loop", None)
+            if main_loop is None or not getattr(main_loop, "is_running", lambda: False)():
+                raise RuntimeError("Detected a running asyncio event loop in current thread.")
+
+            future = asyncio.run_coroutine_threadsafe(coro, main_loop)
+            try:
+                return future.result(timeout=timeout)
+            except FutureTimeoutError:
+                future.cancel()
+                raise
 
 def unzip_kv_cache_dict(kv_caches: dict[str, torch.Tensor], ):
     # Convert kv_caches dict to a list of tensors in the order of layer_index.
