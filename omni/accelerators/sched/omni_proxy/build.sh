@@ -48,7 +48,7 @@ NGINX_SBIN_PATH="${NGINX_SBIN_PATH:-/usr/sbin}"
 echo "NGINX_SBIN_PATH is $NGINX_SBIN_PATH"
 
 
-yum install -y pcre gcc gcc-c++ make zlib zlib-devel pcre pcre-devel openssl-devel zeromq zeromq-devel boost-devel
+# yum install -y pcre gcc gcc-c++ make zlib zlib-devel pcre pcre-devel openssl-devel zeromq zeromq-devel boost-devel
 
 [ -d "msgpack-c-${MSGPACK_VERSION}" ] && rm -rf "msgpack-c-${MSGPACK_VERSION}"
 [ -d "Python-${PYTHON_VERSION}" ] && rm -rf "Python-${PYTHON_VERSION}"
