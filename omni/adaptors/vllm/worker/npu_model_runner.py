@@ -980,7 +980,6 @@ class NPUModelRunner(GPUModelRunner):
         # KV send/recv even if no work to do.
         with set_forward_context(None, self.vllm_config):
             self.maybe_setup_kv_connector(scheduler_output)
-            self.maybe_wait_for_kv_save()
             output_results = self.get_finished_kv_transfers(scheduler_output)
             to_unpack = tuple(output_results) + (dict(), dict())
             finished_sending, finished_recving, finished_sending_headers, finished_recving_headers = to_unpack[:4]
