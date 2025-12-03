@@ -64,9 +64,11 @@ class ProcessManager:
     def __init__(self, processes):
         self.processes = processes
 
+
 def use_vllm_logging_config_path():
     config_path = os.getenv("VLLM_LOGGING_CONFIG_PATH")
     return int(os.getenv("VLLM_CONFIGURE_LOGGING", "1")) and config_path and os.path.exists(config_path)
+
 
 def replace_logger_file(config_json, logger_file_path):
     set_file_handler = False
@@ -75,6 +77,7 @@ def replace_logger_file(config_json, logger_file_path):
             handler_config["filename"] = logger_file_path
             set_file_handler = True
     return config_json, set_file_handler
+
 
 def start_single_node_api_servers(
     num_servers,
