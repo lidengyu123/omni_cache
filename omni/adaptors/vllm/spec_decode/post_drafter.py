@@ -73,8 +73,7 @@ class PostDrafter(EagleProposer):
         self.positions = None
         self.hidden_states = None
         self.arange = torch.arange(runner.decode_max_num_tokens, device=device)
-        self.dsa_stream = torch_npu.npu.Stream()
-        self.main_sampler = runner.rejection_sampler.main_sampler
+        self.main_sampler = runner.sampler
         # TODO check model type
         if self.method not in ('deepseek_mtp', 'eagle', 'eagle3', 'pangu_ultra_moe_mtp', 'qwen3_mtp', 'pangu_moe_v2_mtp'):
             raise ValueError(f"Speculative method should be one of ('deepseek_mtp', 'eagle', 'eagle3', 'pangu_ultra_moe_mtp', 'qwen3_mtp', 'pangu_moe_v2_mtp'), while get {self.method}.")
@@ -238,7 +237,7 @@ class PostDrafter(EagleProposer):
                                 mtp_probs = torch.zeros_like(output)
                                 mtp_probs[self.arange[:batch_size], all_sampled_tokens] = 1
 
-                            draft_forward_tokens = random_choice(mtp_probs, {}, self.dsa_stream)
+                            draft_forward_tokens = random_choice(mtp_probs, {}, self.main_sampler.sampler_preparing_stream)
                             self.rejection_sampler.main_sampler.prob_cache.update_cached_probs(i, mtp_probs)
                             draft_forward_tokens_list.append(draft_forward_tokens)
                         else:
