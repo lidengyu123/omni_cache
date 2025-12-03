@@ -456,6 +456,7 @@ setup_multi_server_ray_backend_logging_config() {
     local temp_file=$(mktemp)
     cp "$VLLM_LOGGING_CONFIG_PATH" "$temp_file"
     sed -i 's|"filename": *"[^"]*"|"filename": "'"$LOG_DIR"'/server_0.log"|g' "$temp_file"
+    python process_logging_config.py "$temp_file" --inplace
     export VLLM_LOGGING_CONFIG_PATH="$temp_file"
 }
 
