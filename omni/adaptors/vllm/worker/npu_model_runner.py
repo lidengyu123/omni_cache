@@ -6,7 +6,7 @@
 # you may not use this file except in compliance with the License.
 # You may obtain a copy of the License at
 #
-#     http://www.apache.org/licenses/LICENSE-2.0  
+#     http://www.apache.org/licenses/LICENSE-2.0
 #
 # Unless required by applicable law or agreed to in writing, software
 # distributed under the License is distributed on an "AS IS" BASIS,
@@ -934,7 +934,9 @@ class NPUModelRunner(GPUModelRunner):
                     **model_kwargs,
                 )
             self.maybe_wait_for_kv_save()
-            finished_sending, finished_recving, finished_sending_headers, finished_recving_headers = self.get_finished_kv_transfers(scheduler_output)
+            output_results = self.get_finished_kv_transfers(scheduler_output)
+            to_unpack = tuple(output_results) + (dict(), dict())
+            finished_sending, finished_recving, finished_sending_headers, finished_recving_headers = to_unpack[:4]
             start_fc_exit = time.time()
         if isinstance(forward_results, tuple):
             raw_hidden_states, hidden_states = forward_results
@@ -978,8 +980,10 @@ class NPUModelRunner(GPUModelRunner):
         # KV send/recv even if no work to do.
         with set_forward_context(None, self.vllm_config):
             self.maybe_setup_kv_connector(scheduler_output)
-            finished_sending, finished_recving, finished_sending_headers, finished_recving_headers = (
-                self.get_finished_kv_transfers(scheduler_output))
+            self.maybe_wait_for_kv_save()
+            output_results = self.get_finished_kv_transfers(scheduler_output)
+            to_unpack = tuple(output_results) + (dict(), dict())
+            finished_sending, finished_recving, finished_sending_headers, finished_recving_headers = to_unpack[:4]
             loading_kv_failure = self.get_loading_kv_failure_req_ids()
         if not finished_sending and not finished_recving and not loading_kv_failure:
             return EMPTY_MODEL_RUNNER_OUTPUT
