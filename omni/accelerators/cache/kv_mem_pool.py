@@ -270,7 +270,6 @@ class KVCacheMemoryPool:
                 device_max,
                 host_mem,
                 host_sizes,
-                batch_count,
                 1
             )
 

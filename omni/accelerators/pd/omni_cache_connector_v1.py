@@ -972,7 +972,7 @@ class DecodeConnectorWorker:
             self._process_monitor_thread = threading.Thread(
                 target=monitor, name="Process Monitor", daemon=True
             )
-            self._process_monitor_thread()
+            self._process_monitor_thread.start()
             logger.info("Process Monitor thread started")
 
     def _process_zmq(self):
@@ -1092,9 +1092,7 @@ class DecodeConnectorWorker:
         )
 
     def _post_success(self, batch_device_mem, batch_device_max, batch_host_mem, batch_host_sizes, ctxs):
-        t_submit = ctxs[0].t_submit
-        t_resp = ctx.t_resp if ctx.t_resp > 0 else time.time()
-
+        
         if self.omni_cache is None or self.omni_cache.device_cache is None:
             raise RuntimeError("Error! omni_cache is None or device_cache is None.")
     

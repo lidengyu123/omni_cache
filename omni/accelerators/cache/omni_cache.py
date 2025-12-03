@@ -398,7 +398,7 @@ class PrefillOmniCache(BaseOmniCache):
         total_lens_list = (query_lens_tensor + padding_lens_tensor).tolist()
         self.sum_total_len = sum(total_lens_list)
         self.sum_query_len = sum(query_lens_list)
-        self.query_mask = torch.zeros(self.sum_total_len, dtype= torch.bool)
+        self.query_mask = torch.zeros(self.sum_total_len, dtype = torch.bool)
         start = 0
         for ql, tl in zip(query_lens_list, total_lens_list):
             self.query_mask[start:start+ql] = 1
@@ -782,12 +782,9 @@ class DecodeOmniCache(BaseOmniCache):
         else:
             layer_indices = self.device_cache.keys()
             npu_blocks = []
-            device_id = None
             for block_id in local_block_ids[0]:
                 layers = []
                 for layer_name in layer_indices:
-                    if device_id is None:
-                        device_id = self.device_cache[layer_name][0][block_id].device.index
                     if model_extra_config.operator_opt_config.enable_dsa:
                         layers.append(
                             (
@@ -834,8 +831,6 @@ class DecodeOmniCache(BaseOmniCache):
             for block_id in tgt:
                 layers = []
                 for layer_name in self.sorted_layer_names:
-                    if device_id is None:
-                        device_id = self.device_cache[layer_name][0].device.index
                     layer_idx = self.layer_indices[layer_name]
                     if self.omni_attn_pattern[layer_idx] != i:
                         continue
