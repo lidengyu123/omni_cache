@@ -118,7 +118,7 @@ events {
 
 http {
 EOF
-    if ["$engine_type" = "vllm" ]; then
+    if [ "$engine_type" = "vllm" ]; then
         cat >> "$nginx_conf_file" <<EOF
     $(gen_access_log "$access_log_file")
 EOF
