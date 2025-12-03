@@ -71,7 +71,7 @@ def replace_logger_file(config_json, logger_file_path):
     set_file_handler = False
     for handler_name, handler_config in config_json.get("handlers", {}).items():
         if "filename" in handler_config:
-            if not config_json.get("omni_logging_format"):
+            if config_json.get("omni_logging_format", False) is True:
                 handler_config["filename"] = logger_file_path
             set_file_handler = True
     return config_json, set_file_handler
