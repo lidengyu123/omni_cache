@@ -1,6 +1,7 @@
 {
     "model_parallel_config": {},
     "operator_optimization_config": {
-        "use_tnd_pa": true
+        "use_tnd_pa": true,
+        "ascend_operator_fusion_pass_set": "AddRmsNormDynamicQuantV2FusionPass:off"
     }
 }
