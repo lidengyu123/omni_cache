@@ -1123,6 +1123,8 @@ def run_docker_containers(
         container_name = hv.get("container_name", f"omni_container_{host}")
         # In configs/generate_ranktable.yml, the ranktable save path defaults to "/tmp/ranktable_save_path" when not defined in the inventory
         ranktable_save_path = env.get("RANKTABLE_SAVE_PATH", "/tmp/ranktable_save_path")
+        # Specify whatever path you want to mount in the docker container; separate with `;` when you want to mount multiple paths
+        user_mount_path = env.get("USER_MOUNT_PATH", "").split(';')
 
         # Check required variables
         if not log_path:
@@ -1169,6 +1171,14 @@ def run_docker_containers(
             # Add MODEL_PATH
             if model_path:
                 tf.write(f"docker_cmd+=\" -v {shlex.quote(model_path)}:{shlex.quote(model_path)}\"\n")
+
+            for path in user_mount_path:
+                if path == '':
+                    # When user mount path is not defined in the inventory and assigned an empty string, 
+                    # the split method results in a list containing a single empty string
+                    break
+                tf.write(f"docker_cmd+=\" -v {shlex.quote(path)}:{shlex.quote(path)}\"\n")
+
 
             tf.write(f"docker_cmd+=\" -d --name {shlex.quote(container_name)} {shlex.quote(docker_image_id)}\"\n")
 
