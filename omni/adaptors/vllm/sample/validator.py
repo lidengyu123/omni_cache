@@ -258,7 +258,7 @@ class SparseRejectionSamplerValidator(RejectionSamplerV1):
 
         recover_probs = main_probs[last_accepted_index] - mtp_probs[last_accepted_index]
         forward_tokens = random_choice(recover_probs, sampling_metadata.generators, self.main_sampler.sampler_preparing_stream)
-        output_token_ids.scatter_(1, accepted_num.unsqueeze(1), forward_tokens.unsqueeze(1))
+        output_token_ids[self.arange[:batch_size], accepted_num] = forward_tokens
         self.main_sampler.revert_rejected_tokens(accepted_num, key_tokens, metadata)
         if self.main_sampler.penalty_cache is not None:
             self.main_sampler.penalty_cache.save_token_ids(forward_tokens)
