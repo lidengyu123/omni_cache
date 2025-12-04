@@ -417,7 +417,7 @@ class NPUModelRunner(GPUModelRunner):
         if tp_rank == 0:
             global PRE_NUM_REQS, PRE_NUM_INPUT_TOKENS, COUNTER
             if num_reqs != PRE_NUM_REQS or num_input_tokens != PRE_NUM_INPUT_TOKENS:
-                logger.info(f"current num reqs = {num_reqs}, num_input_tokens = {num_input_tokens}, counter = {COUNTER}")
+                logger.info(f"current num reqs = {num_reqs}, num_input_tokens = {num_input_tokens}, last_counter = {COUNTER}")
                 PRE_NUM_REQS = num_reqs
                 PRE_NUM_INPUT_TOKENS = num_input_tokens
                 COUNTER = 0
