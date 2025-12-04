@@ -75,7 +75,7 @@ NPU_GENERATOR_OFFSET_STEP = 12 # ascend npu, move 12 every one generation, which
 pre_num_reqs = 0
 pre_num_input_tokens = 0
 pre_cost = 0
-cost_threshold:float = float(os.environ.get("cost_threshold","0.01"))
+cost_threshold: float = float(os.environ.get("NPU_MODEL_RUNNER_COST_THRESHOLD","0.01"))
 
 def _get_pad_size(num_seqs):
     tp_size = get_tensor_model_parallel_world_size()
