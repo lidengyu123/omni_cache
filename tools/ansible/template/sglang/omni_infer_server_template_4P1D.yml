@@ -321,7 +321,6 @@
     docker_cp_proxy_code_cmd: "docker cp {{ ansible_env.CODE_PATH }}/omniinfer $DOCKER_NAME_C:/workspace/"
     docker_update_prefill_code_cmd: "{{ docker_exec_cmd }} $DOCKER_NAME_P /bin/bash -c '. ~/.bashrc && cd /workspace/omniinfer/infer_engines && git config --global --add safe.directory /workspace/omniinfer/infer_engines/sglang && pip uninstall sglang -y && pip uninstall omni_infer -y && cd sglang/python && pip install -e . --no-deps --no-build-isolation && cd ../../../ && pip install -e . --no-deps --no-build-isolation > ${LOG_PATH}/{{ inventory_hostname }}_pip.log'"
     docker_update_decode_code_cmd: "{{ docker_exec_cmd }} $DOCKER_NAME_D /bin/bash -c '. ~/.bashrc && cd /workspace/omniinfer/infer_engines && git config --global --add safe.directory /workspace/omniinfer/infer_engines/sglang && pip uninstall sglang -y && pip uninstall omni_infer -y && cd sglang/python && pip install -e . --no-deps --no-build-isolation && cd ../../../ && pip install -e . --no-deps --no-build-isolation > ${LOG_PATH}/{{ inventory_hostname }}_pip.log'"
-    # docker_update_proxy_code_cmd: "{{ docker_exec_cmd }} $DOCKER_NAME_C /bin/bash -c '. ~/.bashrc && cd /workspace/omniinfer/infer_engines && git config --global --add safe.directory /workspace/omniinfer/infer_engines/sglang && pip uninstall sglang -y && pip uninstall omni_infer -y && cd sglang/python && pip install -e . --no-deps --no-build-isolation && cd ../../../ && pip install -e . --no-deps --no-build-isolation > ${LOG_PATH}/{{ inventory_hostname }}_pip.log'"
 
   tasks:
     - name: generate container name. #1、生成容器名称
@@ -548,13 +547,6 @@
         DOCKER_NAME_D: "{{ ACTUAL_DOCKER_NAME_D }}"
       when: "'D' in group_names"
       tags: install
-
-    # - name: docker_update_proxy_code_cmd.
-    #   command: bash -c "{{ docker_update_proxy_code_cmd }}"
-    #   environment:
-    #     DOCKER_NAME_C: "{{ ACTUAL_DOCKER_NAME_D }}"
-    #   when: "'C' in group_names"
-    #   tags: install
 
     - name: Delete temporary script files. #14、删除P、D、C节点下SCRIPTS_PATH目录的所有文件
       command: /bin/bash -c "rm -rf ${SCRIPTS_PATH}/*"
