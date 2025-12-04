@@ -14,6 +14,7 @@ build
 安装cli工具：
 ```bash
 cd omniinfer/tools
+python generate_version.py
 python -m build --wheel      # 无wheel包，源码安装
 cd dist
 pip install omni_cli-0.4.0-py3-none-any.whl --force-reinstall --no-build-isolation --no-deps
