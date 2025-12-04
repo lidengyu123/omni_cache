@@ -1229,6 +1229,91 @@ def run_docker_containers(
 
     print("\nAll hosts processed.")
 
+def stop_docker_containers(
+    inventory_path,
+    dry_run: bool = False,
+) -> None:
+    inv_file = Path(inventory_path).expanduser().resolve()
+
+    # Load inventory
+    with open(inv_file, "r", encoding="utf-8") as f:
+        inv = yaml.safe_load(f)
+
+    all_hosts = _walk_hosts(inv.get("all", inv))
+    host_groups = get_host_groups(inv)
+
+    if not all_hosts:
+        print(f"{WARNING} No hosts found in inventory.")
+        return
+
+    for host, hv in all_hosts:
+        print(f"\nProcessing host: {host}")
+
+        # Determine role
+        groups = host_groups.get(host, [])
+        role = "C"
+        if 'P' in groups:
+            role = "P"
+        elif 'D' in groups:
+            role = "D"
+        elif 'C' in groups:
+            role = "C"
+
+        container_name = hv.get("container_name", f"omni_container_{host}")
+
+        # Create temporary script file
+        with tempfile.NamedTemporaryFile("w", delete=False, suffix=".sh") as tf:
+            script_path = Path(tf.name)
+
+            # Write script content
+            tf.write("#!/bin/bash\n")
+            tf.write("set -euo pipefail\n\n")
+
+            # Clean up existing container
+            tf.write("\n# Cleanup existing container\n")
+            tf.write(f"if docker inspect --format='{{{{.Name}}}}' {shlex.quote(container_name)} &>/dev/null; then\n")
+            tf.write(f"    docker stop {shlex.quote(container_name)}\n")
+            tf.write(f"    docker rm -f {shlex.quote(container_name)}\n")
+            tf.write("fi\n")
+
+            # Set execution permissions
+            os.chmod(script_path, 0o755)
+
+        # Print script content in dry-run mode
+        if dry_run:
+            print(f"=== DRY RUN: Script for host {host} ===")
+            with open(script_path, "r") as script_file:
+                print(script_file.read())
+            print("===")
+
+        if not dry_run:
+            try:
+                # Build ansible command
+                cmd = (
+                    f"ansible {shlex.quote(host)} "
+                    f"-i {shlex.quote(str(inv_file))} "
+                    f"-m script "
+                    f"-a {shlex.quote(str(script_path))}"
+                )
+
+                print(f"Executing script on host {host}:")
+                return_code = execute_command(cmd)
+                if return_code != 0:
+                    print(f"{ERROR} Stop docker containers failed with return code {return_code}")
+                    raise Exception("Stop docker containers failed")
+            finally:
+                # Clean up temporary file
+                try:
+                    script_path.unlink(missing_ok=True)
+                except Exception as e:
+                    print(f"{WARNING} Failed to delete temp file: {e}")
+        else:
+            # In dry-run mode, just show what command would be executed
+            print(f"DRY RUN: Would execute for host {host}:")
+            print(f"  ansible {host} -i {inv_file} -m script -a {script_path}")
+
+    print("\nAll hosts processed.")
+
 def upgrade_packages():
     """Install the latest wheel package"""
     print("Under development")
@@ -1368,6 +1453,23 @@ def main():
         inventory_path=str(default_deploy_path),
         dry_run=args.dry_run
     ))
+
+    stop_docker_parser = subparsers.add_parser("stop_docker", help="Stop and remove Docker containers based on inventory")
+    stop_docker_parser.add_argument(
+        "--config_path", "-i",
+        default=None,
+        help=f"Path to server_profiles.yml (default: {default_deploy_path})"
+    )
+    stop_docker_parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Dry run mode - show what would be done without executing"
+    )
+    stop_docker_parser.set_defaults(func=lambda args: stop_docker_containers(
+        inventory_path=str(default_deploy_path),
+        dry_run=args.dry_run
+    ))
+
     # SYNC_CODE command configuration
     sync_parser = subparsers.add_parser("sync_code", help="Developer mode: Synchronize the code")
     sync_parser.add_argument(

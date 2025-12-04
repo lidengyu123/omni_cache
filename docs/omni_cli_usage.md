@@ -50,6 +50,7 @@ omni_cli 会在命令执行路径创建配置文件，并依赖该配置文件�
    omni_cli run_docker  # 如需使用指定容器，必须跳过此步
    omni_cli start       # 服务拉起，包括ranktable生成、global proxy拉起
    omni_cli stop        # 服务停止
+   omni_cli stop_docker # 停止并删除容器
    ```
 
 ## 命令列表
@@ -66,6 +67,7 @@ omni_cli 会在命令执行路径创建配置文件，并依赖该配置文件�
 
    # 服务管理
    omni_cli run_docker
+   omni_cli stop_docker
    omni_cli start
    omni_cli stop
 
@@ -268,6 +270,24 @@ omni_cli 会在命令执行路径创建配置文件，并依赖该配置文件�
 
    ```bash
    omni_cli stop
+   ```
+
+4. omni_cli stop_docker
+
+   功能：根据 add_node、cfg配置，删除所有容器。
+
+   参数说明：
+
+   > --help: 帮助信息
+   >
+   > --config_path：配置文件路径，默认为 $pwd/server_profiles.yml
+   >
+   > --dry-run：测试模式，只显示将要执行的操作而不实际执行
+
+    使用示例：
+
+   ```bash
+   omni_cli stop_docker --config_path test.yml
    ```
 
 ### 开发工具
