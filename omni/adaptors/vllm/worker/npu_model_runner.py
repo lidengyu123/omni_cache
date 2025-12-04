@@ -1248,7 +1248,7 @@ class NPUModelRunner(GPUModelRunner):
         cost = cost_upd_states + cost_proc_reqs + cost_logits + cost_bitmask + cost_sampler + cost_disc + cost_drafter + cost_device_output + cost_output
         
         global pre_cost, cost_threshold
-        if abs(cost-pre_cost) > cost_threshold:
+        if abs(cost - pre_cost) > cost_threshold:
             logger.info(f" ***** execute model cost:{cost:.6f}="
                         f"{cost_upd_states:.6f}+{cost_proc_reqs:.6f}+{cost_logits:.6f}+{cost_bitmask:.6f}"
                         f"+{cost_disc:.6f}+{cost_sampler:.6f}+{cost_drafter:.6f}+{cost_device_output:.6f}+{cost_output:.6f}")
