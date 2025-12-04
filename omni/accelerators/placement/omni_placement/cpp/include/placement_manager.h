@@ -47,7 +47,7 @@ class Placement {
     std::thread init_thread_;   // Initialization thread
     std::atomic<bool> should_stop_{false};
     std::atomic<bool> should_stop_init_{false};
-    // 新增，用于 init_thread_
+    ; // 新增，用于 init_thread_
     std::atomic<bool> should_pause_{false};
     mutable std::mutex mtx_;
     std::atomic<bool> sub_thread_is_changing_{false};
@@ -129,20 +129,6 @@ class Placement {
         return std::unique_lock<std::mutex>(mtx_);
     }
     Distribution *get_distribution() const { return dist_ptr_; }
-    void init_recv_buf() { dist_ptr_->allocate_recv_buffs(moe_weight_->get_expert_size()); }
-    void placement_handle_instrucions(
-        std::vector<ChangeInstruction> changeInstructions_this_rank);
-    void placement_handle_one_batch(
-        std::vector<ChangeInstruction> changeInstructions);
-    bool check_instructions(std::vector<ChangeInstruction> insts);
-    void reorder_instructions(std::vector<ChangeInstruction> in,
-                              std::vector<ChangeInstruction> &out);
-    void merge_instructions(std::vector<ChangeInstruction> &in);
-    bool is_mergeful_and_merged(std::vector<std::vector<int>> &rank_used,
-                                int layer_1, int layer_2);
-    std::atomic<bool> buf_ready_flag_{false};
-    void placement_pause();
-    void placement_resume();
 };
 
 #endif // PLACEMENT_H

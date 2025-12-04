@@ -93,7 +93,7 @@ ClusterActivation::ClusterActivation(
     }
 
     // Since local tokens global experts -> glocal tokens local experts,
-    // npu_count_.get_length() must be less than
+    // npu_coun_.get_length() must be less than
     // get_num_layers()*(size_t)get_num_deploy_experts_per_rank()
     if (npu_count_.get_length() >
         get_num_layers() * (size_t)get_num_deploy_experts_per_rank()) {
@@ -475,4 +475,6 @@ void ClusterActivation::collect_from_txt(const std::string &txt_path) {
     file.close();
 }
 
+// 打印线程不再直接访问成员变量
+// FIXME: Plz Consider different rank
 void ClusterActivation::print_activations() {}

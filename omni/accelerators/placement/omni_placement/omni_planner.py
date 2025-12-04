@@ -11,9 +11,8 @@ import torch
 import torch_npu
 import torchair as tng
 import ctypes
-import importlib.resources
-import yaml
 
+from typing import Optional
 from .cluster_status import ClusterStatus
 from .placement_handler import create_cluster_activation, create_placement_manager, init_dram_weights, do_placement_optimizer
 from .optim.optimizers import Optimizer
@@ -23,7 +22,6 @@ from .expert_mapping import ExpertMapping
 from .utils import calculate_time
 from . import omni_placement
 from datetime import datetime
-from pathlib import Path
 
 import time
 
@@ -55,10 +53,9 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
         optimizers: List of optimization algorithms
         expert_mapping: Expert deployment pattern mapping
     """
-    def __init__(self, config_file: str = None, device: str = "npu",
+    def __init__(self, config_file: str = "/etc/omni/config.yaml", device: str = "npu",
                  rank: int = None, world_size: int = None, num_devices_per_host: int = 16,
-                 num_experts = 256, num_redundancy_shared_expert_rank=0, max_redundant_per_expert: int = None,
-                 max_redundant_per_rank: int = None, first_k_dense_replace: int = 0, num_layers: int = None):
+                 num_experts = 256, num_redundancy_shared_expert_rank=0):
         """Initialize OmniPlanner with configuration and distributed settings.
 
         Args:
@@ -68,25 +65,12 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
             world_size: Total number of processes in distributed environment
             num_devices_per_host: Number of devices per host machine (default: 8)
         """
-        current_file_path = Path(__file__).resolve()
-        default_config_path = current_file_path.parent.parent / "config.yaml"
-        config_file = config_file or str(default_config_path)
-                
-        if not os.path.exists(config_file):
-            raise FileNotFoundError(f"[Error] Config file not found at: {config_file}")
-        
+        # Load configuration
         self.config = Config(config_file)
-        print(f"[Info] Config file loaded from: {config_file}")
-        
         self.device = torch.device(device)
-        self.first_k_dense_replace = first_k_dense_replace
-        
-        try:
-            self.max_moe_layer_num = self.config.getattr("max_moe_layer_num", None)
-            if self.max_moe_layer_num is None:
-                self.max_moe_layer_num = num_layers - self.first_k_dense_replace
-        except:
-            print(f"[Placement-Error]-max_moe_layer_num is not defined in config.yaml and num_layers or first_k_dense_replace are not defined in the init func params, which is {num_layers} & {self.first_k_dense_replace}")
+        self.max_moe_layer_num = self.config.getattr("max_moe_layer_num",None)
+        if self.max_moe_layer_num is None:
+            print(f"[Placement-Error]-max_moe_layer_num is not defined in config.yaml")
             exit(1)
 
         # Initialize distributed settings with fallback
@@ -98,13 +82,9 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
         if self.enable_rank_round_robin is None:
             print(f"[Placement-Error]-enable_rank_round_robin is not defined in config.yaml")
             exit(1)
-        
-        self.max_redundant_per_rank = self.config.getattr('max_redundant_per_rank', max_redundant_per_rank) if self.enable_dynamic else None
-        self.max_redundant_per_expert = self.config.getattr('max_redundant_per_expert', max_redundant_per_expert) if self.enable_dynamic else None
 
         # Load and validate placement pattern
-        self.expert_mapping = ExpertMapping(self.config, self.device, self.rank, self.world_size, self.num_devices_per_host, self.enable_dynamic, num_experts, self.enable_rank_round_robin, self.max_redundant_per_expert,
-                                            self.max_redundant_per_rank, self.max_moe_layer_num)
+        self.expert_mapping = ExpertMapping(self.config, self.device, self.rank, self.world_size, self.num_devices_per_host, self.enable_dynamic, num_experts, self.enable_rank_round_robin)
         if (self.expert_mapping.get_world_size() != self.world_size):
             print(f"[Placement-Error]-Pattern world_size is {self.expert_mapping.get_world_size()} should be {self.world_size}.")
             exit(1)
@@ -137,24 +117,7 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
 
         # redundant_enable_per_layer, True is redundant layer, False is Origin Layer
         self.redundant_enable_per_layer = self.expert_mapping.get_redundant_enable_per_layer()
-        
-        # param for longcat zero expert
-        self.enable_zero_expert = getattr(self.config, 'enable_zero_expert', False)
-        self.normal_expert_ids = getattr(self.config, 'normal_expert_ids', 255)
-        
-        if self.enable_zero_expert:
-            self.plan_experts = self.plan_with_zero_experts
-        else:
-            self.plan_experts = self.plan_normal_experts
-        
-        print(self,flush=True)
-    
-    def __str__(self):
-        exclude_keys = ["config", "expert_mapping", "cluster_status", "npu_activation_count", "placement_manager", "selector",
-                        "max_activation_count","num_redundant_per_expert", "redundant_enable_per_layer", "cluster_activation"]
-        title = "************** Omni-Placement Info ************** \n \t"
-        attr_value = "\n \t".join("{}: {}".format(k, getattr(self,k)) for k in self.__dict__.keys() if k not in exclude_keys)
-        return title+attr_value+"\n"+title
+        print("OmniPlanner successfully initialized.")
 
     @classmethod
     def cleanup(cls):
@@ -200,14 +163,6 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
             print(f"Warning: world_size ({self.world_size}) is not evenly divisible by "
                   f"num_devices_per_host ({self.num_devices_per_host})")
 
-    def placement_pause(self) -> None:
-        if self.enable_dynamic or self.enable_dump:
-            self.placement_manager.placement_pause()
-
-    def placement_resume(self) -> None:
-        if self.enable_dynamic or self.enable_dump:
-            self.placement_manager.placement_resume()
-
     def _init_placement_manager(self) -> None:
         """Initialize placement handler, and activation tracking."""
         num_layers = self.expert_mapping.get_total_num_layers()
@@ -217,7 +172,6 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
             device=self.device,
             dtype=torch.int64
         )
-        torch._dynamo.mark_static(self.npu_activation_count)
         self.max_activation_count = int(1e16)
 
         self.cluster_activation = create_cluster_activation(
@@ -241,7 +195,7 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
             )
 
     def is_moe_layer(self, layer_idx_moe):
-        return 0 <= layer_idx_moe < self.max_moe_layer_num
+        return layer_idx_moe < self.max_moe_layer_num
     
     def start_dynamic_optimize_expert_load_balance(self):
         is_thread_required = self.enable_dynamic or self.enable_dump
@@ -256,7 +210,7 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
         layer_id: int,
         expert_id: int,
         current_rank: int,
-        experts_per_rank: int = None
+        experts_per_rank: int
     ) -> Tuple[bool, int]:
         """
         Check if expert is deployed on current rank and get its position.
@@ -270,25 +224,7 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
         Returns:
             Tuple (exists_on_rank, local_position)
         """
-        return self.expert_mapping.is_expert_on_current_rank(layer_id, expert_id, current_rank)
-    
-    def logical_to_all_physical(
-        self,
-        layer_id,
-        expert_id
-    ):
-        """
-        is_expert_on_current_rank func adapter for SGLang FrameWork
-        """
-        moe_layer_idx = self.get_moe_layer_idx(layer_id)
-        if not self.is_moe_layer(moe_layer_idx):
-            return [expert_id]
-        
-        exists, local_position = self.is_expert_on_current_rank(moe_layer_idx, expert_id, self.rank)
-        if not exists:
-            return []
-        else:
-            return [local_position + self.rank * self.get_max_num_deployed_expert_per_rank()]
+        return self.expert_mapping.is_expert_on_current_rank(layer_id, expert_id, current_rank, experts_per_rank)
 
     def expert_mapping_on_current_layer(
         self,
@@ -314,7 +250,7 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
         if self.enable_dynamic:
             omni_placement.do_placement_optimizer(self.placement_manager)
 
-    def plan_normal_experts(
+    def plan(
         self,
         layer_idx_moe: Optional[int] = None,
         tokens: Optional[torch.Tensor] = None,
@@ -349,91 +285,6 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
             batch_size = token_expert_ids.shape[0]
             token_expert_ids = expert_mapping[token_expert_ids, self.redundant_bias[:batch_size,] % self.num_redundant_per_expert[layer_idx_moe][token_expert_ids]]
         return tokens, token_expert_ids, token_expert_scores
-
-    def plan_with_zero_experts(
-        self,
-        layer_idx_moe: Optional[int] = None,
-        tokens: Optional[torch.Tensor] = None,
-        token_expert_ids: Optional[torch.Tensor] = None,
-        token_expert_scores: Optional[torch.Tensor] = None,
-        top_k: int = 8,
-        expert_mapping: Optional[torch.Tensor] = None,
-        is_prefill=True
-    ) -> Tuple[Optional[torch.Tensor], Optional[torch.Tensor], Optional[torch.Tensor]]:
-        """
-        Optimize token-to-expert mapping using configured optimizers.
-
-        This method takes input tokens and their initially assigned experts and scores. It computes
-        expert loads, updates the cluster status accordingly, and then optimizes the assignment
-        of tokens to experts by applying the configured optimization strategies.
-
-        Args:
-            layer_idx_moe: Identifier for the current layer (optional)
-            tokens: Input tokens tensor with shape [num_tokens, ...]
-            token_expert_ids: Initial expert assignments, shape [num_tokens, top_k], -1 indicates unassigned
-            token_expert_scores: Importance scores for expert assignments, shape [num_tokens, top_k]
-
-        Returns:
-            Tuple containing (original tokens, optimized expert IDs, optimized scores)
-        """
-    
-        if not self.is_moe_layer(layer_idx_moe):
-            return tokens, token_expert_ids, token_expert_scores
-        
-        mask = (token_expert_ids >= 0) & (token_expert_ids <= self.normal_expert_ids)
-        
-        if self.enable_rank_round_robin:
-            new_token_expert_ids = torch.where(
-                mask,
-                torch.nn.functional.embedding(
-                    token_expert_ids, 
-                    expert_mapping
-                ).squeeze(-1),
-                token_expert_ids
-            )
-        else:
-            batch_size = token_expert_ids.shape[0]
-            new_token_expert_ids = torch.where(
-                mask,
-                expert_mapping[
-                    token_expert_ids,
-                    (self.redundant_bias[:batch_size,] % self.num_redundant_per_expert[layer_idx_moe][token_expert_ids])
-                ],
-                token_expert_ids
-            )
-
-        return tokens, new_token_expert_ids, token_expert_scores
-
-    def plan(
-        self,
-        layer_idx_moe: Optional[int] = None,
-        tokens: Optional[torch.Tensor] = None,
-        token_expert_ids: Optional[torch.Tensor] = None,
-        token_expert_scores: Optional[torch.Tensor] = None,
-        top_k: int = 8,
-        expert_mapping: Optional[torch.Tensor] = None,
-        is_prefill=True
-    ) -> Tuple[Optional[torch.Tensor], Optional[torch.Tensor], Optional[torch.Tensor]]:
-        """
-        Optimize token-to-expert mapping using configured optimizers.
-
-        This method takes input tokens and their initially assigned experts and scores. It computes
-        expert loads, updates the cluster status accordingly, and then optimizes the assignment
-        of tokens to experts by applying the configured optimization strategies.
-
-        Args:
-            layer_idx_moe: Identifier for the current layer (optional)
-            tokens: Input tokens tensor with shape [num_tokens, ...]
-            token_expert_ids: Initial expert assignments, shape [num_tokens, top_k], -1 indicates unassigned
-            token_expert_scores: Importance scores for expert assignments, shape [num_tokens, top_k]
-
-        Returns:
-            Tuple containing (original tokens, optimized expert IDs, optimized scores)
-        """
-        # Input validation check
-        if not self.is_moe_layer(layer_idx_moe):
-            return tokens, token_expert_ids, token_expert_scores
-        return self.plan_experts(layer_idx_moe, tokens, token_expert_ids, token_expert_scores, top_k, expert_mapping, is_prefill)
 
 
     @staticmethod
@@ -492,7 +343,6 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
         if self.enable_dynamic and not self.is_redundant_share_expert_rank():
             moe_weights = self.placement_manager.get_moe_weights()
             init_dram_weights(moe_weights, param_dict, first_k_dense_replace,init_shm=False)
-            self.placement_manager.init_recv_buf()
     
     def is_redundant_share_expert_rank(self):
         return self.rank>=self.world_size
@@ -504,9 +354,6 @@ class OmniPlanner(metaclass=OmniPlannerMeta):
             else:
                 with tng.scope.npu_stream_switch('21'):
                     self.npu_activation_count[layer_idx_moe:layer_idx_moe + 1] = (self.npu_activation_count[layer_idx_moe:layer_idx_moe + 1]+expert_token_num[None]) % self.max_activation_count
-
-    def get_moe_layer_idx(self, layer_idx):
-        return layer_idx - self.first_k_dense_replace
 
 # Example usage
 if __name__ == "__main__":
