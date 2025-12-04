@@ -73,7 +73,7 @@ omni_cli 会在命令执行路径创建配置文件，并依赖该配置文件�
 
    # 开发工具
    omni_cli upgrade     # 开发中
-   omni_cli collect_log # 开发中
+   omni_cli collect_logs 
    omni_cli install_code
    omni_cli sync_code
    ```
@@ -312,18 +312,22 @@ omni_cli 会在命令执行路径创建配置文件，并依赖该配置文件�
    omni_cli upgrade --omni_package XXXXX.whl  --vllm_package XXXXX.whl --proxy_package XXXXX.rpm
    ```
 
-2. omni_cli collect_log
+2. omni_cli collect_logs
 
-    功能：将日志从各个容器中收集到执行机路径。
+    功能：将日志从各个容器中收集到执行机路径 /logs。
 
     参数说明：
 
-   > --name: 指定需要获取的日志，all, P, D, C分别代表所有日志、所有P日志、所有D日志、Proxy日志
+   > --help: 帮助信息
+   >
+   > --config_path：配置文件路径，默认为 $pwd/server_profiles.yml
+   >
+   > --name [暂不支持]: 指定需要获取的日志，all, P, D, C分别代表所有日志、所有P日志、所有D日志、Proxy日志
 
     使用示例：
 
    ```bash
-   omni_cli collect_log --name all
+   omni_cli collect_log --config_path test.yml
    ```
 
 3. omni_cli install_code
@@ -372,4 +376,3 @@ omni_cli 会在命令执行路径创建配置文件，并依赖该配置文件�
 5. ls命令需要返回容器状态
 6. start命令要检查服务是否拉起，以进度条方式展示
 7. 完成 omni_cli upgrade
-8. 完成 omni_cli collect_log

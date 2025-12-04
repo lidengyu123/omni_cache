@@ -1318,9 +1318,143 @@ def upgrade_packages():
     """Install the latest wheel package"""
     print("Under development")
 
-def collect_logs():
+def collect_logs(inventory_path):
     """Fetch logs"""
-    print("Under development")
+    # Read inventory file
+    with open(inventory_path, 'r') as f:
+        inventory_data = yaml.safe_load(f)
+
+    local_log_path = "/logs"
+    try:
+        os.mkdir(local_log_path)
+        print(f"Directory '{local_log_path}' created successfully")
+    except FileExistsError:
+        print(f"Directory '{local_log_path}' already exists")
+    except OSError as e:
+        print(f"Error creating directory: {e}")
+
+    # Get host-group mapping
+    host_groups = get_host_groups(inventory_data)
+
+    # Get all hosts and their variables using _walk_hosts
+    all_hosts = dict(_walk_hosts(inventory_data.get("all", inventory_data)))
+
+    # # Identify all hosts that need processing
+    # p_hosts = set()
+    # d_hosts = set()
+    # c_hosts = set()
+    # for host, groups in host_groups.items():
+    #     host_vars = all_hosts.get(host, {})
+
+    #     if 'P' in groups:
+    #         p_hosts.add(host)
+    #     if 'D' in groups:
+    #         d_hosts.add(host)
+    #     if 'C' in groups:
+    #         c_hosts.add(host)
+
+    # # All hosts that need processing
+    # all_target_hosts = p_hosts | d_hosts | c_hosts
+
+    all_target_hosts = [host for host, _groups in host_groups.items()]
+
+    # Create temporary script file
+    with tempfile.NamedTemporaryFile("w", delete=False, suffix=".sh") as tf:
+        script_path = tf.name
+
+        # Write script header
+        tf.write("#!/bin/bash\n\n")
+
+        # Add progress indicator function
+        tf.write("""
+# Function to show progress spinner
+show_spinner() {
+    local pid=$!
+    local delay=0.1
+    local spinstr='|/-\'
+    while [ "$(ps a | awk '{print $1}' | grep $pid)" ]; do
+        local temp=${spinstr#?}
+        printf " [%c] " "$spinstr"
+        local spinstr=$temp${spinstr%"$temp"}
+        sleep $delay
+        printf "\\b\\b\\b\\b\\b"
+    done
+    printf "    \\b\\b\\b\\b"
+}
+""")
+
+        # Collect logs from all target hosts
+        for host in all_target_hosts:
+            host_vars = all_hosts.get(host, {})
+            # Get actual connection address for the host
+            host_addr = host_vars.get("ansible_host", host)
+
+            # Get SSH key path (if exists)
+            ssh_private_key = host_vars.get("ansible_ssh_private_key_file", "")
+            ssh_password = host_vars.get("ansible_ssh_pass","")
+            ssh_user = host_vars.get("ansible_user", "")
+
+            # Build SSH command prefixes
+            ssh_prefix = "ssh"
+            rsync_prefix = "rsync -avz --quiet --delete"
+
+            if ssh_private_key:
+                ssh_prefix = f"{ssh_prefix} -i {ssh_private_key}"
+
+            if ssh_user:
+                ssh_prefix = f"{ssh_prefix} -l {ssh_user}"
+            
+            rsync_prefix = f"rsync -avz --quiet --delete -e '{ssh_prefix}'"
+
+            if not ssh_private_key and ssh_password:
+                rsync_prefix = f"sshpass -p {ssh_password} rsync -avz --quiet --delete"
+
+            env = host_vars.get("env", {})
+            log_path = env.get("LOG_PATH")
+            log_sub_dir = host if host != "c0" else "nginx"
+            tf.write(f"echo \"{INFO} Collecting logs from {host} from \'{host}:{log_path}/{log_sub_dir}\' to \'{local_log_path}\' \"\n")
+            tf.write(f"echo -n \"{INFO} Progress: \"\n")
+            tf.write(f"{rsync_prefix} {ssh_user}@{host_addr}:{log_path}/{log_sub_dir} {local_log_path}/ & show_spinner\n")
+            tf.write(f"echo \"Done\"\n\n")
+
+
+    # Set script execution permissions
+    os.chmod(script_path, 0o755)
+
+    # Execute script 
+
+    print("Collecting logs...")
+    try:
+        # Execute the script and capture output
+        process = subprocess.Popen(
+            [script_path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True
+        )
+
+        # Print output in real-time
+        for line in process.stdout:
+            print(line, end='')
+
+        # Wait for process to complete
+        process.wait()
+
+        if process.returncode == 0:
+            print("\nLogs collected successfully.")
+        else:
+            print(f"\nLog collection failed with return code {process.returncode}")
+            print("Error output:")
+            for line in process.stderr:
+                print(line, end='')
+    except Exception as e:
+        print(f"Error during log collection: {e}")
+    finally:
+        # Clean up temporary file
+        try:
+            os.unlink(script_path)
+        except:
+            pass
 
 def main():
     # Create main argument parser with description
@@ -1507,6 +1641,16 @@ def main():
         dry_run=args.dry_run
     ))
 
+    collect_logs_parser = subparsers.add_parser("collect_logs", help="Collect logs from containers to the local")
+    collect_logs_parser.add_argument(
+        "--deploy_path",
+        default=str(default_deploy_path),
+        help=f"Path to server_profiles.yml (default: {default_deploy_path})"
+    )
+    collect_logs_parser.set_defaults(func=lambda args: collect_logs(
+        inventory_path=str(default_deploy_path)
+    ))
+
     args = parser.parse_args()
     if hasattr(args, 'func'):
         if args.command == 'run':
@@ -1568,9 +1712,6 @@ def main():
     elif args.command == "upgrade":
         print(f"{INFO} Upgrade packages")
         upgrade_packages()
-    elif args.command == "collect_log":
-        print(f"{INFO} Fetch logs")
-        collect_logs()
 
 if __name__ == "__main__":
     main()
