@@ -1246,7 +1246,7 @@ class NPUModelRunner(GPUModelRunner):
         cost_threshold:float = float(os.environ.get("cost_threshold","0.01"))
         global pre_cost
         if cost-pre_cost > cost_threshold:
-            logger.debug(f" ***** execute model cost:{cost:.6f}="
+            logger.info(f" ***** execute model cost:{cost:.6f}="
                         f"{cost_upd_states:.6f}+{cost_proc_reqs:.6f}+{cost_logits:.6f}+{cost_bitmask:.6f}"
                         f"+{cost_disc:.6f}+{cost_sampler:.6f}+{cost_drafter:.6f}+{cost_device_output:.6f}+{cost_output:.6f}")
         pre_cost = cost
