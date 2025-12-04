@@ -542,7 +542,7 @@ def _preprocess_chat_batch(
     # whether use chunk
     can_fast = getattr(tokenizer, "is_fast", False)
     has_mm = any(mm is not None for mm in multi_modal_data_list)
-    use_chunk_path = OMNI_CHUNK_TOKENIZE and can_fast and not has_mm
+    use_chunk_path = OMNI_CHUNK_TOKENIZE and ChunkTokenizer and can_fast and not has_mm
 
     if not use_chunk_path:
         try:
@@ -574,7 +574,7 @@ def _preprocess_chat_batch(
                     results[i].input_ids = tokenizer.encode(prompt, add_special_tokens=True)
         return results
 
-    ids_no_sp_list, stats = ct.encode_batch_interleaved_with_stats(formatted_prompts, bytes_per_segment=32768, parallel=True)
+    ids_no_sp_list, _ = ct.encode_batch_interleaved_with_stats(formatted_prompts, bytes_per_segment=32768, parallel=True)
     all_input_ids = []
     for i, ids in enumerate(ids_no_sp_list):
         ids = tokenizer.build_inputs_with_special_tokens(ids)
