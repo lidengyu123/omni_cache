@@ -39,6 +39,7 @@ from omni_cli.omni_cfg import cfg_set_process
 from omni_cli.omni_cfg import cfg_delete_process
 from omni_cli.omni_inspect import print_node_config
 from omni_cli.omni_run import create_run_parser
+from omni_cli.service_check import print_node_list
 
 INFO    = "\033[92m[INFO]\033[0m"      # green
 WARNING = "\033[93m[WARNING]\033[0m"   # yellow
@@ -1032,36 +1033,6 @@ def _walk_hosts(node: Dict[str, Any]) -> List[Tuple[str, Dict[str, Any]]]:
     for _g, child in (node.get("children") or {}).items():
         out.extend(_walk_hosts(child))
     return out
-
-def print_node_list(inventory_path: str) -> None:
-    """
-    Print the current node list including role, name, and IP address.
-
-    Args:
-        inventory_path: Path to the inventory YAML file
-    """
-    inv_file = Path(inventory_path).expanduser().resolve()
-    with open(inv_file, "r", encoding="utf-8") as f:
-        inv = yaml.safe_load(f)
-
-    children = inv.get("all", {}).get("children", {})
-
-    print(f"{'Role':<5} | {'Name':<5} | {'IP Address':<15} | {'ascend_rt_visible_devices':<30}")
-    print("-" * 60)
-
-    for role, role_data in children.items():
-        if role not in ["C", "D", "P"]:
-            continue
-
-        hosts = role_data.get("hosts", {})
-
-        for host_name, host_data in hosts.items():
-            ip_address = host_data.get("ansible_host", "N/A")
-            ascend_rt_visible_devices = host_data.get("ascend_rt_visible_devices", "N/A")
-
-            print(f"{role:<5} | {host_name:<5} | {ip_address:<15} | {ascend_rt_visible_devices:<30}")
-
-    print("-" * 60)
 
 def run_docker_containers(
     inventory_path,
