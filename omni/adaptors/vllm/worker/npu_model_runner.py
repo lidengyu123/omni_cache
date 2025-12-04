@@ -75,6 +75,8 @@ NPU_GENERATOR_OFFSET_STEP = 12 # ascend npu, move 12 every one generation, which
 pre_num_reqs = 0
 pre_num_input_tokens = 0
 pre_cost = 0
+cost_threshold:float = float(os.environ.get("cost_threshold","0.01"))
+
 def _get_pad_size(num_seqs):
     tp_size = get_tensor_model_parallel_world_size()
     if model_extra_config.parall_config.attn_sp_size > 1:
@@ -412,11 +414,11 @@ class NPUModelRunner(GPUModelRunner):
         num_input_tokens = total_num_scheduled_tokens
         tp_rank = get_tensor_model_parallel_rank()
         if tp_rank == 0:
-            global pre_num_reqs,pre_num_input_tokens
+            global pre_num_reqs, pre_num_input_tokens
             if num_reqs != pre_num_reqs or num_input_tokens != pre_num_input_tokens:
                 logger.info(f"current num reqs = {num_reqs}, num_input_tokens = {num_input_tokens}")
-            pre_num_reqs = num_reqs
-            pre_num_input_tokens = num_input_tokens
+                pre_num_reqs = num_reqs
+                pre_num_input_tokens = num_input_tokens
         # OPTIMIZATION: Start copying the block table first.
         # This way, we can overlap the copy with the following CPU operations.
         self.input_batch.block_table.commit(num_reqs)
@@ -1243,9 +1245,9 @@ class NPUModelRunner(GPUModelRunner):
 
         cost_output = time.time() - start_9
         cost = cost_upd_states + cost_proc_reqs + cost_logits + cost_bitmask + cost_sampler + cost_disc + cost_drafter + cost_device_output + cost_output
-        cost_threshold:float = float(os.environ.get("cost_threshold","0.01"))
-        global pre_cost
-        if cost-pre_cost > cost_threshold:
+
+        global pre_cost, cost_threshold
+        if abs(cost - pre_cost) > cost_threshold:
             logger.info(f" ***** execute model cost:{cost:.6f}="
                         f"{cost_upd_states:.6f}+{cost_proc_reqs:.6f}+{cost_logits:.6f}+{cost_bitmask:.6f}"
                         f"+{cost_disc:.6f}+{cost_sampler:.6f}+{cost_drafter:.6f}+{cost_device_output:.6f}+{cost_output:.6f}")
