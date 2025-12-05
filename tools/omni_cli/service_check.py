@@ -134,7 +134,6 @@ class StatusChecker:
             )
             
             if result.returncode == 0:
-                # print("command exits with 0")
                 return True, result.stdout.strip()
 
             else:

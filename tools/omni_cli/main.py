@@ -1322,23 +1322,6 @@ def collect_logs(inventory_path):
     # Get all hosts and their variables using _walk_hosts
     all_hosts = dict(_walk_hosts(inventory_data.get("all", inventory_data)))
 
-    # # Identify all hosts that need processing
-    # p_hosts = set()
-    # d_hosts = set()
-    # c_hosts = set()
-    # for host, groups in host_groups.items():
-    #     host_vars = all_hosts.get(host, {})
-
-    #     if 'P' in groups:
-    #         p_hosts.add(host)
-    #     if 'D' in groups:
-    #         d_hosts.add(host)
-    #     if 'C' in groups:
-    #         c_hosts.add(host)
-
-    # # All hosts that need processing
-    # all_target_hosts = p_hosts | d_hosts | c_hosts
-
     all_target_hosts = [host for host, _groups in host_groups.items()]
 
     # Create temporary script file
@@ -1468,14 +1451,14 @@ def main():
     start_group.add_argument("--run-dev", action="store_true", help="Start in developer mode: Start the service, without ranktable and proxy")
 
     # STOP command configuration
-    srop_parser=subparsers.add_parser("stop", help="Stop the omni service")
+    stop_parser=subparsers.add_parser("stop", help="Stop the omni service")
     # 添加 --config_path 参数
-    srop_parser.add_argument(
+    stop_parser.add_argument(
         "--config_path",
         default=None,
         help="Path to the configuration file"
     )
-    srop_parser.add_argument(
+    stop_parser.add_argument(
         "--normal",
         nargs=1,
         metavar='config_path',
