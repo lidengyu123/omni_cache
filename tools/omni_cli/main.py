@@ -23,6 +23,7 @@ import shlex
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+import concurrent.futures
 
 from typing import Dict, Any, List, Tuple, Optional
 from omni_cli.config_transform import transform_deployment_config
@@ -1073,8 +1074,12 @@ def run_docker_containers(
         -v /usr/bin/hccn_tool:/usr/bin/hccn_tool \\
         -v /usr/share/zoneinfo/Asia/Shanghai:/etc/localtime"""
 
+    thread_pool_executor = concurrent.futures.ThreadPoolExecutor()
+    futures = []
+    scripts = []
+
     for host, hv in all_hosts:
-        print(f"\nProcessing host: {host}")
+        print(f"Processing host: {host}")
 
         # Determine role
         groups = host_groups.get(host, [])
@@ -1173,30 +1178,37 @@ def run_docker_containers(
                 print("===")
 
         if not dry_run:
-            try:
-                # Build ansible command
-                cmd = (
-                    f"ansible {shlex.quote(host)} "
-                    f"-i {shlex.quote(str(inv_file))} "
-                    f"-m script "
-                    f"-a {shlex.quote(str(script_path))}"
-                )
+            # Build ansible command
+            cmd = (
+                f"ansible {shlex.quote(host)} "
+                f"-i {shlex.quote(str(inv_file))} "
+                f"-m script "
+                f"-a {shlex.quote(str(script_path))}"
+            )
 
-                print(f"Executing script on host {host}:")
-                return_code = execute_command(cmd)
-                if return_code != 0:
-                    print(f"{ERROR} Deployment failed with return code {return_code}")
-                    raise Exception("Deployment failed")
-            finally:
-                # Clean up temporary file
-                try:
-                    script_path.unlink(missing_ok=True)
-                except Exception as e:
-                    print(f"{WARNING} Failed to delete temp file: {e}")
+            # Start executing script in a thread
+            print(f"Executing script on host {host}\n")
+            futures.append(thread_pool_executor.submit(execute_command, cmd))
+            scripts.append(script_path)
         else:
             # In dry-run mode, just show what command would be executed
             print(f"DRY RUN: Would execute for host {host}:")
             print(f"  ansible {host} -i {inv_file} -m script -a {script_path}")
+
+    for i, f in enumerate(futures):
+        try:
+            return_code = f.result()
+            if return_code != 0:
+                print(f"{ERROR} Deployment on {all_hosts[i][0]} failed with return code {return_code}")
+                raise Exception("Deployment failed")
+        except Exception as e:
+            print(e)
+        finally:
+            # Clean up temporary file
+            try:
+                scripts[i].unlink(missing_ok=True)
+            except Exception as e:
+                print(f"{WARNING} Failed to delete temp file: {e}")
 
     print("\nAll hosts processed.")
 
