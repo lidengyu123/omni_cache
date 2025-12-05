@@ -146,7 +146,7 @@ class StatusChecker:
             return False, f"SSH error: {e}"
 
     def check_log_error(self) -> Tuple[bool, str]:
-        command = f"tail -100 {self.log_file} | grep -E -i -q 'error|exception|fail|timeout|oom|segfault' 2>/dev/null && exit 1 || exit 0 "
+        command = f"tail -100 {self.log_file} | grep -E -i -q '^error|\[error\]|exception|fail|timeout|oom|segfault' 2>/dev/null && exit 1 || exit 0 "
         success, output = self.run_ssh_command(command)
 
         return success, output
