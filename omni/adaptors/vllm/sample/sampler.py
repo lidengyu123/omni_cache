@@ -246,7 +246,7 @@ class AscendSamplerV1(SamplerV1):
             p = sampling_metadata.top_p
             k = sampling_metadata.top_k
 
-            if os.getenv("OMNI_DISABLE_NPU_TOP_K_TOP_P_SAMPLE", "0") == "1":
+            if os.getenv("OMNI_DISABLE_NPU_TOP_K_TOP_P_SAMPLE", "0") == "1" or (k is None and p is None):
                 probs, idx = apply_top_k_top_p(
                     logits_or_prob, k, p, is_logits,
                 )
