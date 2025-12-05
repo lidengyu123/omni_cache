@@ -31,6 +31,7 @@ from vllm.model_executor.layers.quantization.base_config import (
     QuantizationConfig)
 from vllm.platforms import _Backend, current_platform
 from vllm.attention.layer import Attention
+from omni.models.config_loader.loader import model_extra_config
 
 if not hasattr(A.Attention, "_origin_init"):
     A.Attention._origin_init = A.Attention.__init__
