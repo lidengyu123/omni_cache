@@ -185,36 +185,24 @@ def attention_init_c8_qwen3moe(
     reg_prefix = prefix
 
     if prefix in cc.static_forward_context:
+        if not hasattr(cc, "_drafter_base"):
+            main_layers = []
+            for k in cc.static_forward_context.keys():
+                m0 = re.match(r"model\.layers\.(\d+)\.self_attn\.attn", k)
+                if m0:
+                    main_layers.append(int(m0.group(1)))
+            cc._drafter_base = max(main_layers) + 1 if main_layers else 0
 
-        def pick_idx(k):
-            m = re.match(r"model\.layers\.(\d+)\.self_attn\.attn", k)
-            return int(m.group(1)) if m else None
+        if not hasattr(cc, "_drafter_start"):
+            m1 = re.match(r"model\.layers\.(\d+)\.self_attn\.attn", prefix)
+            cc._drafter_start = int(m1.group(1)) if m1 else 0
 
-        used = [pick_idx(k) for k in cc.static_forward_context.keys()]
-        used = [x for x in used if x is not None]
-        base = (max(used) + 1) if used else 0
+        m2 = re.match(r"model\.layers\.(\d+)\.self_attn\.attn", prefix)
+        old_i = int(m2.group(1))
 
-        m = re.match(r"model\.layers\.(\d+)\.self_attn\.attn", prefix)
-        if m:
-            old_i = int(m.group(1))
-            drafter_prefixes = [
-                p for p in cc.static_forward_context.keys()
-                if "eagle3" in p or "drafter" in p
-            ]
-            if drafter_prefixes:
-                def get_i(p):
-                    m2 = re.match(r"model\.layers\.(\d+)\.self_attn\.attn", p)
-                    return int(m2.group(1)) if m2 else 0
+        real_i = old_i - cc._drafter_start
 
-                drafter_start = min(get_i(p) for p in drafter_prefixes)
-            else:
-                drafter_start = old_i
-
-            drafter_real_i = old_i - drafter_start   # index 0-based
-
-            reg_prefix = f"model.layers.{base + drafter_real_i}.self_attn.attn"
-        else:
-            reg_prefix = f"drafter.{prefix}"
+        reg_prefix = f"model.layers.{cc._drafter_base + real_i}.self_attn.attn"
 
     # Run "original Attention.init" first, but set quant_config to None
     A.Attention._origin_init(
