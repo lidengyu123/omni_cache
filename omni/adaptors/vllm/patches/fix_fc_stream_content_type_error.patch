@@ -1,12 +1,3 @@
-From 0521dd3aaaf47e7a1ce2f136cddeb44aef662a68 Mon Sep 17 00:00:00 2001
-From: chenyue1122 <16404554+chenyue1122@user.noreply.gitee.com>
-Date: Sun, 7 Dec 2025 11:32:22 +0800
-Subject: [PATCH] fix fc stream logic
-
----
- vllm/entrypoints/openai/serving_chat.py | 2 ++
- 1 file changed, 2 insertions(+)
-
 diff --git a/vllm/entrypoints/openai/serving_chat.py b/vllm/entrypoints/openai/serving_chat.py
 index 993c427..2358bdd 100644
 --- a/vllm/entrypoints/openai/serving_chat.py
@@ -21,5 +12,4 @@ index 993c427..2358bdd 100644
              # get what we've streamed so far for arguments
              # for the current tool
 -- 
-2.50.1.windows.1
 
