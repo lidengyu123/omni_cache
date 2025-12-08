@@ -123,6 +123,7 @@ RUN export http_proxy=${HTTP_PROXY} && \
     # rm -rf /workspace/dist && \
     pip install -i ${PIP_INDEX_URL} --trusted-host ${PIP_TRUSTED_HOST} \
         -r /workspace/requirements/develop.txt && \
+    pip uninstall -y triton && \
     rm -rf /workspace/requirements && \
     echo 'export LD_LIBRARY_PATH=$LD_LIBRARY_PATH:/usr/local/lib64:/usr/local/lib:/workspace/dist/lib' >> ~/.bashrc;
 
