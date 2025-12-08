@@ -23,7 +23,7 @@
     # Global Configuration 
     LOG_PATH: "/data/omniinfer/log_sgl"
     MODEL_PATH: "/efs_guiyang/infer/l00959355/LongCat-Flash-int8"
-    LOG_PATH_IN_EXECUTOR: "/home/omni_xtl/log_sgl"
+    LOG_PATH_IN_EXECUTOR: "/home/omni/log_sgl"
     CODE_PATH: "/data/l00959355/code/"
     CODE_PATH_IN_EXECUTOR: "/data/l00959355/code/"
 
@@ -34,7 +34,7 @@
     DOCKER_NAME_P: "lzh_sglang_prefill"
     DOCKER_NAME_D: "lzh_sglang_decode"
     DOCKER_NAME_C: "lzh_sglang_proxy"
-    SCRIPTS_PATH: "/tmp/p00603624/sglang/scripts"
+    SCRIPTS_PATH: "/tmp/l00959355/sglang/scripts"
     GLOO_SOCKET_IFNAME: "enp23s0f3"
     TARCE_LOG_PATH: "/dev/shm/p00603624/"
 
