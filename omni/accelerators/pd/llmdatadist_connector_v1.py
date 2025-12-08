@@ -144,7 +144,7 @@ class LLMDataDistConnector(KVConnectorBase_V1):
 
         if role == KVConnectorRole.SCHEDULER:
             if self.is_prefill:
-                self.connector_scheduler = PrefillConnectorScheduler(vllm_config, self.cluster_id_start, self.host_ip, str(self.host_port))
+                self.connector_scheduler = PrefillConnectorScheduler(vllm_config, self.host_cluster_id, self.host_ip, str(self.host_port))
             else:
                 self.connector_scheduler = DecodeConnectorScheduler(vllm_config)
             self.connector_worker = None
@@ -152,7 +152,7 @@ class LLMDataDistConnector(KVConnectorBase_V1):
             if self.is_prefill:
                 self.connector_worker = PrefillConnectorWorker(vllm_config, str(self.host_ip), str(self.host_port))
             else:
-                self.connector_worker = DecodeConnectorWorker(vllm_config, str(self.host_ip), self.cluster_id_start)
+                self.connector_worker = DecodeConnectorWorker(vllm_config, str(self.host_ip), self.host_cluster_id)
             self.connector_scheduler = None
 
     ############################################################
@@ -230,12 +230,12 @@ class LLMDataDistConnector(KVConnectorBase_V1):
 class PrefillConnectorScheduler:
     """Implementation of Scheduler side methods"""
 
-    def __init__(self, vllm_config, cluster_id_start: str, host_ip: str, host_port: str):
+    def __init__(self, vllm_config, host_cluster_id: str, host_ip: str, host_port: str):
         self.vllm_config = vllm_config
         self.host_cluster_id = host_cluster_id
         self.host_ip = host_ip
         self.host_port = host_port
-        logger.info("Initializing LLMDataDist Scheduler %s %s %s", cluster_id_start, host_ip, host_port)
+        logger.info("Initializing LLMDataDist Scheduler %s %s %s", host_cluster_id, host_ip, host_port)
         # initialize the dict to save requests finish time
         self.requests_finish_time = dict()
 
@@ -519,7 +519,7 @@ class DecodeConnectorScheduler:
 class DecodeConnectorWorker:
     """Worker implementation for datadist."""
 
-    def __init__(self, vllm_config: "VllmConfig", host_ip: str, cluster_id_start: int):
+    def __init__(self, vllm_config: "VllmConfig", host_ip: str, host_cluster_id: int):
         self.vllm_config = vllm_config
         self.host_cluster_id = host_cluster_id
         self.dp_rank = vllm_config.parallel_config.data_parallel_rank_local
