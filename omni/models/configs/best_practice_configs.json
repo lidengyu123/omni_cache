@@ -509,8 +509,8 @@
       "prefill_node_num": 4,
       "decode_node_num": 1,
       "pd_disaggregation": true,
-      "prefill_config_file": "longcat_prefill_w8a8_4p1d.json",
-      "decode_config_file": "longcat_decode_w8a8_4p1d.json"
+      "prefill_config_file": "longcat_prefill_w8a8_2p1d.json",
+      "decode_config_file": "longcat_decode_w8a8_2p1d.json"
    },
    {
       "model": "ling-mini",
