@@ -274,7 +274,7 @@ class AscendSamplerV1(SamplerV1):
                 res = torch_npu.npu_top_k_top_p_sample(logits, k, p, q)
                 return res[0]
             else:
-                logits += 20
+                logits += 20 # TODO: dirty hack, remove npu_top_k_top_p_sample bug fixed
                 res = torch_npu.npu_top_k_top_p_sample(logits, k, p, q, is_need_logits=True)
                 return torch.nn.functional.softmax(res[1], dim=-1), None
         else:
