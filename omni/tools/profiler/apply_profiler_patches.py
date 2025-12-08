@@ -493,12 +493,12 @@ def patch_ModelRunnerOutput():
         finished_sending_headers = kwargs.pop('finished_sending_headers', None)
         finished_recving_headers = kwargs.pop('finished_recving_headers', None)
         original_init(self, *args, **kwargs)
-        self.finished_sending_headers = finished_sending_headers
-        self.finished_recving_headers = finished_recving_headers
+        self.finished_sending_headers = finished_sending_headers if isinstance(finished_sending_headers, dict) else {}
+        self.finished_recving_headers = finished_recving_headers if isinstance(finished_recving_headers, dict) else {}
     ModelRunnerOutput.__init__ = patched_init
     if hasattr(EMPTY_MODEL_RUNNER_OUTPUT, 'req_ids'):
-        EMPTY_MODEL_RUNNER_OUTPUT.finished_sending_headers = None
-        EMPTY_MODEL_RUNNER_OUTPUT.finished_recving_headers = None
+        EMPTY_MODEL_RUNNER_OUTPUT.finished_sending_headers = {}
+        EMPTY_MODEL_RUNNER_OUTPUT.finished_recving_headers = {}
 
     import vllm.v1.core.sched.scheduler as sch
     _orig_init = sch.Scheduler.__init__
@@ -510,7 +510,8 @@ def patch_ModelRunnerOutput():
     orig_update_from_kv_xfer_finished = sch.Scheduler._update_from_kv_xfer_finished
     def new__update_from_kv_xfer_finished(self, model_runner_output: ModelRunnerOutput):
         if model_runner_output.finished_recving_headers:
-            for req_id, headers in (model_runner_output.finished_recving_headers.items() or {}):
+            for req_id in list(model_runner_output.finished_recving_headers.keys()):
+                headers = model_runner_output.finished_recving_headers.pop(req_id)
                 self.finished_recving_kv_req_headers[req_id] = headers
         orig_update_from_kv_xfer_finished(self, model_runner_output)
     sch.Scheduler._update_from_kv_xfer_finished = new__update_from_kv_xfer_finished
