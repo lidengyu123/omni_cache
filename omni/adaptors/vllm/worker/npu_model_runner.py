@@ -949,7 +949,7 @@ class NPUModelRunner(GPUModelRunner):
                     **model_kwargs,
                 )
             self.maybe_wait_for_kv_save()
-            finished_sending, finished_recving= self.get_finished_kv_transfers(scheduler_output)
+            finished_sending, finished_recving = self.get_finished_kv_transfers(scheduler_output)
             start_fc_exit = time.time()
         if isinstance(forward_results, tuple):
             raw_hidden_states, hidden_states = forward_results
@@ -1110,7 +1110,7 @@ class NPUModelRunner(GPUModelRunner):
                 else:
                     logger.warning("==== omni_cache is None, cannot sync ascend_cl_stream ====")
             hidden_states, raw_hidden_states, input_ids, temp_finished_sending, temp_finished_recving = self._execute_model(scheduler_output,
-                                                    attn_metadata, graph_pad_size, sample_indices, positions, intermediate_tensors)
+                                                attn_metadata, graph_pad_size, sample_indices, positions, intermediate_tensors)
             if temp_finished_sending is not None:
                 self.finished_sending.update(temp_finished_sending)
             if temp_finished_recving is not None:
