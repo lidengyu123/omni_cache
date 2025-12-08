@@ -200,7 +200,7 @@ class LLMDataDistConnector(KVConnectorBase_V1):
         return self.connector_worker.register_kv_caches(kv_caches)
 
     def get_finished(self,
-                     finished_req_ids: set[str]) -> tuple[set[str], set[str], dict[str, Any], dict[str, Any]]:
+                     finished_req_ids: set[str]) -> tuple[set[str], set[str]]:
         """Get the finished recving and sending requests."""
         if self.connector_worker is None:
             raise RuntimeError("self.connector_worker cannot be None")
@@ -333,14 +333,12 @@ class PrefillConnectorWorker:
     def start_load_kv(self, metadata: DatadistConnectorMetadataPrefill):
         pass
 
-    def get_finished(self, metadata: DatadistConnectorMetadataPrefill) -> tuple[set[str], set[str], dict[str, Any], dict[str, Any]]:
+    def get_finished(self, metadata: DatadistConnectorMetadataPrefill) -> tuple[set[str], set[str]]:
         """
         Get requests that are done sending or recving.
         """
         all_done_sending: set[str] = set()
         all_done_recving: set[str] = set()
-        all_done_sending_headers: dict[str, Any] = dict()
-        all_done_recving_headers: dict[str, Any] = dict()
 
         if self.rank == 0 and get_pp_group().is_last_rank:
             # Update requests_finish_time with new finish times from metadata
@@ -365,22 +363,23 @@ class PrefillConnectorWorker:
                     del self.requests_finish_time[req_id]
 
             if len(self.receive_req_list) == 0:
-                return all_done_sending, all_done_recving, all_done_sending_headers, all_done_recving_headers
+                return all_done_sending, all_done_recving
 
             with self._transfer_lock:
                 for item in self.receive_req_list:
                     req_id = item.get('remote_request_id')#item['remote_request_id']
                     logger.debug(f"Get_finished: request {req_id}")
-                    all_done_sending.add(req_id)
-                    if profiling_is_set:
-                        headers = item.get('trace_headers', {})
-                        all_done_sending_headers[req_id] = headers
                     # if the request's kv has been received, remove it from requests_finish_time
                     if req_id in self.requests_finish_time:
                         del self.requests_finish_time[req_id]
+                    if profiling_is_set:
+                        headers = item.get('trace_headers', {})
+                        headers_str = json.dumps(headers)
+                        req_id = req_id + '|' + headers_str
+                    all_done_sending.add(req_id)
                 self.receive_req_list.clear()
 
-        return all_done_sending, all_done_recving, all_done_sending_headers, all_done_recving_headers
+        return all_done_sending, all_done_recving
 
     def get_pulled_kv_req_list(self):
         while True:
@@ -553,7 +552,6 @@ class DecodeConnectorWorker:
             self.datadist_manager = manager_cls(vllm_config)
 
         self._recving_transfers: list = []
-        self._recving_transfers_headers = {}
         self._done_recving_count: defaultdict[str, int] = defaultdict(lambda: 0)
 
         self._pull_kv_lock = threading.Lock()
@@ -607,9 +605,11 @@ class DecodeConnectorWorker:
                         data_sent = [{'remote_request_id': remote_request_id, 'trace_headers': trace_headers or {}}]
                         self._send_pulled_kv_req_list(remote_host_ip, data_sent)
                         with self._transfer_lock:
-                            self._recving_transfers.append(request_id)
                             if profiling_is_set:
-                                self._recving_transfers_headers[request_id] = data_sent[0]['trace_headers']
+                                headers = data_sent[0]['trace_headers'] or None
+                                headers_str = json.dumps(headers)
+                                request_id = request_id + '|' + headers_str
+                            self._recving_transfers.append(request_id)
             except Exception as e:
                 logger.error("Sync pulled kv when tp > 1 and send failed: %s", e)
 
@@ -854,9 +854,11 @@ class DecodeConnectorWorker:
             data = [{'remote_request_id': remote_request_id, 'trace_headers': trace_headers or {}}]
             self._send_pulled_kv_req_list(remote_host_ip, data)
             with self._transfer_lock:
-                self._recving_transfers.append(request_id)
                 if profiling_is_set:
-                    self._recving_transfers_headers[request_id] = data[0]['trace_headers'] or None
+                    headers = data[0]['trace_headers'] or None
+                    headers_str = json.dumps(headers)
+                    request_id = request_id + '|' + headers_str
+                self._recving_transfers.append(request_id)
         else:
             if self.multi_thread_pull_kv:
                 # tp>1, send to decode to rank0 firstly.
@@ -875,9 +877,11 @@ class DecodeConnectorWorker:
                     data = [{'remote_request_id': remote_request_id, 'trace_headers': trace_headers or {}}]
                     self._send_pulled_kv_req_list(remote_host_ip, data)
                 with self._transfer_lock:
-                    self._recving_transfers.append(request_id)
                     if profiling_is_set:
-                        self._recving_transfers_headers[request_id] = data[0]['trace_headers'] or None
+                        headers = data[0]['trace_headers'] or None
+                        headers_str = json.dumps(headers)
+                        request_id = request_id + '|' + headers_str
+                    self._recving_transfers.append(request_id)
         logger.debug(f" ***** read block, req_id:{request_id}, local_block_ids:{local_block_ids}, remote_block_ids:{remote_block_ids}")
         cost = time.time() - start
         if self.tp_rank == 0:
@@ -899,28 +903,16 @@ class DecodeConnectorWorker:
         except Exception as e:
             logger.error(f"Failed to send reqest_id {json_data} to prefill: {e}")
 
-    def get_finished(self, metadata: DatadistConnectorMetadata) -> tuple[set[str], set[str], dict[str, Any], dict[str, Any]]:
+    def get_finished(self, metadata: DatadistConnectorMetadata) -> tuple[set[str], set[str]]:
         # for decode size, done_sending is no need
         all_done_sending: set[str] = set()
-        all_done_sending_headers: dict[str, Any] = dict()
         with self._transfer_lock:
             all_done_recving = self._pop_done_transfers(self._recving_transfers)
-            if profiling_is_set:
-                all_done_recving_headers = self._pop_done_transfers_headers(self._recving_transfers_headers)
-            else:
-                all_done_recving_headers: dict[str, Any] = dict()
         if len(all_done_recving) > 0:
             logger.debug(
                 "Get_finished: %s requests done recving", len(all_done_recving))
 
-        return all_done_sending, all_done_recving, all_done_sending_headers, all_done_recving_headers
-
-    def _pop_done_transfers_headers(self, transfers) -> dict:
-        done_req_headers = dict()
-        for req_id, headers in transfers.items():
-            done_req_headers[req_id] = headers
-        self._recving_transfers_headers.clear()
-        return done_req_headers
+        return all_done_sending, all_done_recving
 
     def _pop_done_transfers(self, transfers: list) -> set[str]:
         done_req_ids: set[str] = set()
