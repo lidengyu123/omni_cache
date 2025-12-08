@@ -47,3 +47,4 @@ git apply --whitespace=nowarn $PATCH_ROOT/openai_harmony_parser.patch
 git apply --whitespace=nowarn $PATCH_ROOT/pp_scheduler.patch
 git apply --whitespace=nowarn $PATCH_ROOT/apply_tool_parser_content.patch
 git apply --whitespace=nowarn $PATCH_ROOT/fix_fc_stream_content_type_error.patch
+git apply --whitespace=nowarn $PATCH_ROOT/fix_bug_reasoning.patch
