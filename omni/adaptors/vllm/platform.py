@@ -345,7 +345,7 @@ class NPUPlatform(Platform):
 
     @staticmethod
     def _check_required_env_vars():
-        """Check if THINK_START_TOKEN_ID,THINK_END_TOKEN_ID,AFTER_THINK_TOKEN_IDS are set."""
+        """Check if THINK_START_TOKEN_ID,THINK_END_TOKEN_ID are set."""
         ENABLE_MAX_TOKENS_EXCLUDE_REASONING = (os.environ.get("ENABLE_MAX_TOKENS_EXCLUDE_REASONING","0") == "1")
         ENABLE_REASONING_MAX_TOKENS = (os.environ.get("ENABLE_REASONING_MAX_TOKENS","0") == "1")
         THINK_START_TOKEN_ID: int = int(os.environ.get("THINK_START_TOKEN_ID","0"))
