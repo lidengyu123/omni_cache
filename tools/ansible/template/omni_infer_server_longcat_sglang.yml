@@ -298,6 +298,7 @@
       -e NODE_RANK=$NODE_RANK
       -e HOST_IP=$HOST_IP
       -e USE_OMNI_PROXY=$USE_OMNI_PROXY
+      -e PREFILL_POD_NUM=$PREFILL_POD_NUM
       -d $DOCKER_NAME_P 
       /bin/bash -c {{ansible_env.SCRIPTS_PATH}}/sglang_run_for_p.sh
 
@@ -310,6 +311,7 @@
       -e NODE_RANK=$NODE_RANK
       -e IP=$IP
       -e NNODES=$NNODES
+      -e PREFILL_POD_NUM=$PREFILL_POD_NUM
       -d $DOCKER_NAME_D 
       /bin/bash -c {{ansible_env.SCRIPTS_PATH}}/sglang_run_for_d.sh
 
