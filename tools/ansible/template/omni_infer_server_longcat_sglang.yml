@@ -98,7 +98,7 @@
       export ASCEND_CONNECT_TIMEOUT=30000
       export ASCEND_TRANSFER_TIMEOUT=30000
       export MLP_TP_SIZE=4
-      export PREFILL_POD_NUM=2
+      export PREFILL_POD_NUM=${PREFILL_POD_NUM:-1}
       python3 -m sglang.launch_server \
         --dtype bfloat16 \
         --model-path ${MODEL_PATH} \
@@ -142,7 +142,7 @@
       export SGLANG_DISAGGREGATION_QUEUE_SIZE=2
 
       export MLP_TP_SIZE=4
-      export PREFILL_POD_NUM=2
+      export PREFILL_POD_NUM=${PREFILL_POD_NUM:-1}
       export DISABLE_INPLACE_ADD_RMSNORM_FUSION_PASS=1
       export PYTORCH_NPU_ALLOC_CONF="expandable_segments:True"
 
