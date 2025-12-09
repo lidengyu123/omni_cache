@@ -198,7 +198,7 @@ def monkey_patch_async_generator_io_logger():
             elif yield_count == 2:
                 # Second chat_completion_stream_generator yield.
                 headers = self.headers_map.pop(request_id, {})
-                if headers.get('traceparent'):
+                if headers and headers.get('traceparent'):
                     timestamp = time.time_ns()
                     ttft_trace_id.set(headers.get("ttft_traceparent"))
                     ttft_start_time.set(headers.get('ttft_start_time'))
