@@ -249,9 +249,19 @@ class AscendSamplerV1(SamplerV1):
                 res = torch_npu.npu_top_k_top_p_sample(logits, k, p, q)
                 return res[0]
             else:
-                return apply_top_k_top_p(
-                    logits_or_prob, sampling_metadata.top_k, sampling_metadata.top_p, is_logits
-                )
+                p = sampling_metadata.top_p
+                k = sampling_metadata.top_k
+                if use_npu_top_k_top_p_sample == False or p is None or k is None:
+                    probs, idx = apply_top_k_top_p(
+                        logits_or_prob, sampling_metadata.top_k, sampling_metadata.top_p, is_logits,
+                    )
+                    return probs, idx
+                else:
+                    logits = logits_or_prob.type(torch.bfloat16)
+                    p = p.type(torch.bfloat16)
+                    k = k.type(torch.int32)
+                    res = torch_npu.npu_top_k_top_p_sample(logits, k, p, None, is_need_logits=True)
+                    return torch.nn.functional.softmax(res[1], dim=-1), None
         else:
             if do_sample:
                 return logits.argmax(dim=-1)

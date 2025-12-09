@@ -135,7 +135,7 @@ class SparseRejectionSamplerValidator(RejectionSamplerV1):
         num_sampling_tokens_per_req = (metadata.logits_indices.numel() // batch_size)
         num_spec_tokens_per_req = num_sampling_tokens_per_req - 1
         output = self.main_sampler.apply_sampling_params(
-            logits, sampling_metadata, metadata, key_tokens,
+            logits, sampling_metadata, metadata, key_tokens, False
         )
 
         if isinstance(output, tuple):
