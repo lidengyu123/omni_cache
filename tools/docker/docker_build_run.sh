@@ -17,6 +17,8 @@ CUSTOM_OPS=""
 NPU_PLATFORM="910C"
 ## Whether to start the apiserver at the end (True/False). Default True
 START_SERVER="True"
+## Python version to use during image build (e.g. 3.10, 3.11)
+PYTHON_VERSION="3.11.12"
 # base image tags
 BASE_IMAGE=test-infer-base:0.1
 # L1 image tags
@@ -49,6 +51,7 @@ Options:
     --L1-image <image>               Tag for the dev image build (default: ${L1_IMAGE})
     --L2-image <image>              Tag for the apiserver/user image build (default: ${L2_IMAGE})
     --branch <tag>                    Omni code version/branch to include (default: ${BRANCH})
+    --python-version <version>        Python version to use during build (default: ${PYTHON_VERSION})
     --build-target <L1|L2|both> Select which builds to run (default: ${BUILD_TARGET})
     --start-server <True|False>     Whether to start the apiserver after build (default: ${START_SERVER})
 
@@ -87,6 +90,9 @@ parse_long_option() {
             ;;
         --npu-platform)
             NPU_PLATFORM="$2"
+            ;;
+        --python-version)
+            PYTHON_VERSION="$2"
             ;;
         --model-name)
             MODEL_NAME="$2"
@@ -161,6 +167,7 @@ echo "BRANCH: ${BRANCH}"
 echo "CUSTOM_OPS: ${CUSTOM_OPS}"
 echo "BUILD_TARGET: ${BUILD_TARGET}"
 echo "START_SERVER: ${START_SERVER}"
+echo "PYTHON_VERSION: ${PYTHON_VERSION}"
 echo "=================="
 
 # Validate BUILD_TARGET
@@ -190,6 +197,7 @@ if [[ "${BUILD_TARGET}" == "L1" || "${BUILD_TARGET}" == "both" ]]; then
         --build-arg CANN_INSTALL_MODE="${CANN_INSTALL_MODE}" \
         --build-arg PIP_INDEX_URL="${PIP_INDEX_URL}" \
         --build-arg PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST}" \
+        --build-arg PYTHON_VERSION="${PYTHON_VERSION}" \
         --build-arg BASE_IMAGE=${BASE_IMAGE} \
         --build-context driver=/usr/local/Ascend \
         --build-context etc=/etc \
