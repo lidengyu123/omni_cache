@@ -245,17 +245,15 @@ class Qwen3MoeAttention(nn.Module):
 
         q_by_head = q.view(*q.shape[:-1], q.shape[-1] // self.head_dim,
                            self.head_dim)
-        with ConditionalTNGScope(super_kernel=not is_prefill and model_extra_config.operator_opt_config.use_super_kernel,
-                                        scope="superkernel_Qwen_attn1"):
-            # 这里开始做 rmsnorm
-            q_by_head = self.q_norm(q_by_head)
-            q = q_by_head.view(q.shape)
+        # 这里开始做 rmsnorm
+        q_by_head = self.q_norm(q_by_head)
+        q = q_by_head.view(q.shape)
 
-            k_by_head = k.view(*k.shape[:-1], k.shape[-1] // self.head_dim,
-                                self.head_dim)
-            # 第二个 rmsnorm
-            k_by_head = self.k_norm(k_by_head)
-            k = k_by_head.view(k.shape)
+        k_by_head = k.view(*k.shape[:-1], k.shape[-1] // self.head_dim,
+                            self.head_dim)
+        # 第二个 rmsnorm
+        k_by_head = self.k_norm(k_by_head)
+        k = k_by_head.view(k.shape)
 
         if attn_metadata is None:
             cos, sin = self.rotary_emb.get_cos_sin(positions)
@@ -263,11 +261,9 @@ class Qwen3MoeAttention(nn.Module):
             cos = attn_metadata.cos
             sin = attn_metadata.sin
 
-        with ConditionalTNGScope(super_kernel=not is_prefill and model_extra_config.operator_opt_config.use_super_kernel,
-                                        scope="superkernel_Qwen_attn1"):
-            # 这里做ApplyRotaryPosEmb 和 自注意力
-            q, k = self.rotary_emb(positions, q, k, cos, sin)
-            attn_output = self.attn(q, k, v)
+        # 这里做ApplyRotaryPosEmb 和 自注意力
+        q, k = self.rotary_emb(positions, q, k, cos, sin)
+        attn_output = self.attn(q, k, v)
         if model_extra_config.operator_opt_config.prefill_enable_mla_alltoall:
             attn_output = attn_output.reshape(-1)
             local_s = attn_output.shape[0] // (self.total_num_heads * self.head_dim)
@@ -356,27 +352,33 @@ class Qwen3MoeDecoderLayer(nn.Module):
             attn_metadata = attn_metadata[self.layer_name]
         is_prefill = attn_metadata is None or not attn_metadata.is_pd_seperate_d
         # Self Attention
-        if residual is None:
-            residual = hidden_states
-            hidden_states = self.input_layernorm(hidden_states)
-        else:
-            hidden_states, residual = self.input_layernorm(
+
+        with ConditionalTNGScope(super_kernel=not is_prefill and model_extra_config.operator_opt_config.use_super_kernel,
+                                     scope="superkernel_qwen_decode_layer"):
+            if residual is None:
+                residual = hidden_states
+                hidden_states = self.input_layernorm(hidden_states)
+            else:
+                hidden_states, residual = self.input_layernorm(
+                    hidden_states, residual)
+            if model_extra_config.operator_opt_config.use_prefetch and not is_prefill:
+                torch_npu.npu_prefetch(self.self_attn.qkv_proj.weight, hidden_states, model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024)
+                torch_npu.npu_prefetch(self.self_attn.o_proj.weight, hidden_states, model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024)
+
+        with ConditionalTNGScope(super_kernel=not is_prefill and model_extra_config.operator_opt_config.use_super_kernel,
+                                     scope="superkernel_qwen_decode_layer"):
+            hidden_states = self.self_attn(
+                positions=positions,
+                hidden_states=hidden_states,
+                kv_cache=kv_cache,
+                attn_metadata=attn_metadata
+            )
+
+        with ConditionalTNGScope(super_kernel=not is_prefill and model_extra_config.operator_opt_config.use_super_kernel,
+                                     scope="superkernel_qwen_decode_layer"):
+            # Fully Connected
+            hidden_states, residual = self.post_attention_layernorm(
                 hidden_states, residual)
-
-        if model_extra_config.operator_opt_config.use_prefetch and not is_prefill:
-            torch_npu.npu_prefetch(self.self_attn.qkv_proj.weight, hidden_states, model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024)
-            torch_npu.npu_prefetch(self.self_attn.o_proj.weight, hidden_states, model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024)
-
-        hidden_states = self.self_attn(
-            positions=positions,
-            hidden_states=hidden_states,
-            kv_cache=kv_cache,
-            attn_metadata=attn_metadata
-        )
-
-        # Fully Connected
-        hidden_states, residual = self.post_attention_layernorm(
-            hidden_states, residual)
     
         if is_prefill and model_extra_config.operator_opt_config.enable_mlp_seq_split:
             local_length = hidden_states.shape[0]
@@ -394,7 +396,9 @@ class Qwen3MoeDecoderLayer(nn.Module):
                 hidden_states_out.append(hidden_states)
             hidden_states = torch.cat(hidden_states_out)[:local_length]
         else:
-            hidden_states = self.mlp(hidden_states, is_prefill=is_prefill)
+            with ConditionalTNGScope(super_kernel=not is_prefill and model_extra_config.operator_opt_config.use_super_kernel,
+                                        scope="superkernel_qwen_decode_layer"):
+                hidden_states = self.mlp(hidden_states, is_prefill=is_prefill)
         return hidden_states, residual
 
 
