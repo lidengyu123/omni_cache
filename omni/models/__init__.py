@@ -142,6 +142,16 @@ def register_model():
         "OpenPanguVLForConditionalGeneration",
         "omni.models.pangu.modeling_openpangu_vl:OpenPanguVLForConditionalGeneration",
     )
+    
+    ModelRegistry.register_model(
+        "Glm4MoeForCausalLM",
+        "omni.models.glm.glm4_moe:Glm4MoeForCausalLM",
+    )
+    
+    ModelRegistry.register_model(
+        "Glm4MoeMTPModel",
+        "omni.models.glm.glm4_moe_mtp:Glm4MoeMTP",
+    )
 
     ModelRegistry.register_model(
         "GptOssForCausalLM",
