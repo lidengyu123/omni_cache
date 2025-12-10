@@ -30,6 +30,7 @@ BRANCH=master
 # - L2: only build Dockerfile.omniinfer
 # - both: build Dockerfile.base first, then Dockerfile.omniinfer (default)
 BUILD_TARGET="both"
+FRAMEWORK_TYPE="vllm"
 
 
 # Print usage/help
@@ -54,6 +55,7 @@ Options:
     --python-version <version>        Python version to use during build (default: ${PYTHON_VERSION})
     --build-target <L1|L2|both> Select which builds to run (default: ${BUILD_TARGET})
     --start-server <True|False>     Whether to start the apiserver after build (default: ${START_SERVER})
+    --framework-type <type>          Framework type to build (default: ${FRAMEWORK_TYPE})
 
 Examples:
     $0 --arch aarch64 --L2-image my-image:latest --model-name "Qwen/Qwen2.5-0.5B"
@@ -117,6 +119,9 @@ parse_long_option() {
             ;;
         --build-target)
             BUILD_TARGET="$2"
+            ;;
+        --framework-type)
+            FRAMEWORK_TYPE="$2"
             ;;
         --help)
             print_help
@@ -216,19 +221,31 @@ fi
 
 ## L2_IMAGE user image with apiserver
 if [[ "${BUILD_TARGET}" == "L2" || "${BUILD_TARGET}" == "both" ]]; then
-    echo "Building apiserver/user image (Dockerfile.omniinfer) -> ${L2_IMAGE}"
-    docker build --progress=plain --no-cache -f Dockerfile.omniinfer \
-        --build-arg HTTP_PROXY="${PROXY}" \
-        --build-arg PIP_INDEX_URL="${PIP_INDEX_URL}" \
-        --build-arg PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST}" \
-        --build-arg BRANCH="${BRANCH}" \
-        --build-arg NPU_PLATFORM="${NPU_PLATFORM}" \
-        --build-arg BASE_IMAGE=${L1_IMAGE} \
-        --build-arg CUSTOM_OPS="${CUSTOM_OPS}" \
-        --target omininfer_openai \
-        -t ${L2_IMAGE} .
+    if [[ "${FRAMEWORK_TYPE}" == "VLLM" || "${FRAMEWORK_TYPE}" == "vllm" ]]; then
+        echo "Building omniinfer_vllm image (Dockerfile.omniinfer) -> ${L2_IMAGE}"
+        docker build --progress=plain --no-cache -f Dockerfile.omniinfer \
+            --build-arg HTTP_PROXY="${PROXY}" \
+            --build-arg PIP_INDEX_URL="${PIP_INDEX_URL}" \
+            --build-arg PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST}" \
+            --build-arg BRANCH="${BRANCH}" \
+            --build-arg NPU_PLATFORM="${NPU_PLATFORM}" \
+            --build-arg BASE_IMAGE=${L1_IMAGE} \
+            --build-arg CUSTOM_OPS="${CUSTOM_OPS}" \
+            --target omininfer_openai \
+            -t ${L2_IMAGE} .
+    else
+        echo "Building omniinfer_vllm image (Dockerfile.sglang) -> ${L2_IMAGE}"
+        docker build --progress=plain --no-cache -f Dockerfile.sglang \
+            --build-arg HTTP_PROXY="${PROXY}" \
+            --build-arg PIP_INDEX_URL="${PIP_INDEX_URL}" \
+            --build-arg PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST}" \
+            --build-arg BASE_IMAGE=${L1_IMAGE} \
+            --build-arg CUSTOM_OPS="${CUSTOM_OPS}" \
+            --build-arg ARCHITECTURE="${ARCH}" \
+            -t ${L2_IMAGE} .
+    fi
 else
-    echo "Skipping Dockerfile.omniinfer build (BUILD_TARGET=${BUILD_TARGET})"
+    echo "Skipping L2 image build (BUILD_TARGET=${BUILD_TARGET})"
 fi
 
 
@@ -236,12 +253,14 @@ fi
 # Create a temp container name that includes a sanitized L2 image identifier
 # so it's easy to distinguish artifacts when building different images.
 # Sanitize image tag to allowed Docker name characters (alphanumeric, . _ -)
-SAFE_L2_IMAGE=$(echo "${L2_IMAGE}" | sed 's/[:\/]/_/g; s/[^a-zA-Z0-9._-]/_/g')
-TEMP_CONTAINER="dist_${SAFE_L2_IMAGE}_$(date +"%Y-%m-%d_%H%M%S")"
-echo "Using temporary container: ${TEMP_CONTAINER}"
-docker run --name ${TEMP_CONTAINER} -d ${L2_IMAGE}
-docker cp ${TEMP_CONTAINER}:/workspace/dist ${TEMP_CONTAINER}/
-docker rm -f ${TEMP_CONTAINER}
+if [[ "${FRAMEWORK_TYPE}" == "VLLM" || "${FRAMEWORK_TYPE}" == "vllm" ]]; then
+    SAFE_L2_IMAGE=$(echo "${L2_IMAGE}" | sed 's/[:\/]/_/g; s/[^a-zA-Z0-9._-]/_/g')
+    TEMP_CONTAINER="dist_${SAFE_L2_IMAGE}_$(date +"%Y-%m-%d_%H%M%S")"
+    echo "Using temporary container: ${TEMP_CONTAINER}"
+    docker run --name ${TEMP_CONTAINER} -d ${L2_IMAGE}
+    docker cp ${TEMP_CONTAINER}:/workspace/dist ${TEMP_CONTAINER}/
+    docker rm -f ${TEMP_CONTAINER}
+fi
 
 
 ## start apiserver and download model (controlled by START_SERVER)
