@@ -1,7 +1,7 @@
 [submodule "components/omni-npu"]
 	path = components/omni-npu
 	url = https://gitee.com/omniai/omni-npu.git
-	branch = master
+    branch = master
 
 # [submodule "components/omni-cache"]
 # 	  path = components/omni-cache
