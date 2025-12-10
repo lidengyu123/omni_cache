@@ -60,6 +60,12 @@ from omni.adaptors.vllm.worker.cache_engine import CacheEngine
 from omni.adaptors.vllm.utils import get_attr_by_names
 from omni.accelerators.pd.omni_cache_connector_v1 import decode_h2d_trigger
 
+import json
+profiling_is_set = os.getenv("PROFILING_NAMELIST", None) is not None
+if profiling_is_set:
+    from omni.tools.profiler.apply_profiler_patches import patch_ModelRunnerOutput
+    patch_ModelRunnerOutput()
+
 if TYPE_CHECKING:
     import xgrammar as xgr  # type: ignore[import-untyped]
     from vllm.v1.core.sched.output import SchedulerOutput
@@ -71,6 +77,12 @@ logger = init_logger("vllm.npu_model_runner")
 _GLOBAL_STEP = 0
 MAX_GEAR_NUM = 6
 NPU_GENERATOR_OFFSET_STEP = 12 # ascend npu, move 12 every one generation, which is 4 on cuda.
+
+PRE_NUM_REQS = 0
+PRE_NUM_INPUT_TOKENS = 0
+COUNTER = 0
+PRE_COST = 0
+COST_THRESHOLD: float = float(os.environ.get("NPU_MODEL_RUNNER_COST_THRESHOLD", "0"))
 
 def _get_pad_size(num_seqs):
     tp_size = get_tensor_model_parallel_world_size()
@@ -132,12 +144,14 @@ class NPUModelRunner(GPUModelRunner):
             self.use_penalty = vllm_config.additional_config.get("use_penalty", False)
             self.topk = vllm_config.additional_config.get("rejection_sampler_topk", -1)
             self.total_step = vllm_config.additional_config.get("multi_step", 1)
+            self.combine_block = vllm_config.additional_config.get("combine_block", 1)
             self.use_process_before_sample = vllm_config.additional_config.get("use_process_before_sample", False)
         else:
             self.use_rejection_sampler = False
             self.use_penalty = False
             self.topk = -1
             self.total_step = 1
+            self.combine_block = 1
             self.use_process_before_sample = False
         self.curr_step = 0
         num_tokens_per_reqs_decode = 1 if not self.use_spec_decode else (1 + self.speculative_config.num_speculative_tokens)
@@ -181,9 +195,11 @@ class NPUModelRunner(GPUModelRunner):
         self.chunk_next_tokens = torch.zeros(
             self.max_num_reqs * num_tokens_per_reqs_decode, dtype= torch.int64, device=self.device
         )
+        self.max_num_blocks_per_req = cdiv(self.model_config.max_model_len,
+                                           self.block_size*self.combine_block)*self.combine_block
         self.graph_block_tables = np.zeros(
             (self.max_num_reqs * num_tokens_per_reqs_decode,
-             (self.model_config.max_model_len + self.block_size - 1) // self.block_size),
+             self.max_num_blocks_per_req),
             dtype=np.int32)
 
         self.cu_num_draft_tokens = torch.zeros(
@@ -214,8 +230,6 @@ class NPUModelRunner(GPUModelRunner):
 
         self.attn_mask = None
         self.attn_state = None
-        self.max_num_blocks_per_req = cdiv(self.model_config.max_model_len,
-                                           self.block_size)
 
         self.model_mark_static = False
         self.dummy_model_mark_static = False
@@ -409,8 +423,17 @@ class NPUModelRunner(GPUModelRunner):
         num_input_tokens = total_num_scheduled_tokens
         tp_rank = get_tensor_model_parallel_rank()
         if tp_rank == 0:
-            logger.warning(f"current num reqs = {num_reqs}, num_input_tokens = {num_input_tokens}")
-
+            if COST_THRESHOLD == 0:
+                logger.info(f"current num reqs = {num_reqs}, num_input_tokens = {num_input_tokens}")
+            else:
+                global PRE_NUM_REQS, PRE_NUM_INPUT_TOKENS, COUNTER
+                if num_reqs != PRE_NUM_REQS or num_input_tokens != PRE_NUM_INPUT_TOKENS:
+                    logger.info(f"current num reqs = {num_reqs}, num_input_tokens = {num_input_tokens}, last_counter = {COUNTER}")
+                    PRE_NUM_REQS = num_reqs
+                    PRE_NUM_INPUT_TOKENS = num_input_tokens
+                    COUNTER = 0
+                else:
+                    COUNTER += 1
         # OPTIMIZATION: Start copying the block table first.
         # This way, we can overlap the copy with the following CPU operations.
         self.input_batch.block_table.commit(num_reqs)
@@ -981,6 +1004,19 @@ class NPUModelRunner(GPUModelRunner):
         output.finished_sending = finished_sending
         output.finished_recving = finished_recving
         output.loading_kv_failure = loading_kv_failure
+        if profiling_is_set:
+            finished_sending_raw = set()
+            finished_recving_raw = set()
+            for item in finished_sending:
+                req_id, headers_str = item.split('|', 1)
+                finished_sending_raw.add(req_id)
+                output.finished_sending_headers[req_id] = json.loads(headers_str)
+            for item in finished_recving:
+                req_id, headers_str = item.split('|', 1)
+                finished_recving_raw.add(req_id)
+                output.finished_recving_headers[req_id] = json.loads(headers_str)
+            output.finished_sending = finished_sending_raw
+            output.finished_recving = finished_recving_raw
         return output
 
     @staticmethod
@@ -1075,7 +1111,7 @@ class NPUModelRunner(GPUModelRunner):
                 else:
                     logger.warning("==== omni_cache is None, cannot sync ascend_cl_stream ====")
             hidden_states, raw_hidden_states, input_ids, temp_finished_sending, temp_finished_recving = self._execute_model(scheduler_output,
-                                                   attn_metadata, graph_pad_size, sample_indices, positions, intermediate_tensors)
+                                                attn_metadata, graph_pad_size, sample_indices, positions, intermediate_tensors)
             if temp_finished_sending is not None:
                 self.finished_sending.update(temp_finished_sending)
             if temp_finished_recving is not None:
@@ -1237,10 +1273,13 @@ class NPUModelRunner(GPUModelRunner):
 
         cost_output = time.time() - start_9
         cost = cost_upd_states + cost_proc_reqs + cost_logits + cost_bitmask + cost_sampler + cost_disc + cost_drafter + cost_device_output + cost_output
-        logger.debug(f" ***** execute model cost:{cost:.6f}="
-                    f"{cost_upd_states:.6f}+{cost_proc_reqs:.6f}+{cost_logits:.6f}+{cost_bitmask:.6f}"
-                    f"+{cost_disc:.6f}+{cost_sampler:.6f}+{cost_drafter:.6f}+{cost_device_output:.6f}+{cost_output:.6f}")
 
+        global PRE_COST, COST_THRESHOLD
+        if abs(cost - PRE_COST) >= COST_THRESHOLD:
+            logger.info(f" ***** execute model cost:{cost:.6f}="
+                        f"{cost_upd_states:.6f}+{cost_proc_reqs:.6f}+{cost_logits:.6f}+{cost_bitmask:.6f}"
+                        f"+{cost_disc:.6f}+{cost_sampler:.6f}+{cost_drafter:.6f}+{cost_device_output:.6f}+{cost_output:.6f}")
+        PRE_COST = cost
         finished_sending = self.finished_sending
         finished_recving = self.finished_recving
         loading_kv_failure = self.loading_kv_failure
@@ -1259,7 +1298,7 @@ class NPUModelRunner(GPUModelRunner):
                     selected_token_ranks=positions[:hidden_states.shape[0]].cpu()
                 )
 
-        return ModelRunnerOutput(
+        output = ModelRunnerOutput(
             req_ids=self.input_batch.req_ids,
             req_id_to_index=self.input_batch.req_id_to_index,
             sampled_token_ids=cached_sampled_token_ids,
@@ -1270,6 +1309,20 @@ class NPUModelRunner(GPUModelRunner):
             finished_recving=finished_recving,
             loading_kv_failure=loading_kv_failure,
         )
+        if profiling_is_set:
+            finished_sending_raw = set()
+            finished_recving_raw = set()
+            for item in finished_sending:
+                req_id, headers_str = item.split('|', 1)
+                finished_sending_raw.add(req_id)
+                output.finished_sending_headers[req_id] = json.loads(headers_str)
+            for item in finished_recving:
+                req_id, headers_str = item.split('|', 1)
+                finished_recving_raw.add(req_id)
+                output.finished_recving_headers[req_id] = json.loads(headers_str)
+            output.finished_sending = finished_sending_raw
+            output.finished_recving = finished_recving_raw
+        return output
 
     def recompute_fallback(self, scheduler_output: "SchedulerOutput"):
         remove_req_indices = []
@@ -1476,7 +1529,7 @@ class NPUModelRunner(GPUModelRunner):
         self.kv_cache_config = kv_cache_config
         self.input_batch = InputBatch(
             max_num_reqs=self.max_num_reqs,
-            max_model_len=self.model_config.max_model_len,
+            max_model_len=self.max_num_blocks_per_req*self.block_size,
             max_num_batched_tokens=self.max_num_tokens,
             device=self.device,
             pin_memory=is_pin_memory_available(),
@@ -1560,7 +1613,7 @@ class NPUModelRunner(GPUModelRunner):
         self.kv_cache_config = kv_cache_config
         self.input_batch = InputBatch(
             max_num_reqs=self.max_num_reqs,
-            max_model_len=self.model_config.max_model_len,
+            max_model_len=self.max_num_blocks_per_req*self.block_size,
             max_num_batched_tokens=self.max_num_tokens,
             device=self.device,
             pin_memory=is_pin_memory_available(),
