@@ -36,10 +36,10 @@ WORKDIR /workspace
 
 COPY --from=builder /usr/local /usr/local/
 COPY ./copy_data/msgpack-c-6.1.0.tar.gz /workspace/
-
+ARG PYTHON_VERSION
 # Install python and packages
-RUN echo "/usr/local/lib" > /etc/ld.so.conf.d/python3.11.conf && \
-    ln -sf /usr/local/bin/python3.11 /usr/bin/python && \
+RUN echo "/usr/local/lib" > /etc/ld.so.conf.d/python${PYTHON_VERSION%.*}.conf && \
+    ln -sf /usr/local/bin/python${PYTHON_VERSION} /usr/bin/python && \
     ln -sf /usr/local/bin/pip3 /usr/bin/pip && \
     ln -sf /usr/local/bin/pip3 /usr/bin/pip3 && \
     export http_proxy=${HTTP_PROXY} && \
@@ -75,8 +75,6 @@ RUN mkdir -p /workspace/copy_data && \
     mkdir -p /usr/local/Ascend/driver
 
 # Copy Ascend files
-COPY --from=driver /driver /usr/local/Ascend/driver
-COPY --from=etc /ascend_install.info /etc/ascend_install.info
 COPY copy_data /workspace/copy_data/
 
 # Install PyTorch according to architecture

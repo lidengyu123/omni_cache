@@ -199,8 +199,6 @@ if [[ "${BUILD_TARGET}" == "L1" || "${BUILD_TARGET}" == "both" ]]; then
         --build-arg PIP_TRUSTED_HOST="${PIP_TRUSTED_HOST}" \
         --build-arg PYTHON_VERSION="${PYTHON_VERSION}" \
         --build-arg BASE_IMAGE=${BASE_IMAGE} \
-        --build-context driver=/usr/local/Ascend \
-        --build-context etc=/etc \
         -t ${L1_IMAGE} .
     # If the user only wanted to build the base image, stop here
     if [[ "${BUILD_TARGET}" == "L1" ]]; then
