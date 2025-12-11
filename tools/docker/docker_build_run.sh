@@ -31,6 +31,8 @@ BRANCH=master
 # - both: build Dockerfile.base first, then Dockerfile.omniinfer (default)
 BUILD_TARGET="both"
 FRAMEWORK_TYPE="vllm"
+BUILD_FOR_YUNDAO="false"
+YUNDAO_IMAGE="test-infer-yundao:0.1"
 
 
 # Print usage/help
@@ -51,10 +53,13 @@ Options:
     --base-image <image>              Tag for the base image build (default: ${BASE_IMAGE})
     --L1-image <image>               Tag for the dev image build (default: ${L1_IMAGE})
     --L2-image <image>              Tag for the apiserver/user image build (default: ${L2_IMAGE})
+    --custom-ops <ops>                Custom operator packages to include (default: ${CUSTOM_OPS})
+    --yundao-image <image>          Tag for the Yundao image build (default: ${YUNDAO_IMAGE})
     --branch <tag>                    Omni code version/branch to include (default: ${BRANCH})
     --python-version <version>        Python version to use during build (default: ${PYTHON_VERSION})
-    --build-target <L1|L2|both> Select which builds to run (default: ${BUILD_TARGET})
+    --build-target <L1|L2|both|skip> Select which builds to run (default: ${BUILD_TARGET})
     --start-server <True|False>     Whether to start the apiserver after build (default: ${START_SERVER})
+    --build-for-yundao <True|False>  Whether to build image for Yundao environment (default: ${BUILD_FOR_YUNDAO})
     --framework-type <type>          Framework type to build (default: ${FRAMEWORK_TYPE})
 
 Examples:
@@ -111,6 +116,9 @@ parse_long_option() {
         --L2-image)
             L2_IMAGE="$2"
             ;;
+        --yundao-image)
+            YUNDAO_IMAGE="$2"
+            ;;
         --branch)
             BRANCH="$2"
             ;;
@@ -122,6 +130,9 @@ parse_long_option() {
             ;;
         --framework-type)
             FRAMEWORK_TYPE="$2"
+            ;;
+        --build-for-yundao)
+            BUILD_FOR_YUNDAO="$2"
             ;;
         --help)
             print_help
@@ -168,16 +179,19 @@ echo "NPU_PLATFORM: ${NPU_PLATFORM}"
 echo "BASE_IMAGE: ${BASE_IMAGE}"
 echo "L1_IMAGE: ${L1_IMAGE}"
 echo "L2_IMAGE: ${L2_IMAGE}"
+echo "YUNDAO_IMAGE: ${YUNDAO_IMAGE}"
 echo "BRANCH: ${BRANCH}"
 echo "CUSTOM_OPS: ${CUSTOM_OPS}"
 echo "BUILD_TARGET: ${BUILD_TARGET}"
 echo "START_SERVER: ${START_SERVER}"
 echo "PYTHON_VERSION: ${PYTHON_VERSION}"
+echo "FRAMEWORK_TYPE: ${FRAMEWORK_TYPE}"
+echo "BUILD_FOR_YUNDAO: ${BUILD_FOR_YUNDAO}"  
 echo "=================="
 
 # Validate BUILD_TARGET
-if [[ ! "${BUILD_TARGET}" =~ ^(L1|L2|both)$ ]]; then
-    echo "Unknown build target: ${BUILD_TARGET}. Use one of: L1, L2, both." >&2
+if [[ ! "${BUILD_TARGET}" =~ ^(L1|L2|both|skip)$ ]]; then
+    echo "Unknown build target: ${BUILD_TARGET}. Use one of: L1, L2, both, skip." >&2
     exit 2
 fi
 
@@ -246,6 +260,15 @@ if [[ "${BUILD_TARGET}" == "L2" || "${BUILD_TARGET}" == "both" ]]; then
     fi
 else
     echo "Skipping L2 image build (BUILD_TARGET=${BUILD_TARGET})"
+fi
+
+if [[ ("${BUILD_FOR_YUNDAO}" == "True" || "${BUILD_FOR_YUNDAO}" == "true" || "${BUILD_FOR_YUNDAO}" == "1")  && "${BUILD_TARGET}" != "L1" ]]; then
+    echo "Building Yundao image (Dockerfile.yundao) -> ${YUNDAO_IMAGE}"
+    docker build --progress=plain --no-cache -f Dockerfile.yundao \
+        --build-arg BASE_IMAGE=${L2_IMAGE} \
+        -t ${YUNDAO_IMAGE} .
+else
+    echo "Skipping Yundao image build (BUILD_FOR_YUNDAO=${BUILD_FOR_YUNDAO}, BUILD_TARGET=${BUILD_TARGET})"
 fi
 
 
