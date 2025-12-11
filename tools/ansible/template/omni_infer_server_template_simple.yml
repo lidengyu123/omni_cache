@@ -23,8 +23,8 @@
     # Global Configuration
     LOG_PATH: "/data/log_path"
     MODEL_PATH: "/data/models/DeepSeek-V31-Terminus-INT8"
-    MODEL_LEN_MAX_PREFILL: "32000"
-    MODEL_LEN_MAX_DECODE: "30000"
+    MODEL_LEN_MAX_PREFILL: "1024"
+    MODEL_LEN_MAX_DECODE: "1024"
     LOG_PATH_IN_EXECUTOR: "/data/log_path_in_executor"
     CODE_PATH: "/data/local_code_path"
     KV_CONNECTOR: "AscendHcclConnectorV1"
@@ -42,7 +42,8 @@
     USE_OMNI_PROXY: "1"
 
     # Tensor Parallel Size
-    DECODE_TENSOR_PARALLEL_SIZE: "1"
+    # DECODE_TENSOR_PARALLEL_SIZE: "1"
+    DECODE_TENSOR_PARALLEL_SIZE: "16"  # Decode 走TP16
 
   vars:
     docker_run_cmd: |
@@ -87,9 +88,9 @@
       export ENDPOINT_PORT={{hostvars[inventory_hostname].api_port | int + 100}}
       KV_EVENTS_CONFIG='{"enable_kv_cache_events":true,"publisher":"zmq","topic":"kv-events","endpoint":"tcp://*:'${ENDPOINT_PORT}'"}'
       if [ ${USE_OMNI_PROXY} = "1" ]; then
-        EXTRA_ARGS="--max-num-batched-tokens 39680 --enforce-eager --enable-expert-parallel --max-num-seqs 30 --no-enable-prefix-caching"
+        EXTRA_ARGS="--max-num-batched-tokens 1024 --enforce-eager --enable-expert-parallel --max-num-seqs 16 --no-enable-prefix-caching  --distributed-executor-backend mp"
       else
-        EXTRA_ARGS="--max-num-batched-tokens 39680 --enforce-eager --enable-expert-parallel --max-num-seqs 30 --no-enable-prefix-caching"
+        EXTRA_ARGS="--max-num-batched-tokens 1024 --enforce-eager --enable-expert-parallel --max-num-seqs 16 --no-enable-prefix-caching  --distributed-executor-backend mp"
       fi
       GPU_UTIL=0.92
       VLLM_ENABLE_MC2=1
@@ -114,7 +115,7 @@
         export RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES=1
         export RAY_CGRAPH_get_timeout=7200
         ray stop --force
-        EXTRA_ARGS="${EXTRA_ARGS} --distributed-executor-backend ray"
+        EXTRA_ARGS="${EXTRA_ARGS} --distributed-executor-backend mp"
         node_count=$(( $(echo -n "$NODE_IP_LIST" | tr -cd ',' | wc -c) + 1 ))
         PREFILL_TENSOR_PARALLEL_SIZE=$(( PREFILL_TENSOR_PARALLEL_SIZE * node_count ))
 
@@ -166,7 +167,7 @@
           [{{ key }}]={{ value }}{% if not loop.last %} {% endif %}
           {% endfor %}
       )
-      EXTRA_ARGS='--enable-expert-parallel --disable-log-requests --max-num-seqs 48 --no-enable-prefix-caching'
+      EXTRA_ARGS='--enable-expert-parallel --disable-log-requests --max-num-seqs 16 --no-enable-prefix-caching --distributed-executor-backend mp'
       GPU_UTIL=0.92
       # ADDITIONAL_CONFIG='{"enable_omni_attn": true, "omni_attn_config": {"sink": 2, "recent": 6, "beta": 0.4}, "graph_model_compile_config": {"level":1, "use_ge_graph_cached":true},"enable_omni_placement":true,"omni_placement_config":{"pattern_path":"../../omni/accelerators/placement/patterns/base_patterns/DSV3_baseline_64_devices_58_MoE_Layers.npy","max_moe_layer_num":58,"enable_dynamic":true,"max_redundant_per_expert":10,"max_redundant_per_rank":1,"enable_rank_round_robin":true,"enable_dump":false,"dump_dir":"/home/profiling/dump_data"}}'
       VLLM_ENABLE_MC2=1
@@ -184,7 +185,7 @@
       # install omni_placement
       pip uninstall omni_placement -y
       
-      python /workspace/omniinfer/tools/scripts/process_nz_config.py /usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/config/ascend910_93/aic-ascend910_93-ops-info.json
+      # python /workspace/omniinfer/tools/scripts/process_nz_config.py /usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/config/ascend910_93/aic-ascend910_93-ops-info.json
 
       cd /workspace/omniinfer/tools/scripts
       bash /workspace/omniinfer/tools/scripts/pd_run.sh \
@@ -249,7 +250,7 @@
         # cd /workspace/omniinfer/omni/accelerators/sched/omni_proxy
         # bash build.sh --skip-extras
         bash /workspace/omniinfer/build/build.sh -m "omni-proxy"
-        cd /workspace/omniinfer/tools/scripts
+        cd /workspace/omniinfer/components/omni-proxy/omni_proxy/
         bash omni_proxy.sh \
           --listen-port "$PROXY_NODE_PORT" \
           --prefill-endpoints "$prefill_result" \
@@ -399,17 +400,17 @@
       {{ docker_exec_cmd }}
       -e KV_CONNECTOR=$KV_CONNECTOR
       $DOCKER_NAME_C
-      /bin/bash -c '[ "${KV_CONNECTOR}" != "LMCacheConnectorV1" ] || { source ~/.bashrc && cd /workspace/omniinfer/omni/adaptors/lmcache/script && bash install.sh &> ${LOG_PATH}/install.log;}'
+      /bin/bash -c 'source ~/.bashrc && cd /workspace/omniinfer/build && bash build.sh -m "omni-proxy" &> ${LOG_PATH}/install.log;}'
     docker_update_prefill_code_cmd: >
       {{ docker_exec_cmd }}
       -e KV_CONNECTOR=$KV_CONNECTOR
       $DOCKER_NAME_P
-      /bin/bash -c '. ~/.bashrc && cd /workspace/omniinfer/infer_engines && git config --global --add safe.directory /workspace/omniinfer/infer_engines/vllm && cd vllm && git checkout -f && cd .. && bash bash_install_code.sh && pip uninstall vllm -y && pip uninstall omni_infer -y && cd vllm && SETUPTOOLS_SCM_PRETEND_VERSION=0.11.0 VLLM_TARGET_DEVICE=empty pip install -e . --no-deps --no-build-isolation && cd ../../ && pip install -e . --no-deps --no-build-isolation --no-deps > ${LOG_PATH}/{{ inventory_hostname }}/pip.log && [ "${KV_CONNECTOR}" != "LMCacheConnectorV1" ] || { source ~/.bashrc && cd /workspace/omniinfer/omni/adaptors/lmcache/script && bash install.sh &> ${LOG_PATH}/install.log;}'
+      /bin/bash -c '. ~/.bashrc && cd /workspace/omniinfer/build && git config --global --add safe.directory /workspace/omniinfer && bash build.sh -m "omni-npu" && pip uninstall omni_infer -y &> ${LOG_PATH}/install.log;'
     docker_update_decode_code_cmd: >
       {{ docker_exec_cmd }}
       -e KV_CONNECTOR=$KV_CONNECTOR
       $DOCKER_NAME_D
-      /bin/bash -c '. ~/.bashrc && cd /workspace/omniinfer/infer_engines && git config --global --add safe.directory /workspace/omniinfer/infer_engines/vllm && cd vllm && git checkout -f && cd .. && bash bash_install_code.sh && pip uninstall vllm -y && pip uninstall omni_infer -y && cd vllm && SETUPTOOLS_SCM_PRETEND_VERSION=0.11.0 VLLM_TARGET_DEVICE=empty pip install -e . --no-deps --no-build-isolation && cd ../../ && pip install -e . --no-deps --no-build-isolation --no-deps > ${LOG_PATH}/{{ inventory_hostname }}/pip.log && [ "${KV_CONNECTOR}" != "LMCacheConnectorV1" ] || { source ~/.bashrc && cd /workspace/omniinfer/omni/adaptors/lmcache/script && bash install.sh &> ${LOG_PATH}/install.log;}'
+      /bin/bash -c '. ~/.bashrc && cd /workspace/omniinfer/build && git config --global --add safe.directory /workspace/omniinfer && bash build.sh -m "omni-npu" && pip uninstall omni_infer -y &> ${LOG_PATH}/install.log;'
     docker_start_etcd_cmd: >
       {{ docker_exec_cmd }}
       -e KV_CONNECTOR=$KV_CONNECTOR
