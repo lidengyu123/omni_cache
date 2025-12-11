@@ -6,7 +6,7 @@ RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 NC='\033[0m' # No Color
-ALL_MODULES=("omni-npu" "omni-cache" "omni-eplb" "omni-proxy" "omni-models")
+ALL_MODULES=("omni-npu" "omni-cache" "omni-eplb" "omni-proxy")
 
 # 定义各模块所用的git仓库及分支
 declare -A GIT_PATH_OF_MODULE
@@ -14,7 +14,6 @@ GIT_PATH_OF_MODULE["omni-npu"]="-b master https://gitee.com/omniai/omni-npu.git"
 GIT_PATH_OF_MODULE["omni-cache"]="-b master https://gitee.com/omniai/omni-cache.git"
 GIT_PATH_OF_MODULE["omni-eplb"]="-b master https://gitee.com/omniai/omni-eplb.git"
 GIT_PATH_OF_MODULE["omni-proxy"]="-b master https://gitee.com/omniai/omni-proxy.git"
-GIT_PATH_OF_MODULE["omni-models"]="-b master https://gitee.com/omniai/omni-models.git"
 
 log_info() {
     echo -e "${GREEN}[INFO]${NC} $1"
@@ -141,6 +140,7 @@ show_help() {
 选项:
   -m, --modules <列表>   指定要编译的模块（以逗号分隔）
                         若不指定，则编译所有模块。
+                        模块列表"${ALL_MODULES[*]}"
 
 示例:
   $0
