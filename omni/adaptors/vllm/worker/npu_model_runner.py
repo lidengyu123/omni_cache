@@ -430,6 +430,7 @@ class NPUModelRunner(GPUModelRunner):
         # build attention metadata
         attn_metadata = {}
         self.full_attn_metadata = None
+        self.linear_metadata = None
         for kv_cache_group_id, kv_cache_group_spec in enumerate(self.kv_cache_config.kv_cache_groups):
             # Prepare for cascade attention if enabled & beneficial.
             common_prefix_len = 0
@@ -450,21 +451,25 @@ class NPUModelRunner(GPUModelRunner):
                     **extra_builder_kwargs,
                 )  
             else:
-                from vllm.v1.attention.backends.utils import CommonAttentionMetadata
-                query_start_loc = np.pad(cu_num_tokens, pad_width=(1, 0), mode='constant', constant_values=0)
-                common_attn_metadata = CommonAttentionMetadata(
-                    query_start_loc=torch.from_numpy(query_start_loc), seq_lens=self.seq_lens)
+                if self.linear_metadata is not None:
+                    attn_metadata_i = self.linear_metadata
+                else:
+                    from vllm.v1.attention.backends.utils import CommonAttentionMetadata
+                    query_start_loc = np.pad(cu_num_tokens, pad_width=(1, 0), mode='constant', constant_values=0)
+                    common_attn_metadata = CommonAttentionMetadata(
+                        query_start_loc=torch.from_numpy(query_start_loc), seq_lens=self.seq_lens)
 
-                attn_metadata_i = (
-                    self.attn_metadata_builders[kv_cache_group_id].build(
-                        num_reqs=num_reqs,
-                        num_actual_tokens=total_num_scheduled_tokens,   
-                        max_query_len=max_num_scheduled_tokens,
-                        common_attn_metadata=common_attn_metadata,
-                        num_computed_tokens_cpu_tensor=self.input_batch.num_computed_tokens_cpu_tensor,
-                        **extra_builder_kwargs,
+                    attn_metadata_i = (
+                        self.attn_metadata_builders[kv_cache_group_id].build(
+                            num_reqs=num_reqs,
+                            num_actual_tokens=total_num_scheduled_tokens,
+                            max_query_len=max_num_scheduled_tokens,
+                            common_attn_metadata=common_attn_metadata,
+                            num_computed_tokens_cpu_tensor=self.input_batch.num_computed_tokens_cpu_tensor,
+                            **extra_builder_kwargs,
+                        )
                     )
-                )
+                    self.linear_metadata = attn_metadata_i
             if kv_cache_group_id == 0:
                 self.full_attn_metadata = attn_metadata_i
 
