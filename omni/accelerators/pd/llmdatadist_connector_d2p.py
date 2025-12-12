@@ -13,7 +13,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
-import zmq
+import socket
 from vllm.config import VllmConfig
 from vllm.distributed.kv_transfer.kv_connector.v1.base import (
     KVConnectorBase_V1, KVConnectorMetadata, KVConnectorRole)
@@ -43,14 +43,8 @@ from vllm.utils import get_open_port
 from vllm.v1.request import RequestStatus
 import queue
 from concurrent.futures import ThreadPoolExecutor
-from omni.tools.profiler.trace.tracing import get_local_ip
 
-if TYPE_CHECKING:
-    from vllm.config import KVTransferConfig
-    from vllm.attention.backends.abstract import AttentionMetadata
-    from vllm.forward_context import ForwardContext
-
-from omni.accelerators.pd.utils import get_config_from_dict_or_env
+profiling_is_set = os.getenv("PROFILING_NAMELIST", None) is not None
 
 from .llmdatadist_connector_v1 import (
     PrefillConnectorScheduler as PrefillConnectorScheduler_V1,
@@ -60,16 +54,21 @@ from .llmdatadist_connector_v1 import (
     ReqMeta, ReqMetaPrefill,
     handle_exception,
     dump_thread_to_file,
+    get_local_ip,
 )
-
-from omni.accelerators.pd.llmdatadist_manager import LLMDataDistManager, LLMDataDistConfig
-from omni.tools.profiler.apply_profiler_patches import patch_request
-patch_request()
 
 GET_META_MSG = b"get_meta_msg"
 
 thread_dump_path = os.environ.get("VLLM_THREAD_DUMP_PATH", "/tmp/vllm_thread_info")
-BLOCK_RELEASE_DELAY = int(os.environ.get("BLOCK_RELEASE_DELAY", 600))
+BLOCK_RELEASE_DELAY = int(os.environ.get("BLOCK_RELEASE_DELAY", 600))  # seconds, use to free blocks when the request is finished for a long time 
+
+if os.getenv("ENABLE_DYNAMIC_LLMDATADIST", "0") == "1":
+    FLAG_ENABLE_DYNAMIC_LLMDATADIST = True
+    LLMDATADIST_BASE_PORT = int(os.environ.get("VLLM_LLMDATADIST_BASE_PORT", 15567))
+    from omni.accelerators.pd.llmdatadist_manager_v1 import LLMDataDistManager, LLMDataDistConfig
+else:
+    FLAG_ENABLE_DYNAMIC_LLMDATADIST = False
+    from omni.accelerators.pd.llmdatadist_manager import LLMDataDistManager, LLMDataDistConfig
 
 BASE_PORT = int(os.environ.get("BASE_PORT", "15077"))
 ZMQ_BASE_PORT = int(os.environ.get("ZMQ_BASE_PORT", "17555"))
@@ -89,9 +88,16 @@ class LLMDataDistConnector(KVConnectorBase_V1):
             vllm_config.kv_transfer_config.kv_parallel_size = 1
             logger.info("Set kv_parallel_size to 1 when use deepseek mla model.")
 
-        self.datadist_config = LLMDataDistConfig(vllm_config, ignore_load_rank=True)
-        self.host_cluster_id = self.datadist_config.cluster_id_start
-        self.host_ip = self.datadist_config.local_group.host_ip
+        if FLAG_ENABLE_DYNAMIC_LLMDATADIST:
+            local_host_ip = get_local_ip()
+            local_host_port = LLMDATADIST_BASE_PORT
+            self.datadist_config = LLMDataDistConfig(vllm_config, local_host_ip, local_host_port, ignore_load_rank=True)
+            self.host_cluster_id = self.datadist_config.host_cluster_id
+            self.host_ip = local_host_ip
+        else:
+            self.datadist_config = LLMDataDistConfig(vllm_config, ignore_load_rank=True)
+            self.host_cluster_id = self.datadist_config.cluster_id_start
+            self.host_ip = self.datadist_config.local_group.host_ip
         # Introduce the environment variable VLLM_LLMDATADIST_ZMQ_PORT to resolve ZMQ connection conflicts during
         # multi-P deployments on the same machine.
         # This variable should not be set separately unless specifically required for this scenario.
@@ -103,15 +109,15 @@ class LLMDataDistConnector(KVConnectorBase_V1):
 
         if role == KVConnectorRole.SCHEDULER:
             if self.is_prefill:
-                self.connector_scheduler = PrefillConnectorScheduler(vllm_config, self.host_cluster_id, self.host_ip, str(self.host_port), str(self.host_port + 1000))
+                self.connector_scheduler = PrefillConnectorScheduler(vllm_config, self.host_cluster_id, self.host_ip, str(self.host_port))
             else:
-                self.connector_scheduler = DecodeConnectorScheduler(vllm_config, str(self.host_port + 2000))
+                self.connector_scheduler = DecodeConnectorScheduler(vllm_config)
             self.connector_worker = None
         elif role == KVConnectorRole.WORKER:
             if self.is_prefill:
-                self.connector_worker = PrefillConnectorWorker(vllm_config, str(self.host_ip), str(self.host_port), str(self.host_port + 1000))
+                self.connector_worker = PrefillConnectorWorker(vllm_config, str(self.host_ip), str(self.host_port))
             else:
-                self.connector_worker = DecodeConnectorWorker(vllm_config, str(self.host_ip), self.host_cluster_id, str(self.host_port + 2000))
+                self.connector_worker = DecodeConnectorWorker(vllm_config, str(self.host_ip), self.host_cluster_id)
             self.connector_scheduler = None
 
     ############################################################
@@ -186,10 +192,6 @@ class LLMDataDistConnector(KVConnectorBase_V1):
         """Connector does not save explicitly."""
         pass
 
-    def pop_trace_headers(self, req_id: str) -> dict:
-        if self.connector_scheduler is None:
-            raise RuntimeError("self.connector_scheduler cannot be None")                             
-        return self.connector_scheduler.pop_trace_headers(req_id)
 
 # --------------------------------------------------------------------------
 # Prefill side
@@ -202,9 +204,8 @@ class PrefillConnectorScheduler(PrefillConnectorScheduler_V1):
         host_cluster_id: str,
         host_ip: str,
         host_port: str,
-        trace_p_port: str,
     ):
-        super().__init__(vllm_config, host_cluster_id, host_ip, host_port, trace_p_port)
+        super().__init__(vllm_config, host_cluster_id, host_ip, host_port)
 
         self.decode_requests_dict: Dict[str, Dict[str, Union[str, int]]] = {}
         self._decode_requests_lock = threading.Lock()
@@ -317,17 +318,20 @@ class PrefillConnectorScheduler(PrefillConnectorScheduler_V1):
                     )
 
     def request_finished(
-        self,
-        request: "Request",
-        block_ids: list[int],
-        spec_token_ids: Optional[list[int]] = None,
+            self,
+            request: "Request",
+            block_ids: list[int],
+            spec_token_ids: Optional[list[int]] = []
     ) -> tuple[bool, Optional[dict[str, Any]]]:
-        if spec_token_ids is None:
-            spec_token_ids = []
+        """
+        Once a request is finished, determine whether request blocks
+        should be freed now or will be sent asynchronously and freed later.
+        """
         if request.status != RequestStatus.FINISHED_LENGTH_CAPPED:
             return False, None
 
-        delay_free_blocks = bool(block_ids)
+        delay_free_blocks = len(block_ids) > 0
+        # record the finish time of the request
         if delay_free_blocks:
             self.requests_finish_time[request.request_id] = time.monotonic()
 
@@ -350,8 +354,8 @@ class PrefillConnectorScheduler(PrefillConnectorScheduler_V1):
 
 class DecodeConnectorScheduler(DecodeConnectorScheduler_V1):
 
-    def __init__(self, vllm_config: VllmConfig, trace_d_port: str):
-        super().__init__(vllm_config, trace_d_port)
+    def __init__(self, vllm_config: "VllmConfig", host_ip: str, host_port: str):
+        super().__init__(vllm_config, host_ip, host_port)
 
         self.prefill_info_dict: Dict[str, Dict[str, Union[None, str, List[int]]]] = {}
         self._prefill_info_dict_lock = threading.Lock()
@@ -395,13 +399,10 @@ class DecodeConnectorScheduler(DecodeConnectorScheduler_V1):
 
 
     def get_num_new_matched_tokens(
-        self,
-        request: "Request",
-        num_computed_tokens: int,
-    ) -> tuple[int, bool]:
+            self, request: "Request",
+            num_computed_tokens: int) -> tuple[int, bool]:
         if request.request_id in self.processed_request:
             return 0, False
-
         params = request.kv_transfer_params
         if params is None:
             return 0, False
@@ -429,16 +430,12 @@ class DecodeConnectorScheduler(DecodeConnectorScheduler_V1):
         logger.debug(
             "DatadistConnector get_num_new_matched_tokens: "
             "num_computed_tokens=%s, kv_transfer_params=%s",
-            num_computed_tokens,
-            params,
-        )
+            num_computed_tokens, params)
 
         if num_computed_tokens % self.block_size != 0:
             raise RuntimeError("num_computed_tokens must be divisible by self.block_size")
-
         rounded_num_prompt_tokens = self._round_up(
-            len(request.prompt_token_ids), self.block_size
-        )
+            len(request.prompt_token_ids), self.block_size)
         count = max(rounded_num_prompt_tokens - num_computed_tokens, 0)
         return count, count > 0
 
