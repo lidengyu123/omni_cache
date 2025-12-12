@@ -354,8 +354,8 @@ class PrefillConnectorScheduler(PrefillConnectorScheduler_V1):
 
 class DecodeConnectorScheduler(DecodeConnectorScheduler_V1):
 
-    def __init__(self, vllm_config: "VllmConfig", host_ip: str, host_port: str):
-        super().__init__(vllm_config, host_ip, host_port)
+    def __init__(self, vllm_config: "VllmConfig"):
+        super().__init__(vllm_config)
 
         self.prefill_info_dict: Dict[str, Dict[str, Union[None, str, List[int]]]] = {}
         self._prefill_info_dict_lock = threading.Lock()
