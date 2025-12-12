@@ -18,6 +18,10 @@ pip3 install gcovr
 
 #install vllm
 cd ${TOP_DIR}/infer_engines/
+if [ ! -d "./vllm"] || [ ! -d "./vllm/.git"]; then
+  echo "=====================installing vllm====================="
+  git clone https://github.com/vllm-project/vllm.git
+fi
 sh bash_install_code.sh
 cd ${TOP_DIR}/infer_engines/vllm
 SETUPTOOLS_SCM_PRETEND_VERSION=0.9.0 VLLM_TARGET_DEVICE=empty pip install -e .
