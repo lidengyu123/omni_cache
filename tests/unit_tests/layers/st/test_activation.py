@@ -52,7 +52,10 @@ def test_silu_and_mul_quant_path_uses_dequant_kernel(npu_device):
     h = result["x_int8"]
     pertoken_scale = result["pertoken_scale"]
 
-    expected = _swiglu_ref(x_int.to(torch.float16))
-    assert h.shape == expected.shape
-    assert torch.allclose(h, expected.to(h.dtype), atol=1e-3, rtol=1e-3)
+    assert h.shape == (tokens, hidden)
     assert pertoken_scale.shape == (tokens,)
+
+    # Dequantize using returned per-token scale and compare against reference swiglu.
+    dequant_out = h.to(torch.float32) * pertoken_scale.view(-1, 1)
+    expected = _swiglu_ref(x_int.to(torch.float32))
+    assert torch.allclose(dequant_out, expected, atol=0.5, rtol=0.1)
