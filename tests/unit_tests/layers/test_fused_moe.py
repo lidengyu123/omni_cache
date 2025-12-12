@@ -711,7 +711,7 @@ class test_DeepseekMoE(TestCase):
         def _expert_side_effect(hidden_states, **_):
             return hidden_states + 1
 
-        self.moe.experts = MagicMock(side_effect=_expert_side_effect)
+        self.moe.experts.forward = MagicMock(side_effect=_expert_side_effect)
 
         output = self.moe.chunked_gmm(
             hidden_states=hidden_states,
@@ -728,7 +728,7 @@ class test_DeepseekMoE(TestCase):
             hidden_states[4:] + 1,
         ])
 
-        self.assertEqual(self.moe.experts.call_count, 3)
+        self.assertEqual(self.moe.experts.forward.call_count, 3)
         torch.testing.assert_close(output, expected)
 
     def test_chunked_gmm_no_split(self):
@@ -739,7 +739,7 @@ class test_DeepseekMoE(TestCase):
         attn_metadata = MagicMock()
 
         expected = torch.randn_like(hidden_states)
-        self.moe.experts = MagicMock(return_value=expected)
+        self.moe.experts.forward = MagicMock(return_value=expected)
 
         output = self.moe.chunked_gmm(
             hidden_states=hidden_states,
@@ -750,7 +750,7 @@ class test_DeepseekMoE(TestCase):
             chunk_size=hidden_states.shape[0],
         )
 
-        self.moe.experts.assert_called_once_with(
+        self.moe.experts.forward.assert_called_once_with(
             hidden_states=hidden_states,
             topk_weights=topk_weights,
             topk_ids=topk_ids,
