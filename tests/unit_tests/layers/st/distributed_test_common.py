@@ -3,26 +3,26 @@ import pytest
 import tempfile
 import traceback
 import importlib
+import socket
 from typing import Callable, Any, List, Tuple
 import torch.multiprocessing as mp
 import torch
+
 TEST_SEED = 0
 
 def _persistent_worker_loop(rank: int, world_size: int, temp_file_path: str, 
-                            task_queue: mp.Queue, result_queue: mp.Queue):
+                            task_queue: mp.Queue, result_queue: mp.Queue, master_port: int):
     try:
         # 1. Apply Patches Immediately
         from omni.adaptors.vllm.patches.model_patch import patch_all
         patch_all()
 
         # 2. Set Configuration BEFORE loading/reloading layers
-        #    This is the fix: Ensure config is correct before the layer class binds to it.
         from omni.models.config_loader.loader import model_extra_config
         model_extra_config.parall_config.dense_mlp_tp_size = world_size
         model_extra_config.parall_config.o_proj_tp_size = world_size
 
         # 3. CRITICAL: Reload the layer module
-        #    This forces the layer classes to re-read the configuration we just set.
         import omni.layers.linear
         importlib.reload(omni.layers.linear)
 
@@ -37,7 +37,7 @@ def _persistent_worker_loop(rank: int, world_size: int, temp_file_path: str,
             "LOCAL_RANK": str(rank),
             "WORLD_SIZE": str(world_size),
             "MASTER_ADDR": "127.0.0.1",
-            "MASTER_PORT": "29500",
+            "MASTER_PORT": str(master_port), # <--- Use the dynamic port
         })
 
         vllm_dist.init_distributed_environment(
@@ -94,11 +94,17 @@ def distributed_worker_pool():
     with tempfile.NamedTemporaryFile(delete=False) as tfile:
         temp_file_path = tfile.name
 
+    # Find a free port on the host
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(('', 0))
+        master_port = s.getsockname()[1]
+
     processes = []
     for rank in range(world_size):
         p = ctx.Process(
             target=_persistent_worker_loop,
-            args=(rank, world_size, temp_file_path, task_queues[rank], result_queues[rank])
+            # Pass master_port to the worker
+            args=(rank, world_size, temp_file_path, task_queues[rank], result_queues[rank], master_port)
         )
         p.start()
         processes.append(p)
