@@ -54,7 +54,7 @@ set_env_from_arg_or_default "VLLM_ENABLE_MC2" "--vllm-enable-mc2" 1 "$@"
 set_env_from_arg_or_default "VLLM_LOGGING_LEVEL" "--vllm-logging-level" "INFO" "$@"
 
 set_env_from_arg_or_default "ADD_ARGS" "--add-args" "" "$@"
-set_env_from_arg_or_default "EXTRA_ARGS" "--extra-args" "--enable-expert-parallel --disable-log-requests --max-num-seqs ${MAX_NUM_SEQS} --no-enable-prefix-caching --no-enable-chunked-prefill --preemption-mode swap --enable-reasoning --reasoning-parser deepseek_r1 --enable-auto-tool-choice --tool-call-parser=ascend_adapt_bf16 --chat-template ${CONFIG_DIR}/chattemplate/tool_chat_template_bf16_v3_clear.jinja --tool-parser-plugin=${CONFIG_DIR}/chattemplate/ascend_deepseekv31_tool_parser.py ${ADD_ARGS}" "$@"
+set_env_from_arg_or_default "EXTRA_ARGS" "--extra-args" "--enable-expert-parallel --disable-log-requests --max-num-seqs ${MAX_NUM_SEQS} --no-enable-prefix-caching --no-enable-chunked-prefill --preemption-mode swap --enable-reasoning ${ADD_ARGS}" "$@"
 # set_env_from_arg_or_default "VALIDATORS_CONFIG_PATH" "--validators-config-path" "${CONFIG_DIR}/validation/validators_config.json" "$@"
 
 # vLLM使用的其它环境变量

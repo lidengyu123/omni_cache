@@ -44,7 +44,7 @@ spec:
                     - /bin/sh
                     - '-c'
                     - bash /workspace/omniinfer/tools/k8s/start.sh --port=8080
-                  image: omni_infer_v0.7.0_1205:k8s_1.0
+                  image: "REPOSITORY:TAG"
                   imagePullPolicy: Never
                   lifecycle:
                     preStop:
@@ -101,7 +101,6 @@ spec:
               dnsPolicy: ClusterFirst
               imagePullSecrets:
                 - name: default-secret
-                - name: swr-secret-7b794120-5a384f2f62bc031fbb98f7a571fb7cda
               restartPolicy: Always
               schedulerName: volcano
               securityContext: {}
@@ -134,7 +133,7 @@ spec:
                     - /bin/sh
                     - '-c'
                     - bash /workspace/omniinfer/tools/k8s/start.sh --port=8080 --served-model-name=deepseek --enable-logging-config=0 --model-path=/sfs/model/DeepSeek-R1-w8a8-fusion --gpu-util=0.85 --max-model-len=65536
-                  image: omni_infer_v0.7.0_1205:k8s_1.0
+                  image: "REPOSITORY:TAG"
                   env:
                   - name: ASCEND_VISIBLE_DEVICES
                     valueFrom:
@@ -197,8 +196,6 @@ spec:
                     - mountPath: /sfs/model/
                       name: model-path
                       readOnly: true
-                    - mountPath: /workspace/omniinfer/tools/k8s/role
-                      name: mis-path
                     - mountPath: /etc/hccn.conf
                       name: hccn-file
                     - mountPath: /usr/local/dcmi
@@ -206,7 +203,6 @@ spec:
               dnsPolicy: ClusterFirst
               imagePullSecrets:
                 - name: default-secret
-                - name: swr-secret-7b794120-5a384f2f62bc031fbb98f7a571fb7cda
               restartPolicy: Always
               schedulerName: volcano
               securityContext: {}
@@ -243,13 +239,9 @@ spec:
                     path: /proc/1/ns/net
                   name: init-container-host-cache-network-volume
                 - hostPath:
-                    path: /mnt/sfs_turbo/bucket-910c-6055/models
+                    path: /data/models
                     type: Directory
                   name: model-path
-                - hostPath:
-                    path: /mnt/sfs_turbo/bucket-910c-6055/w00937873/mis/role
-                    type: Directory
-                  name: mis-path
         - recoveryPolicy:
             restart: Instance
             type: Restart
@@ -273,7 +265,7 @@ spec:
                     - /bin/sh
                     - '-c'
                     - bash /workspace/omniinfer/tools/k8s/start.sh --port=8080 --served-model-name=deepseek --enable-logging-config=0 --model-path=/sfs/model/DeepSeek-R1-w8a8-fusion --gpu-util=0.88 --max-model-len=65536
-                  image: omni_infer_v0.7.0_1205:k8s_1.0
+                  image: "REPOSITORY:TAG"
                   env:
                   - name: ASCEND_VISIBLE_DEVICES
                     valueFrom:
@@ -336,8 +328,6 @@ spec:
                     - mountPath: /sfs/model
                       name: model-path
                       readOnly: true
-                    - mountPath: /workspace/omniinfer/tools/k8s/role
-                      name: mis-path
                     - mountPath: /etc/hccn.conf
                       name: hccn-file
                     - mountPath: /usr/local/dcmi
@@ -345,7 +335,6 @@ spec:
               dnsPolicy: ClusterFirst
               imagePullSecrets:
                 - name: default-secret
-                - name: swr-secret-7b794120-5a384f2f62bc031fbb98f7a571fb7cda
               restartPolicy: Always
               schedulerName: volcano
               securityContext: {}
@@ -374,13 +363,9 @@ spec:
                     path: /proc/1/ns/net
                   name: init-container-host-cache-network-volume
                 - hostPath:
-                    path: /mnt/sfs_turbo/bucket-910c-6055/models
+                    path: /data/models
                     type: Directory
                   name: model-path
-                - hostPath:
-                    path: /mnt/sfs_turbo/bucket-910c-6055/w00937873/mis/role
-                    type: Directory
-                  name: mis-path
                 - hostPath:
                     path: /etc/hccn.conf
                     type: File
