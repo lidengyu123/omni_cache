@@ -18,10 +18,13 @@ copy ./copy_data/omniinfer /workspace/omniinfer
 
 
 RUN export http_proxy=${HTTP_PROXY} && export https_proxy=${HTTP_PROXY} && \
+    echo "export HCCL_OP_RETRY_ENABLE=\"L0:0, L1:0, L2:0\"" >> ~/.bashrc; \
     echo "export HCCL_IF_BASE_PORT=59000" >> ~/.bashrc; \
+    yum -y install pcre-devel && \
     pip config set global.index-url ${PIP_INDEX_URL} && \
     pip config set global.trusted-host ${PIP_TRUSTED_HOST} && \
     sh /workspace/build_mooncake.sh -a ${ARCHITECTURE} -g ${GO_VERSION} && \
+    source ~/.bashrc && source /etc/profile && \
     if [ -n "${CUSTOM_OPS}" ]; then \
         pip install -i ${PIP_INDEX_URL} --trusted-host ${PIP_TRUSTED_HOST} \
             google==3.0.0 expecttest==0.1.6 hypothesis==6.82.0 psutil==7.0.0 PyYAML==6.0 decorator==5.2.1 scipy==1.15.3 \
