@@ -18,7 +18,7 @@ pip3 install gcovr
 
 #install vllm
 cd ${TOP_DIR}/infer_engines/
-if [ ! -d "./vllm"] || [ ! -d "./vllm/.git"]; then
+if [ ! -d "./vllm" ] || [ ! -d "./vllm/.git" ]; then
   echo "=====================installing vllm====================="
   git clone https://github.com/vllm-project/vllm.git
 fi
