@@ -90,7 +90,7 @@ class LLMDataDistConnector(KVConnectorBase_V1):
             logger.info("Set kv_parallel_size to 1 when use deepseek mla model.")
 
         self.datadist_config = LLMDataDistConfig(vllm_config, ignore_load_rank=True)
-        self.cluster_id_start = self.datadist_config.cluster_id_start
+        self.host_cluster_id = self.datadist_config.cluster_id_start
         self.host_ip = self.datadist_config.local_group.host_ip
         # Introduce the environment variable VLLM_LLMDATADIST_ZMQ_PORT to resolve ZMQ connection conflicts during
         # multi-P deployments on the same machine.
@@ -103,7 +103,7 @@ class LLMDataDistConnector(KVConnectorBase_V1):
 
         if role == KVConnectorRole.SCHEDULER:
             if self.is_prefill:
-                self.connector_scheduler = PrefillConnectorScheduler(vllm_config, self.cluster_id_start, self.host_ip, str(self.host_port), str(self.host_port + 1000))
+                self.connector_scheduler = PrefillConnectorScheduler(vllm_config, self.host_cluster_id, self.host_ip, str(self.host_port), str(self.host_port + 1000))
             else:
                 self.connector_scheduler = DecodeConnectorScheduler(vllm_config, str(self.host_port + 2000))
             self.connector_worker = None
@@ -111,7 +111,7 @@ class LLMDataDistConnector(KVConnectorBase_V1):
             if self.is_prefill:
                 self.connector_worker = PrefillConnectorWorker(vllm_config, str(self.host_ip), str(self.host_port), str(self.host_port + 1000))
             else:
-                self.connector_worker = DecodeConnectorWorker(vllm_config, str(self.host_ip), self.cluster_id_start, str(self.host_port + 2000))
+                self.connector_worker = DecodeConnectorWorker(vllm_config, str(self.host_ip), self.host_cluster_i, str(self.host_port + 2000))
             self.connector_scheduler = None
 
     ############################################################
@@ -199,12 +199,12 @@ class PrefillConnectorScheduler(PrefillConnectorScheduler_V1):
     def __init__(
         self,
         vllm_config: VllmConfig,
-        cluster_id_start: str,
+        host_cluster_id: str,
         host_ip: str,
         host_port: str,
         trace_p_port: str,
     ):
-        super().__init__(vllm_config, cluster_id_start, host_ip, host_port, trace_p_port)
+        super().__init__(vllm_config, host_cluster_id, host_ip, host_port, trace_p_port)
 
         self.decode_requests_dict: Dict[str, Dict[str, Union[str, int]]] = {}
         self._decode_requests_lock = threading.Lock()
@@ -333,7 +333,7 @@ class PrefillConnectorScheduler(PrefillConnectorScheduler_V1):
 
         payload = dict(
             remote_block_ids=block_ids,
-            remote_cluster_id=self.cluster_id_start,
+            remote_cluster_id=self.host_cluster_id,
             remote_host_ip=f"tcp://{self.host_ip}:{self.host_port}",
             spec_token_ids=spec_token_ids,
             remote_dp_rank=self.vllm_config.parallel_config.data_parallel_rank,
