@@ -2,6 +2,7 @@
 # 关键配置：指定要测量的所有模块
 source = 
     omni
+    vllm
 # 需要忽略的文件
 omit =
     */test_*.py
