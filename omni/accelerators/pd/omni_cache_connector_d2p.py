@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2025 Huawei Technologies Co., Ltd. All Rights Reserved.
 
+import asyncio
 import json
 import os
 import sys
@@ -60,7 +61,6 @@ from .omni_cache_connector_v1 import (
     _wait_ports,
     stdout_reader,
     stdout_printer,
-    decode_h2d_trigger,
     PrefillConnectorScheduler as PrefillConnectorScheduler_V1,
     DecodeConnectorScheduler as DecodeConnectorScheduler_V1,
 )
