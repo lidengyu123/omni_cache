@@ -20,6 +20,7 @@ BLOCK_NUM_FLOATING_RANGE = 30
 def get_torchair_config():
     patch_for_hcom()
     config = torchair.CompilerConfig()
+    #config.debug.graph_dump.type = "py"
     if os.environ.get("FROZEN_PARAMETER_DISABLED", "0") == "0":
         config.experimental_config.frozen_parameter = True
     config.experimental_config.tiling_schedule_optimize = True
