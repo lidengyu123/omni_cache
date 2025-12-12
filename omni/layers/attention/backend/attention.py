@@ -956,7 +956,7 @@ class AscendAttentionBackendImpl(AttentionImpl):
                     )
   
 
-        if attn_metadata.attn_state == AscendAttentionState.PrefillNoCache and model_extra_config.operator_opt_config.enable_c8:
+        if (attn_metadata.attn_state == AscendAttentionState.PrefillNoCache or not attn_metadata.is_pd_seperate_d) and model_extra_config.operator_opt_config.enable_c8:
             attn_output = torch_npu.npu_fused_infer_attention_score_v2(
                     query.unsqueeze(0),
                     key.unsqueeze(0),
@@ -1389,7 +1389,7 @@ class AscendAttentionBackendImpl(AttentionImpl):
             )         
 
         # Store sink kv in block 0 (kv cache starts from block 1 and slots 128)
-        if attn_metadata.attn_state == AscendAttentionState.PrefillNoCache:
+        if attn_metadata.attn_state == AscendAttentionState.PrefillNoCache or (not self.is_hybrid_chunked_prefill_graph_mode and attn_metadata.attn_state == AscendAttentionState.ChunkedPrefill):
             slots = torch.arange(0, 128, device=sink_key.device, dtype=torch.int32)
             torch_npu.npu_scatter_pa_kv_cache(
                 sink_key,
