@@ -5,10 +5,10 @@ echo "TOP_DIR is ${TOP_DIR}"
 
 #download model json file
 cd ${WORK_DIR}
-wget https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/main/config.json -P ./mock_model/
-wget https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/main/tokenizer.json -P ./mock_model/
-wget https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/main/tokenizer_config.json -P ./mock_model/
-wget https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/main/vocab.json -P ./mock_model/
+wget https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/main/config.json -O ./mock_model/config.json
+wget https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/main/tokenizer.json -O ./mock_model/tokenizer.json
+wget https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/main/tokenizer_config.json -O ./mock_model/tokenizer_config.json
+wget https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/main/vocab.json -O ./mock_model/vocab.json
 
 #install nginx
 pkill nginx
