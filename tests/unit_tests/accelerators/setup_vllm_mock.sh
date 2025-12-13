@@ -5,6 +5,7 @@ echo "TOP_DIR is ${TOP_DIR}"
 
 #download model json file
 cd ${WORK_DIR}
+mkdir -p mock_model/
 wget https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/main/config.json -O ./mock_model/config.json
 wget https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/main/tokenizer.json -O ./mock_model/tokenizer.json
 wget https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/main/tokenizer_config.json -O ./mock_model/tokenizer_config.json

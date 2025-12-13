@@ -53,7 +53,8 @@ def setup_vllm(is_prefill, port_list):
     env = os.environ.copy()
     env['VLLM_ENABLE_MC2'] = '0'
     env['VLLM_USE_V1'] = '1'
-    env["ASCEND_RT_VISIBLE_DEVICES"] = "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23"
+    if "ASCEND_RT_VISIBLE_DEVICES" not in env:
+        env["ASCEND_RT_VISIBLE_DEVICES"] = "0"
     env['RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES'] = "1"
     env['HCCL_CONNECT_TIMEOUT'] = "3600"
     env["VLLM_WORKER_MULTIPROC_METHOD"] = "fork"
