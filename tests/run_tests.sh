@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 export COVERAGE_RCFILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.coveragerc"
-pip install pytest-cov diff-cover
+pip install pytest-cov diff-cover beautifulsoup4
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -62,8 +62,6 @@ cmd=(
   --tb=no -v
   "${target_path}"
   --cov
-  --cov-report=html
-  --cov-report=xml
   "${extra_args[@]}"
 )
 
@@ -74,5 +72,33 @@ if [[ -n "${reports_dir}" ]]; then
   log_info "JUnit report will be written to ${report_file}"
 fi
 
-log_info "Running tests: ${cmd[*]}"
+# 1. 执行 pytest
+set +e
 (cd "${ROOT_DIR}" && "${cmd[@]}")
+set -e
+
+coverage xml
+
+# 2. 合并所有补丁文件到 combine.patch
+cat "omni/adaptors/vllm/patches/"*.patch > "./combine.patch"
+
+# 3. 替换 coverage.xml 中的路径
+sed -i 's|infer_engines/vllm/vllm|vllm|g' "coverage.xml"
+
+# 4.omni 报告
+coverage html --include="*/omni/*" -d coverage_html/omni
+coverage xml --include="*/omni/*" -o coverage.xml.omni
+
+# 5.vllm 报告
+coverage html --include="*/infer_engines/vllm/*" -d coverage_html/vllm
+coverage xml --include="*/infer_engines/vllm/*" -o coverage.xml.vllm
+
+# 6.生成diff报告
+diff-cover coverage.xml --diff-file combine.patch --format html:coverage_html/patch_coverage.html
+python tests/patch_diff.py
+
+# 7.生成proxy报告
+bash "tests/unit_tests/accelerators/gen_proxy_cov.sh"
+rm -rf coverage_html/proxy_report/*
+mv proxy_report/ coverage_html/proxy_report
+mv *.log coverage_html/proxy_report

@@ -12,8 +12,22 @@ omit =
     */site-packages/*
     */torch/_*
     */tmp/*
-    /usr/local/Ascend/ascend-toolkit/*
+    /usr/local/Ascend/ascend-toolkit/*  
 branch = True
 # 多进程支持
 parallel = True
 concurrency = multiprocessing
+
+[paths]
+omni =
+    omni
+    */omni
+vllm =
+    infer_engines
+    */infer_engines
+
+[html]
+directory = coverage_html
+
+[xml]
+output = coverage.xml
