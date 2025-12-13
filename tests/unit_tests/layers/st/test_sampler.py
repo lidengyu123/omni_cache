@@ -423,7 +423,7 @@ def test_sparse_rejection_sampler_resample_when_uncomputed(npu_device, monkeypat
         def __init__(self):
             self.penalty_cache = None
             self.prob_cache = prob_cache
-            self.topk_topp_sampler = None
+            self.topk_topp_sampler = SimpleNamespace(dsa_stream=None)
 
         def __call__(self, logits, sampling_metadata, update_penalty=True):
             tokens = logits.argmax(dim=-1).to(torch.int32)
@@ -431,6 +431,17 @@ def test_sparse_rejection_sampler_resample_when_uncomputed(npu_device, monkeypat
 
     main_sampler = DummyMainSampler()
     sampler = SparseRejectionSampler(main_sampler=main_sampler, topk=1, max_num_tokens=2)
+    original_reject = sampler._reject_sampling
+
+    def _reject_sampling_fp32(generators, target_probs, topk_ids, topk_probs):
+        return original_reject(
+            generators,
+            target_probs.float(),
+            topk_ids,
+            topk_probs.float(),
+        )
+
+    sampler._reject_sampling = _reject_sampling_fp32
     logits = torch.tensor(
         [
             [0.2, 0.3, 1.5, -0.1],
