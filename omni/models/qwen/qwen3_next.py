@@ -238,7 +238,7 @@ def torch_chunk_gated_delta_rule(
     # chunk decay
     g = g.cumsum(dim=-1)
     decay_mask = (g.unsqueeze(-1) -
-                   g.unsqueeze(-2)).tril().exp().float()
+                   g.unsqueeze(-2)).exp().float()
     attn = -(
         (k_beta @ key.transpose(-1, -2)) * decay_mask).masked_fill(mask, 0)
     attn_inv = torch.eye(chunk_size, dtype=attn.dtype, device=attn.device).repeat((tuple(attn.shape)[:-2] + (1, 1)))
