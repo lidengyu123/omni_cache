@@ -413,9 +413,9 @@ def test_sparse_rejection_sampler_resample_when_uncomputed(npu_device, monkeypat
     monkeypatch.setattr(sampler_mod, "random_choice", _fake_random_choice)
 
     prob_cache = SimpleNamespace(
-        topk_spec_token_ids=torch.tensor([[[2]]], device=npu_device, dtype=torch.int32),
+        topk_spec_token_ids=torch.tensor([[[2]]], device=npu_device, dtype=torch.int64),
         topk_spec_token_probs=torch.tensor([[[0.6]]], device=npu_device, dtype=torch.float32),
-        selected_indices=torch.tensor([[0]], device=npu_device, dtype=torch.int32),
+        selected_indices=torch.tensor([[0]], device=npu_device, dtype=torch.int64),
         computed=torch.tensor([False], device=npu_device, dtype=torch.bool),
     )
 
@@ -426,7 +426,7 @@ def test_sparse_rejection_sampler_resample_when_uncomputed(npu_device, monkeypat
             self.topk_topp_sampler = SimpleNamespace(dsa_stream=None)
 
         def __call__(self, logits, sampling_metadata, update_penalty=True):
-            tokens = logits.argmax(dim=-1).to(torch.int32)
+            tokens = logits.argmax(dim=-1).to(torch.int64)
             return sampler_mod.SamplerOutputV1(sampled_token_ids=tokens.unsqueeze(-1), logprobs_tensors=None)
 
     main_sampler = DummyMainSampler()
@@ -450,8 +450,8 @@ def test_sparse_rejection_sampler_resample_when_uncomputed(npu_device, monkeypat
         device=npu_device,
         dtype=torch.float32,
     )
-    logits_indices = torch.tensor([0, 1], device=npu_device, dtype=torch.int32)
-    input_ids = torch.tensor([5, 6], device=npu_device, dtype=torch.int32)
+    logits_indices = torch.tensor([0, 1], device=npu_device, dtype=torch.int64)
+    input_ids = torch.tensor([5, 6], device=npu_device, dtype=torch.int64)
     sampling_metadata = SamplingMetadataV1(
         temperature=torch.tensor([1.0], device=npu_device),
         all_greedy=False,
@@ -487,8 +487,8 @@ def test_sparse_rejection_sampler_resample_when_uncomputed(npu_device, monkeypat
     draft_probs[prob_cache.topk_spec_token_ids.view(-1)] = prob_cache.topk_spec_token_probs.view(-1)
     expected_token = (recovered_probs - draft_probs).argmax().item()
 
-    assert torch.equal(last_accepted_index.cpu(), torch.tensor([0], dtype=torch.int32))
+    assert torch.equal(last_accepted_index.cpu(), torch.tensor([0], dtype=torch.int64))
     assert sampler_output.sampled_token_ids.shape == (1, 2)
     assert sampler_output.sampled_token_ids[0, 0].item() == expected_token
     assert sampler_output.sampled_token_ids[0, 1].item() == -1
-    assert torch.equal(accepted_num.cpu(), torch.tensor([0], dtype=torch.int32))
+    assert torch.equal(accepted_num.cpu(), torch.tensor([0], dtype=torch.int64))
