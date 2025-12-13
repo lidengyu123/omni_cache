@@ -241,10 +241,6 @@ def torch_chunk_gated_delta_rule(
                    g.unsqueeze(-2)).tril().exp().float()
     attn = -(
         (k_beta @ key.transpose(-1, -2)) * decay_mask).masked_fill(mask, 0)
-    
-    lg = int(log(chunk_size, 2))
-
-    block_size = 1
     attn_inv = torch.eye(chunk_size, dtype=attn.dtype, device=attn.device).repeat((tuple(attn.shape)[:-2] + (1, 1)))
     attn = attn_inv - attn
     attn = torch_npu.npu_lower_triangular_inverse(attn)
@@ -277,7 +273,7 @@ def torch_chunk_gated_delta_rule(
         k_cumdecay.squeeze(0),
         qgexp.squeeze(0),
         gexp.squeeze(0),
-        torch.ones(1, dtype=torch.float32, device=query.device) * chunk_size,
+        torch.ones(1, dtype=torch.int32, device=query.device) * chunk_size,
     )
     core_attn_out = attn_inter_out + attn_score @ v_new_out
 
@@ -603,9 +599,9 @@ class Qwen3NextGatedDeltaNet(nn.Module, MambaBase):
 
         # 2.2: process the remaining part
         if attn_metadata.num_prefills > 0:
-           # - "cache_indices" updates the conv_state cache in positions
-           #   pointed to by "mamba_cache_params.state_indices_tensor"
-           mixed_qkv_non_spec = causal_conv1d_fn(
+            # - "cache_indices" updates the conv_state cache in positions
+            #   pointed to by "mamba_cache_params.state_indices_tensor"
+            mixed_qkv_non_spec = causal_conv1d_fn(
                mixed_qkv_non_spec.transpose(0, 1),
                conv_weights,
                self.conv1d.bias,
@@ -614,7 +610,7 @@ class Qwen3NextGatedDeltaNet(nn.Module, MambaBase):
                has_initial_state=has_initial_state_cpu,
                cache_indices=non_spec_state_indices_tensor_list,
                seqlens_list=non_spec_seqlens_list,
-           ).transpose(0, 1)
+            ).transpose(0, 1)
         elif attn_metadata.is_decode:
             mixed_qkv_non_spec = causal_conv1d_update(
                mixed_qkv_non_spec,
@@ -624,7 +620,7 @@ class Qwen3NextGatedDeltaNet(nn.Module, MambaBase):
                self.activation,
                conv_state_indices=non_spec_state_indices_tensor,
                validate_data=True,
-           )
+            )
         else:
            mixed_qkv_non_spec = None
 
@@ -733,9 +729,10 @@ class Qwen3NextGatedDeltaNet(nn.Module, MambaBase):
                     initial_state=ssm_state,
                     inplace_final_state=True,
                     cu_seqlens=non_spec_query_start_loc,
+                    actual_seqlens=non_spec_seqlens,
                     ssm_state_indices=non_spec_state_indices_tensor,
                     use_qk_l2norm_in_kernel=True,
-                 ))
+                ))
 
         else:
             core_attn_out_non_spec, last_recurrent_state = None, None
