@@ -22,7 +22,7 @@ index ed047c288..173f22dc2 100755
 +                        delta_text = tokenizer.convert_tokens_to_string([new_tokens])
 +                        # If the decoded text ends with '�', it indicates an incomplete UTF-8 sequence — abandon reuse.
 +                        # If the prefilled side has already triggered a stop reason, we also fall back to normal generation.
-+                        if delta_text.endswith("�") or (request.max_tokens == 1) or any(s is not None for s in request.kv_transfer_params["stop_reasons"]) or self.is_guided_decoding_request(request):
++                        if delta_text.endswith("�") or (request.max_tokens == 1) or any(s is not None for s in request.kv_transfer_params["stop_reasons"]):
 +                            request.kv_transfer_params.pop("prefilled_token", None)
 +                        else:
 +                            engine_prompt["prefilled_token_ids"] = request.kv_transfer_params["prefilled_token"]
@@ -79,62 +79,3 @@ index ed047c288..173f22dc2 100755
          usage = UsageInfo(
              prompt_tokens=num_prompt_tokens,
              completion_tokens=num_generated_tokens,
-diff --git a/vllm/entrypoints/openai/serving_engine.py b/vllm/entrypoints/openai/serving_engine.py
-index 9832f5803..50a0dc5bf 100644
---- a/vllm/entrypoints/openai/serving_engine.py
-+++ b/vllm/entrypoints/openai/serving_engine.py
-@@ -998,29 +998,33 @@ class OpenAIServing:
-                 "Prompt embeds with non-completion requests is not"
-                 " currently supported.")
- 
--        if self.enable_tokenizer_proc_pool and len(input_or_inputs) >= self.process_pool_threshold:
--            (request_prompts_text, request_prompts_embeds
--             ) = await self._tokenize_prompt_input_or_inputs_async_proc_pool(
--                request,
--                input_or_inputs,
--                truncate_prompt_tokens=truncate_prompt_tokens,
--                add_special_tokens=add_special_tokens,
--            )
-+        if request.kv_transfer_params and "prompt_token_ids" in request.kv_transfer_params:
-+            engine_prompts_text = TextTokensPrompt(
-+                prompt_token_ids=request.kv_transfer_params["prompt_token_ids"])
-         else:
--            (request_prompts_text, request_prompts_embeds
--             ) = await self._tokenize_prompt_input_or_inputs_async(
--                request,
--                tokenizer,
--                input_or_inputs,
--                truncate_prompt_tokens=truncate_prompt_tokens,
--                add_special_tokens=add_special_tokens,
--            )
-+            if self.enable_tokenizer_proc_pool and len(input_or_inputs) >= self.process_pool_threshold:
-+                (request_prompts_text, request_prompts_embeds
-+                ) = await self._tokenize_prompt_input_or_inputs_async_proc_pool(
-+                    request,
-+                    input_or_inputs,
-+                    truncate_prompt_tokens=truncate_prompt_tokens,
-+                    add_special_tokens=add_special_tokens,
-+                )
-+            else:
-+                (request_prompts_text, request_prompts_embeds
-+                ) = await self._tokenize_prompt_input_or_inputs_async(
-+                    request,
-+                    tokenizer,
-+                    input_or_inputs,
-+                    truncate_prompt_tokens=truncate_prompt_tokens,
-+                    add_special_tokens=add_special_tokens,
-+                )
- 
--        engine_prompts_text = [
--            EngineTokensPrompt(
--                prompt_token_ids=request_prompt_text["prompt_token_ids"])
--            for request_prompt_text in request_prompts_text
--        ]
-+            engine_prompts_text = [
-+                EngineTokensPrompt(
-+                    prompt_token_ids=request_prompt_text["prompt_token_ids"])
-+                for request_prompt_text in request_prompts_text
-+            ]
- 
-         # This check is equivalent to simply checking if
-         # `request_prompts_embeds` is empty, but it's difficult to propagate
