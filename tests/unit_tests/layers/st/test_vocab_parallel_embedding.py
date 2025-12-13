@@ -8,12 +8,12 @@ from omni.layers.vocab_parallel_embedding import (
 )
 from .distributed_test_common import distributed_worker_pool
 
-def _logic_masking_helper(rank, world_size):
+def _logic_masking_helper(device, rank, world_size):
     """
     Tests the standalone helper function get_masked_input_and_mask.
     This logic is stateless and can be run identically on any rank.
     """
-    device = torch.device(f"npu:{rank}")
+    device = torch.device(f"npu:{device}")
     
     # Define a simplified vocab range logic
     # Assume total vocab is [0, 20), padding to 20
@@ -53,11 +53,11 @@ def _logic_masking_helper(rank, world_size):
     assert torch.equal(mask, expected_mask), f"Rank 0 Mask mismatch. Got {mask}, expected {expected_mask}"
     assert torch.equal(masked_input, expected_input), f"Rank 0 Input value mismatch. Got {masked_input}"
 
-def _logic_vocab_embedding_correctness(rank, world_size, vocab_size, hidden_size, dtype):
+def _logic_vocab_embedding_correctness(device, rank, world_size, vocab_size, hidden_size, dtype):
     """
     Verifies mathematical correctness of VocabParallelEmbedding against a local Golden reference.
     """
-    device = torch.device(f"npu:{rank}")
+    device = torch.device(f"npu:{device}")
     torch.manual_seed(42) # Ensure deterministic weights across ranks if generated
     
     # 1. Setup Golden Reference (Full Model)
@@ -110,12 +110,12 @@ def _logic_vocab_embedding_correctness(rank, world_size, vocab_size, hidden_size
         f"Rank {rank}: Output mismatch.\nGolden: {golden_output}\nDist: {dist_output}"
 
 
-def _logic_lmhead_correctness(rank, world_size, vocab_size, hidden_size, dtype):
+def _logic_lmhead_correctness(device, rank, world_size, vocab_size, hidden_size, dtype):
     """
     Verifies ParallelLMHead (Linear projection to logits).
     Tests the standard Tensor Parallel behavior (Column Parallel for Linear, gathering outputs).
     """
-    device = torch.device(f"npu:{rank}")
+    device = torch.device(f"npu:{device}")
     
     # 1. Setup Golden Reference
     # LM Head operation: Y = X * W^T

@@ -10,7 +10,24 @@ import torch
 
 TEST_SEED = 0
 
-def _persistent_worker_loop(rank: int, world_size: int, temp_file_path: str, 
+def parse_ascend_devices():
+    # Get the environment variable, default to empty string if not found
+    env_val = os.environ.get('ASCEND_RT_VISIBLE_DEVICES', '')
+    
+    if not env_val.strip():
+        # Handle case where env var is missing or empty
+        return 0, [0, 1]
+    try:
+        # Split by comma and convert to integers
+        visible_die_list = [int(x.strip()) for x in env_val.split(',') if x.strip()]
+        first_die_no = visible_die_list[0] if visible_die_list else None
+    except ValueError as e:
+        print(f"Error parsing ASCEND_RT_VISIBLE_DEVICES: {e}, using default values.")
+        return 0, [0, 1]
+
+    return first_die_no, visible_die_list
+
+def _persistent_worker_loop(device: int, rank: int, world_size: int, temp_file_path: str, 
                             task_queue: mp.Queue, result_queue: mp.Queue, master_port: int):
     try:
         # 1. Apply Patches Immediately
@@ -30,7 +47,7 @@ def _persistent_worker_loop(rank: int, world_size: int, temp_file_path: str,
         from vllm import distributed as vllm_dist
         from vllm.utils import update_environment_variables
         
-        torch.npu.set_device(rank)
+        torch.npu.set_device(device)
         os.environ["GLOO_SOCKET_IFNAME"] = "lo"
         update_environment_variables({
             "RANK": str(rank),
@@ -67,7 +84,7 @@ def _persistent_worker_loop(rank: int, world_size: int, temp_file_path: str,
             
             try:
                 torch.manual_seed(TEST_SEED)
-                func(rank, world_size, *args, **kwargs)
+                func(device, rank, world_size, *args, **kwargs)
                 result_queue.put(None) 
             except Exception:
                 tb = traceback.format_exc()
@@ -100,11 +117,15 @@ def distributed_worker_pool():
         master_port = s.getsockname()[1]
 
     processes = []
+    first_die_no, visible_die_list = parse_ascend_devices()
+    assert first_die_no is not None, "ASCEND_RT_VISIBLE_DEVICES is not set or empty."
+    assert len(visible_die_list) >= world_size, "Not enough visible devices for the requested world size." 
     for rank in range(world_size):
+        device = visible_die_list[rank]
         p = ctx.Process(
             target=_persistent_worker_loop,
             # Pass master_port to the worker
-            args=(rank, world_size, temp_file_path, task_queues[rank], result_queues[rank], master_port)
+            args=(device, rank, world_size, temp_file_path, task_queues[rank], result_queues[rank], master_port)
         )
         p.start()
         processes.append(p)

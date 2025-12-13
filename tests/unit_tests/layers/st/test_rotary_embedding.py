@@ -13,6 +13,8 @@ from omni.layers.rotary_embedding import (
 from vllm.model_executor.layers.rotary_embedding import RotaryEmbedding as GPURotaryEmbedding
 from vllm.model_executor.layers.rotary_embedding import YaRNScalingRotaryEmbedding as GPUYaRNScalingRotaryEmbedding
 
+from .distributed_test_common import parse_ascend_devices
+
 def apply_rotary_ref(x, cos, sin):
     # NeoX style: split last dim into two halves
     x1, x2 = x.chunk(2, dim=-1)
@@ -22,7 +24,8 @@ def apply_rotary_ref(x, cos, sin):
 class TestRotaryEmbeddingNPU:
     
     def setup_method(self):
-        self.device = torch.device("npu:0")
+        first_die, _ = parse_ascend_devices()
+        self.device = torch.device(f"npu:{first_die}")
         self.dtype = torch.float32 
         self.base = 10000
         self.head_size = 128
@@ -125,7 +128,8 @@ GPUYaRNScalingRotaryEmbedding._compute_inv_freq = mock_compute_inv_freq
 class TestRotaryVariantsNPU:
     
     def setup_method(self):
-        self.device = torch.device("npu:0")
+        first_die, _ = parse_ascend_devices()
+        self.device = torch.device(f"npu:{first_die}")
         self.dtype = torch.float32 
         self.base = 10000
         self.head_size = 128

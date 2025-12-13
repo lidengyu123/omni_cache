@@ -19,13 +19,14 @@ import numpy as np
 from unittest.mock import MagicMock, patch
 from typing import Optional, Tuple
 
-from ..distributed_test_common import distributed_worker_pool, _persistent_worker_loop
+from ..distributed_test_common import parse_ascend_devices, distributed_worker_pool, _persistent_worker_loop
 TEST_SEED = 0
+FIRST_DIE, _ = parse_ascend_devices()
 
 # --- Fixtures ---
 @pytest.fixture
 def npu_device():
-    return torch.device("npu")
+    return torch.device(f"npu:{FIRST_DIE}")
 
 from unittest.mock import MagicMock, patch
 from typing import Optional, List, Tuple
@@ -44,10 +45,6 @@ def mock_config():
         mock_cfg.operator_opt_config.moe_multi_stream_tune = False
         mock_cfg.task_config.enable_omni_placement = False
         yield mock_cfg
-
-@pytest.fixture
-def npu_device():
-    return torch.device("npu")
 
 # --- Golden Reference Functions ---
 def topk_softmax_golden(gating_output: torch.Tensor, topk: int, renormalize: bool):
@@ -275,7 +272,7 @@ def test_fused_experts_allgather_ep_a3_structure(npu_device, mock_config):
 
 # --- Distributed Test: moe_infer_fusion ---
 
-def _logic_moe_infer_fusion(rank, world_size, hidden_size, num_experts_global):
+def _logic_moe_infer_fusion(device, rank, world_size, hidden_size, num_experts_global):
     """
     Tests the distributed All-to-All logic in moe_infer_fusion.
     Verifies that tokens intended for Rank 1 are correctly routed from Rank 0.
@@ -299,7 +296,7 @@ def _logic_moe_infer_fusion(rank, world_size, hidden_size, num_experts_global):
         mock_cfg.operator_opt_config.experts_pruning = False
         mock_cfg.task_config.enable_omni_placement = False
         
-        device = torch.device(f"npu:{rank}")
+        device = torch.device(f"npu:{device}")
         
         # 2. Setup Layer
         experts_per_rank = num_experts_global // world_size
@@ -640,12 +637,12 @@ def test_static_routing_logic(mock_config_a2):
 
 # --- Test: shared_expert_alltoall_ep (Distributed) ---
 
-def _logic_shared_expert_alltoall(rank, world_size):
+def _logic_shared_expert_alltoall(device, rank, world_size):
     """
     Distributed worker to test shared_expert_alltoall_ep.
     We mock static_routing to force a swap (Rank 0 -> 1, Rank 1 -> 0).
     """
-    device = torch.device(f"npu:{rank}")
+    device = torch.device(f"npu:{device}")
     torch.manual_seed(42 + rank)
     
     hidden_size = 16

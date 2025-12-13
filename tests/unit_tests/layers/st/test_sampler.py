@@ -16,13 +16,12 @@ from omni.layers.sampler import (
     random_sample,
 )
 from vllm.sequence import Logprob
+from .distributed_test_common import parse_ascend_devices
 
-
+FIRST_DIE = parse_ascend_devices()[0]
 @pytest.fixture(scope="module")
 def npu_device():
-    if not hasattr(torch, "npu") or not torch.npu.is_available():
-        pytest.skip("NPU is required for sampler tests.")
-    device = torch.device("npu")
+    device = torch.device(f"npu:{FIRST_DIE}")
     torch.npu.set_device(device)
     return device
 
