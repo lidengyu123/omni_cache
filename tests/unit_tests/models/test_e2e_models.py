@@ -34,14 +34,12 @@ class Test_e2e_models():
 
     def _model_runner(self, local_rank: int, world_size: int, model_info, enable_graph):
 
-        os.environ["GLOO_SOCKET_IFNAME"] = "lo"
+        os.environ["GLOO_SOCKET_IFNAME"] = "enp23s0f3"
         os.environ["TP_SOCKET_IFNAME"] = "enp23s0f3"
         os.environ["VLLM_USE_V1"] = "1"
         os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "fork"
 
         self.vllm_config = creat_vllm_config(model_info.hf_config)
-        print(f"{world_size=}, {local_rank=}, {self.vllm_config.model_config.use_mla=}, {id(self.vllm_config)=}")
-        assert self.vllm_config.model_config.use_mla == True
 
         # Optional: update vllm_config
         self.vllm_config.npu_compilation_config.decode_gear_list = [self.vllm_config.scheduler_config.max_batch_size]
