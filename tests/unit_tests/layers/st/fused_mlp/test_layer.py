@@ -9,11 +9,6 @@ from omni.layers.fused_mlp.layer import FusedMLP, W8A8DynamicFusedMLPMethod
 from omni.models.config_loader.loader import model_extra_config
 from ..distributed_test_common import distributed_worker_pool
 
-@pytest.fixture
-def npu_device():
-    if not hasattr(torch, "npu") or not torch.npu.is_available():
-        pytest.fail("NPU is not available on this system.")
-    return torch.device("npu")
 
 def mlp_golden(x: torch.Tensor, 
                gate_up_weight: torch.Tensor, 
@@ -57,10 +52,10 @@ def quantize_weight_per_tensor(tensor: torch.Tensor, output_dim: int) -> Tuple[t
     
     return quant, scale_expanded
 
-def _logic_fused_mlp_unquantized(rank: int, world_size: int, 
+def _logic_fused_mlp_unquantized(device: int, rank: int, world_size: int, 
                                  hidden_size: int, intermediate_size: int, 
                                  x_transform: Optional[str]):
-    device = torch.device(f"npu:{rank}")
+    device = torch.device(f"npu:{device}")
     dtype = torch.float16
     
     # 1. Initialize Model (FP16)
@@ -143,10 +138,10 @@ def _logic_fused_mlp_unquantized(rank: int, world_size: int,
         f"Rank {rank}: Unquantized Output mismatch"
 
 
-def _logic_fused_mlp_w8a8(rank: int, world_size: int, 
+def _logic_fused_mlp_w8a8(device: int, rank: int, world_size: int, 
                           hidden_size: int, intermediate_size: int, 
                           x_transform: Optional[str]):
-    device = torch.device(f"npu:{rank}")
+    device = torch.device(f"npu:{device}")
     dtype = torch.float16
     
     # 1. Initialize Model

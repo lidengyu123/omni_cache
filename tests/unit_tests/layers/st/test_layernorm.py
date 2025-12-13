@@ -13,14 +13,13 @@ from omni.adaptors.vllm.patches.model_patch import patch_all
 from omni.layers.layernorm import RMSNorm, RMSNormFlashComm
 from omni.models.config_loader.loader import model_extra_config
 
-from .distributed_test_common import distributed_worker_pool, _persistent_worker_loop
+from .distributed_test_common import parse_ascend_devices, distributed_worker_pool, _persistent_worker_loop
+
+FIRST_DIE, _ = parse_ascend_devices()
 TEST_SEED = 0
 @pytest.fixture
 def npu_device():
-    """Ensures NPU is available before running tests."""
-    if not hasattr(torch, "npu") or not torch.npu.is_available():
-        pytest.fail("NPU is not available on this system, but is required for these tests.")
-    return torch.device("npu")
+    return torch.device(f"npu:{FIRST_DIE}")
 
 def rmsnorm_golden(x: torch.Tensor, 
                    residual: Optional[torch.Tensor], 
@@ -118,12 +117,12 @@ def test_rmsnorm_basic(npu_device, load_bias_env, with_residual, with_quant):
                 assert torch.allclose(output, ref_out, atol=1e-3, rtol=1e-3), \
                     "RMSNorm output mismatch (Standard path)"
 
-def _logic_rmsnorm_tp(local_rank, world_size, hidden_size, dtype, y_transform):
+def _logic_rmsnorm_tp(device, local_rank, world_size, hidden_size, dtype, y_transform):
     """
     Logic for testing RMSNormFlashComm in a distributed setting.
     Verifies that 'AG' transform correctly gathers data from all ranks.
     """
-    device = torch.device(f"npu:{local_rank}")
+    device = torch.device(f"npu:{device}")
     eps = 1e-6
     
     model = RMSNormFlashComm(hidden_size, eps=eps).to(dtype).to(device)
@@ -155,11 +154,11 @@ def _logic_rmsnorm_tp(local_rank, world_size, hidden_size, dtype, y_transform):
         assert out.shape == x.shape
 
 
-def _logic_rmsnorm_tp_random_input(local_rank, world_size, hidden_size, dtype):
+def _logic_rmsnorm_tp_random_input(device, local_rank, world_size, hidden_size, dtype):
     """
     More robust test with random inputs to verify AllGather content.
     """
-    device = torch.device(f"npu:{local_rank}")
+    device = torch.device(f"npu:{device}")
     eps = 1e-6
     model = RMSNormFlashComm(hidden_size, eps=eps).to(dtype).to(device)
     assert model.tp_size == world_size
