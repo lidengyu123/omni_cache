@@ -1,6 +1,7 @@
 import pytest
 import torch
 import torch_npu
+from types import SimpleNamespace
 
 import omni.layers.sampler as sampler_mod
 from omni.layers.sampler import (
@@ -9,12 +10,18 @@ from omni.layers.sampler import (
     _multinomial,
     _apply_top_k_top_p_faster,
     _modify_greedy_probs_inplace,
+    AscendSampler,
+    AscendSamplerV1,
+    AscendTopKTopPSamplerV1,
     RejectionSampler,
+    SimpleSampler,
+    SparseRejectionSampler,
     apply_top_k_only,
     apply_top_k_top_p,
     random_choice,
     random_sample,
 )
+from vllm.v1.sample.metadata import SamplingMetadata as SamplingMetadataV1
 from vllm.sequence import Logprob
 from .distributed_test_common import parse_ascend_devices
 
@@ -296,3 +303,181 @@ def test_rejection_sampler_get_accepted_matches_ratios(npu_device):
     expected = sampler._create_uniform_samples({}, 1, 2, npu_device) < ratios
 
     assert torch.equal(accepted, expected)
+
+
+def test_ascend_sampler_get_probs_passthrough_without_softmax(npu_device):
+    sampler = AscendSampler()
+    sampler.include_gpu_probs_tensor = False
+    logits = torch.randn(2, 3, device=npu_device, dtype=torch.float32)
+
+    logprobs, probs = sampler.get_probs_and_logprobs(logits.clone(), not_need_softmax=True)
+
+    assert torch.allclose(logprobs, logits)
+    assert torch.allclose(probs, logits)
+
+
+def test_ascend_topk_topp_sampler_v1_python_fallback_matches_reference(npu_device, monkeypatch):
+    monkeypatch.setenv("OMNI_DISABLE_NPU_TOP_K_TOP_P_SAMPLE", "1")
+    sampler = AscendTopKTopPSamplerV1()
+    logits = torch.tensor([[2.0, 0.1, 3.0, -1.0]], device=npu_device, dtype=torch.float32)
+    k = torch.tensor([2], device=npu_device, dtype=torch.int32)
+    p = torch.tensor([0.8], device=npu_device, dtype=torch.float32)
+    generators = {0: torch.Generator(device="npu").manual_seed(7)}
+
+    out = sampler.forward_native(logits.clone(), generators, k, p)
+
+    masked_logits, idx = apply_top_k_top_p(logits.clone(), k.to(torch.long), p)
+    expected = random_sample(masked_logits.softmax(dim=-1, dtype=torch.float32), idx, generators, sampler.dsa_stream)
+    assert torch.equal(out.cpu(), expected.cpu())
+
+
+def test_ascend_sampler_v1_apply_penalties_passthrough(npu_device):
+    sampler = AscendSamplerV1()
+    sampler.penalty_cache = None
+    logits = torch.randn(2, 4, device=npu_device, dtype=torch.float32)
+    sampling_metadata = SamplingMetadataV1(
+        temperature=torch.tensor([1.0, 1.0], device=npu_device),
+        all_greedy=True,
+        all_random=False,
+        top_p=None,
+        top_k=None,
+        min_p=None,
+        generators={},
+        max_num_logprobs=None,
+        no_penalties=True,
+        prompt_token_ids=None,
+        frequency_penalties=torch.zeros(2, device=npu_device),
+        presence_penalties=torch.zeros(2, device=npu_device),
+        repetition_penalties=torch.ones(2, device=npu_device),
+        output_token_ids=[[], []],
+        min_tokens={},
+        logit_bias=[None, None],
+        allowed_token_ids_mask=None,
+        bad_words_token_ids={},
+    )
+
+    out = sampler.apply_penalties(logits.clone(), sampling_metadata)
+
+    assert torch.allclose(out, logits)
+
+
+def test_simple_sampler_prefill_returns_argmax(npu_device):
+    class DummyMainSampler:
+        def __init__(self):
+            self.topk_topp_sampler = None
+
+    sampler = SimpleSampler(main_sampler=DummyMainSampler())
+    logits = torch.tensor([[0.1, 2.0, -1.0]], device=npu_device, dtype=torch.float32)
+    logits_indices = torch.tensor([0], device=npu_device, dtype=torch.int32)
+    input_ids = torch.tensor([1], device=npu_device, dtype=torch.int32)
+    sampling_metadata = SamplingMetadataV1(
+        temperature=torch.tensor([1.0], device=npu_device),
+        all_greedy=True,
+        all_random=False,
+        top_p=None,
+        top_k=None,
+        min_p=None,
+        generators={},
+        max_num_logprobs=None,
+        no_penalties=True,
+        prompt_token_ids=None,
+        frequency_penalties=torch.zeros(1, device=npu_device),
+        presence_penalties=torch.zeros(1, device=npu_device),
+        repetition_penalties=torch.ones(1, device=npu_device),
+        output_token_ids=[[]],
+        min_tokens={},
+        logit_bias=[None],
+        allowed_token_ids_mask=None,
+        bad_words_token_ids={},
+    )
+
+    sampler_output, forward_tokens, last_accepted_index, accepted_num = sampler(
+        input_ids=input_ids,
+        logits=logits,
+        logits_indices=logits_indices,
+        sampling_metadata=sampling_metadata,
+        num_decodes=0,
+        num_prefills=1,
+    )
+
+    assert torch.equal(forward_tokens.view(-1).cpu(), torch.tensor([1]))
+    assert torch.equal(sampler_output.sampled_token_ids.cpu(), torch.tensor([[1]], dtype=torch.int32))
+    assert torch.equal(last_accepted_index.cpu(), torch.tensor([0], dtype=torch.int32))
+    assert accepted_num == 0
+
+
+def test_sparse_rejection_sampler_resample_when_uncomputed(npu_device, monkeypatch):
+    def _fake_random_choice(probs: torch.Tensor, _generators, _stream):
+        return probs.argmax(dim=-1)
+
+    monkeypatch.setattr(sampler_mod, "random_choice", _fake_random_choice)
+
+    prob_cache = SimpleNamespace(
+        topk_spec_token_ids=torch.tensor([[[2]]], device=npu_device, dtype=torch.int32),
+        topk_spec_token_probs=torch.tensor([[[0.6]]], device=npu_device, dtype=torch.float32),
+        selected_indices=torch.tensor([[0]], device=npu_device, dtype=torch.int32),
+        computed=torch.tensor([False], device=npu_device, dtype=torch.bool),
+    )
+
+    class DummyMainSampler:
+        def __init__(self):
+            self.penalty_cache = None
+            self.prob_cache = prob_cache
+            self.topk_topp_sampler = None
+
+        def __call__(self, logits, sampling_metadata, update_penalty=True):
+            tokens = logits.argmax(dim=-1).to(torch.int32)
+            return sampler_mod.SamplerOutputV1(sampled_token_ids=tokens.unsqueeze(-1), logprobs_tensors=None)
+
+    main_sampler = DummyMainSampler()
+    sampler = SparseRejectionSampler(main_sampler=main_sampler, topk=1, max_num_tokens=2)
+    logits = torch.tensor(
+        [
+            [0.2, 0.3, 1.5, -0.1],
+            [0.1, 1.2, 0.0, -0.4],
+        ],
+        device=npu_device,
+        dtype=torch.float32,
+    )
+    logits_indices = torch.tensor([0, 1], device=npu_device, dtype=torch.int32)
+    input_ids = torch.tensor([5, 6], device=npu_device, dtype=torch.int32)
+    sampling_metadata = SamplingMetadataV1(
+        temperature=torch.tensor([1.0], device=npu_device),
+        all_greedy=False,
+        all_random=False,
+        top_p=None,
+        top_k=None,
+        min_p=None,
+        generators={0: torch.Generator(device="npu").manual_seed(12)},
+        max_num_logprobs=None,
+        no_penalties=True,
+        prompt_token_ids=None,
+        frequency_penalties=torch.zeros(1, device=npu_device),
+        presence_penalties=torch.zeros(1, device=npu_device),
+        repetition_penalties=torch.ones(1, device=npu_device),
+        output_token_ids=[[]],
+        min_tokens={},
+        logit_bias=[None],
+        allowed_token_ids_mask=None,
+        bad_words_token_ids={},
+    )
+
+    sampler_output, forward_tokens, last_accepted_index, accepted_num = sampler(
+        input_ids=input_ids,
+        logits=logits,
+        logits_indices=logits_indices,
+        sampling_metadata=sampling_metadata,
+        num_decodes=1,
+        num_prefills=0,
+    )
+
+    recovered_probs = torch.nn.functional.softmax(logits[0].half(), dim=-1).float()
+    draft_probs = torch.zeros_like(recovered_probs)
+    draft_probs[prob_cache.topk_spec_token_ids.view(-1)] = prob_cache.topk_spec_token_probs.view(-1)
+    expected_token = (recovered_probs - draft_probs).argmax().item()
+
+    assert torch.equal(last_accepted_index.cpu(), torch.tensor([0], dtype=torch.int32))
+    assert sampler_output.sampled_token_ids.shape == (1, 2)
+    assert sampler_output.sampled_token_ids[0, 0].item() == expected_token
+    assert sampler_output.sampled_token_ids[0, 1].item() == -1
+    assert torch.equal(accepted_num.cpu(), torch.tensor([0], dtype=torch.int32))
