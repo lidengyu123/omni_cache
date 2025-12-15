@@ -13,10 +13,10 @@ import requests
 
 PREFILL = "prefill"
 DECODE = "decode"
-disable_safe_ptint = os.getenv("DISABLE_SAFE_PRINT", "0") == "1"
+disable_safe_print = os.getenv("DISABLE_SAFE_PRINT", "0") == "1"
 
 def safe_print(directory, message):
-    if disable_safe_ptint:
+    if disable_safe_print:
         return
 
     process_id = multiprocessing.current_process().pid
