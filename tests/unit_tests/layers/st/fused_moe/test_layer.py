@@ -58,7 +58,7 @@ def moe_golden_constant(
 
 # --- Test Logic ---
 
-def _logic_fused_moe_ep_constant(rank, world_size, hidden_size, num_experts_global, top_k):
+def _logic_fused_moe_ep_constant(device, rank, world_size, hidden_size, num_experts_global, top_k):
     """
     EP Test with Deterministic Constants.
     Input: 0.5
@@ -66,7 +66,7 @@ def _logic_fused_moe_ep_constant(rank, world_size, hidden_size, num_experts_glob
     """
     from omni.layers.moe.fused_moe.layer import FusedMoE
     
-    device = torch.device(f"npu:{rank}")
+    device = torch.device(f"npu:{device}")
     dtype = torch.float16
     intermediate_size = hidden_size * 2
     
@@ -156,9 +156,9 @@ def _logic_fused_moe_ep_constant(rank, world_size, hidden_size, num_experts_glob
         assert torch.allclose(model_out_3d, golden_out_3d, atol=2e-3, rtol=2e-3), \
             f"Rank {rank}: Constant Output mismatch"
 
-def _logic_expert_selection(rank, world_size):
+def _logic_expert_selection(device, rank, world_size):
     from omni.layers.moe.fused_moe.layer import FusedMoE
-    device = torch.device(f"npu:{rank}")
+    device = torch.device(f"npu:{device}")
     logits = torch.zeros(4, 8, device=device)
     mock_metadata = MagicMock()
     mock_metadata.prefill = None
@@ -178,14 +178,14 @@ def test_fused_moe_ep_correctness(distributed_worker_pool, num_experts, top_k, h
 def test_moe_routing_logic(distributed_worker_pool):
     distributed_worker_pool(_logic_expert_selection)
 
-def _logic_fused_moe_ep_prefill(rank, world_size, hidden_size, num_experts_global, top_k):
+def _logic_fused_moe_ep_prefill(device, rank, world_size, hidden_size, num_experts_global, top_k):
     """
     Verifies FusedMoE correctness in **Prefill Phase** (EP mode).
     Triggers is_prefill=True path in moe_infer_fusion.
     """
     from omni.layers.moe.fused_moe.layer import FusedMoE
     
-    device = torch.device(f"npu:{rank}")
+    device = torch.device(f"npu:{device}")
     dtype = torch.float16
     intermediate_size = hidden_size * 2
     

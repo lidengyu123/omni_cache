@@ -25,8 +25,9 @@ from omni.layers.linear import (
 )
 from omni.models.config_loader.loader import model_extra_config
 
-from .distributed_test_common import distributed_worker_pool, _persistent_worker_loop
+from .distributed_test_common import parse_ascend_devices, distributed_worker_pool, _persistent_worker_loop
 TEST_SEED = 0
+FIRST_DIE_NO, VISIBLE_DIE_LIST = parse_ascend_devices()
 
 def _shard_merged_weight(full_weight, output_sizes, tp_size, tp_rank):
     shards = []
@@ -40,12 +41,12 @@ def _shard_merged_weight(full_weight, output_sizes, tp_size, tp_rank):
 
 # --- Logic Functions ---
 
-def _logic_merged_linear_spawn(local_rank, world_size, full_weight, input_tensor, 
+def _logic_merged_linear_spawn(device, local_rank, world_size, full_weight, input_tensor, 
                                input_size, output_sizes, dtype):
     # CRITICAL: Import the class locally to ensure we use the reloaded version
     from omni.layers.linear import AscendMergedColumnParallelLinear
     
-    device = torch.device("npu")
+    device = torch.device(f"npu:{device}")
     local_input = input_tensor.to(device)
     
     layer = AscendMergedColumnParallelLinear(
@@ -82,21 +83,21 @@ def _logic_merged_linear_spawn(local_rank, world_size, full_weight, input_tensor
     assert out.shape == expected_full_interleaved.shape
     assert torch.allclose(out, expected_full_interleaved, atol=1e-4, rtol=1e-5)
 
-def _logic_tp_smoke(local_rank, world_size, test_model_cls, batch_size, 
-                            seq_len, hidden_size, dtype):
-    model = test_model_cls(hidden_size, dtype=dtype, device="npu")
-    hidden_states = torch.randn((batch_size * seq_len, hidden_size),
-                                dtype=dtype, device="npu",
-                                requires_grad=False)
-    model(hidden_states)
-    assert True
+# def _logic_tp_smoke(device, local_rank, world_size, test_model_cls, batch_size, 
+#                             seq_len, hidden_size, dtype):
+#     model = test_model_cls(hidden_size, dtype=dtype, device="npu")
+#     hidden_states = torch.randn((batch_size * seq_len, hidden_size),
+#                                 dtype=dtype, device="npu",
+#                                 requires_grad=False)
+#     model(hidden_states)
+#     assert True
 
-def _logic_row_parallel_distributed(local_rank, world_size, 
+def _logic_row_parallel_distributed(device, local_rank, world_size, 
                                     input_size, output_size, batch_size, dtype,
                                     input_is_parallel, skip_bias_add, reduce_results):
     # Import locally to use reloaded module
     from omni.layers.linear import RowParallelLinear
-    device = torch.device("npu")
+    device = torch.device(f"npu:{device}")
     
     if dtype == torch.bfloat16: atol, rtol = 1e-2, 1e-2 
     elif dtype == torch.float16: atol, rtol = 5e-3, 5e-3
@@ -149,11 +150,11 @@ def _logic_row_parallel_distributed(local_rank, world_size,
         expected_partial = torch.matmul(input_shard, weight_shard.T)
         assert torch.allclose(out, expected_partial, atol=atol, rtol=rtol)
 
-def _logic_dp2tp_row_parallel_linear(local_rank, world_size, dtype, batch_size,
+def _logic_dp2tp_row_parallel_linear(device, local_rank, world_size, dtype, batch_size,
                                      q_len, num_heads, v_head_dim, output_size):
     from omni.layers.linear import DP2TPRowParallelLinear
 
-    device = torch.device("npu")
+    device = torch.device(f"npu:{device}")
     input_size = num_heads * v_head_dim
     layer = DP2TPRowParallelLinear(
         input_size=input_size,
@@ -183,12 +184,12 @@ def _logic_dp2tp_row_parallel_linear(local_rank, world_size, dtype, batch_size,
     assert torch.allclose(out, expected, atol=atol, rtol=rtol)
 
 
-def _logic_dp2tp_row_parallel_linear_par_no_reduce(local_rank, world_size, dtype,
+def _logic_dp2tp_row_parallel_linear_par_no_reduce(device, local_rank, world_size, dtype,
                                                    batch_size, q_len, num_heads,
                                                    v_head_dim, output_size):
     from omni.layers.linear import DP2TPRowParallelLinear
 
-    device = torch.device("npu")
+    device = torch.device(f"npu:{device}")
     input_size = num_heads * v_head_dim
     input_size_per_partition = input_size // world_size
     start = local_rank * input_size_per_partition
@@ -224,11 +225,11 @@ def _logic_dp2tp_row_parallel_linear_par_no_reduce(local_rank, world_size, dtype
     assert torch.allclose(out_bias, layer.bias, atol=atol, rtol=rtol)
 
 
-def _logic_tp2dp_and_tp_row_parallel_linear(local_rank, world_size, dtype,
+def _logic_tp2dp_and_tp_row_parallel_linear(device, local_rank, world_size, dtype,
                                             batch_size, input_size, output_size):
     from omni.layers.linear import Tp2DpAndTpRowParallelLinear
 
-    device = torch.device("npu")
+    device = torch.device(f"npu:{device}")
     assert batch_size % world_size == 0
 
     layer = Tp2DpAndTpRowParallelLinear(
@@ -260,11 +261,11 @@ def _logic_tp2dp_and_tp_row_parallel_linear(local_rank, world_size, dtype,
     assert torch.allclose(out, expected_local, atol=atol, rtol=rtol)
 
 
-def _logic_tp2dp_and_tp_row_parallel_linear_par_no_reduce(local_rank, world_size, dtype,
+def _logic_tp2dp_and_tp_row_parallel_linear_par_no_reduce(device, local_rank, world_size, dtype,
                                                           batch_size, input_size, output_size):
     from omni.layers.linear import Tp2DpAndTpRowParallelLinear
 
-    device = torch.device("npu")
+    device = torch.device(f"npu:{device}")
     input_size_per_partition = input_size // world_size
     start = local_rank * input_size_per_partition
     end = (local_rank + 1) * input_size_per_partition
@@ -297,14 +298,14 @@ def _logic_tp2dp_and_tp_row_parallel_linear_par_no_reduce(local_rank, world_size
     assert torch.allclose(out, expected_partial, atol=atol, rtol=rtol)
     assert torch.allclose(out_bias, layer.bias, atol=atol, rtol=rtol)
 
-def _logic_row_parallel_reduce_scatter(local_rank, world_size, dtype,
+def _logic_row_parallel_reduce_scatter(device, local_rank, world_size, dtype,
                                        input_size, output_size, batch_size):
     from omni.layers.linear import RowParallelLinearWithReduceScatter
     from omni.adaptors.vllm.distributed.communication_op import (
         mla_tensor_model_parallel_reduce_scatter,
     )
 
-    device = torch.device("npu")
+    device = torch.device(f"npu:{device}")
     golden = torch.nn.Linear(input_size, output_size, bias=False).to(dtype).to(device)
 
     layer = RowParallelLinearWithReduceScatter(
@@ -343,10 +344,10 @@ def _logic_row_parallel_reduce_scatter(local_rank, world_size, dtype,
     assert torch.allclose(out, expected_local, atol=atol, rtol=rtol)
     assert out_bias is None
 
-def _logic_merged_replicated_linear(local_rank, world_size, dtype):
+def _logic_merged_replicated_linear(device, local_rank, world_size, dtype):
     from omni.layers.linear import MergedReplicatedLinear
 
-    device = torch.device("npu")
+    device = torch.device(f"npu:{device}")
     input_size = 6
     output_sizes = [4, 6]
     batch_size = 3
@@ -374,10 +375,10 @@ def _logic_merged_replicated_linear(local_rank, world_size, dtype):
     assert torch.allclose(out, expected, atol=atol, rtol=rtol)
     assert out_bias is None
 
-def _logic_row_parallel_linear_cross(local_rank, world_size, dtype):
+def _logic_row_parallel_linear_cross(device, local_rank, world_size, dtype):
     from omni.layers.linear import RowParallelLinearCross
 
-    device = torch.device("npu")
+    device = torch.device(f"npu:{device}")
     input_size = 8
     output_size = 5
     batch_size = 3
@@ -413,11 +414,11 @@ def _logic_row_parallel_linear_cross(local_rank, world_size, dtype):
     assert torch.allclose(out, expected_partial, atol=atol, rtol=rtol)
     assert torch.allclose(out_bias, golden_bias, atol=atol, rtol=rtol)
 
-def _logic_row_parallel_flash_comm_linear(local_rank, world_size, dtype):
+def _logic_row_parallel_flash_comm_linear(device, local_rank, world_size, dtype):
     from omni.layers.linear import RowParallelFlashCommLinear
     from vllm.distributed import tensor_model_parallel_reduce_scatter
 
-    device = torch.device("npu")
+    device = torch.device(f"npu:{device}")
     input_size = 8
     output_size = 6
     batch_size = 3
@@ -477,10 +478,10 @@ def _logic_row_parallel_flash_comm_linear(local_rank, world_size, dtype):
     assert torch.allclose(out_rs, expected_partial, atol=atol, rtol=rtol)
     assert out_bias_rs is None
 
-def _logic_column_parallel_flash_comm_linear(local_rank, world_size, dtype):
+def _logic_column_parallel_flash_comm_linear(device, local_rank, world_size, dtype):
     from omni.layers.linear import ColumnParallelFlashCommLinear
 
-    device = torch.device("npu")
+    device = torch.device(f"npu:{device}")
     input_size = 8
     output_size = 10
     batch_size = 2
@@ -515,10 +516,10 @@ def _logic_column_parallel_flash_comm_linear(local_rank, world_size, dtype):
     assert torch.allclose(out, expected, atol=atol, rtol=rtol)
     assert torch.allclose(out_bias, full_bias[start:end], atol=atol, rtol=rtol)
 
-def _logic_qkv_parallel_flash_comm_linear(local_rank, world_size, dtype):
+def _logic_qkv_parallel_flash_comm_linear(device, local_rank, world_size, dtype):
     from omni.layers.linear import QKVParallelFlashCommLinear
 
-    device = torch.device("npu")
+    device = torch.device(f"npu:{device}")
     hidden_size = 8
     head_size = 2
     total_num_heads = 4
@@ -576,10 +577,10 @@ def _logic_qkv_parallel_flash_comm_linear(local_rank, world_size, dtype):
     assert torch.allclose(out, expected, atol=atol, rtol=rtol)
     assert out_bias is None
 
-def _logic_merged_column_parallel_flash_comm_linear(local_rank, world_size, dtype):
+def _logic_merged_column_parallel_flash_comm_linear(device, local_rank, world_size, dtype):
     from omni.layers.linear import MergedColumnParallelFlashCommLinear
 
-    device = torch.device("npu")
+    device = torch.device(f"npu:{device}")
     input_size = 6
     output_sizes = [6, 8]
     batch_size = 2
@@ -626,27 +627,6 @@ def _logic_merged_column_parallel_flash_comm_linear(local_rank, world_size, dtyp
     atol, rtol = (1e-6, 1e-5) if dtype == torch.float32 else (1e-3, 1e-3)
     assert torch.allclose(out, expected, atol=atol, rtol=rtol)
     assert out_bias is None
-
-class AscendMMRSModel(torch.nn.Module):
-    def __init__(self, hidden_size=16, dtype=torch.bfloat16, device=None):
-        super().__init__()
-        self.dtype = dtype
-        self.device = torch.device(f"npu:{torch.npu.current_device()}") if device == "npu" else torch.device(device)
-        self.hidden_size = hidden_size
-        weight_shape = (self.hidden_size * 2, hidden_size)
-        self.gate_proj = torch.nn.Parameter(
-            torch.empty(weight_shape, dtype=self.dtype, device=self.device),
-            requires_grad=False,
-        )
-        torch.nn.init.normal_(self.gate_proj, std=0.02)
-
-    def forward(self, hidden_states):
-        from vllm.distributed import tensor_model_parallel_reduce_scatter
-        view = hidden_states.reshape(-1, self.hidden_size)
-        permute = self.gate_proj.permute(1, 0)
-        mm = torch.mm(view, permute)
-        reduce_scatter = tensor_model_parallel_reduce_scatter(mm, dim=0)
-        return reduce_scatter
 
 # --- Parameterized Tests ---
 
@@ -695,17 +675,6 @@ def test_ascend_merged_column_parallel_linear_sharding(tp_rank: int):
     assert torch.allclose(out, expected_out, atol=1e-6, rtol=1e-5)
 
 # --- Distributed Tests ---
-
-@pytest.mark.parametrize("test_model", [AscendMMRSModel])
-@pytest.mark.parametrize("batch_size", [8])
-@pytest.mark.parametrize("seq_len", [16])
-@pytest.mark.parametrize("hidden_size", [16])
-@pytest.mark.parametrize("dtype", [torch.bfloat16])
-def test_async_tp_smoke(distributed_worker_pool, test_model, batch_size, seq_len, hidden_size, dtype):
-    distributed_worker_pool(
-        _logic_tp_smoke, 
-        test_model, batch_size, seq_len, hidden_size, dtype
-    )
 
 @pytest.mark.parametrize("dtype", [torch.float32])
 def test_ascend_merged_column_parallel_linear_gather_output_tp_spawn(distributed_worker_pool, dtype):

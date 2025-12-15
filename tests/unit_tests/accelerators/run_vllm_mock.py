@@ -3,16 +3,19 @@ import sys
 import subprocess
 import time
 from pathlib import Path
+import port_manager
 
 # Configuration
 LOG_FILE_PREFIX = "server"
 APP_START_MARKER = "Application startup complete."
-STARTUP_TIMEOUT = 30  # seconds
+STARTUP_TIMEOUT = 50  # seconds
 tp=1
 dp=1
 
 CUR_DIR = Path(__file__).parent
 model_path=f"{CUR_DIR}/mock_model/"
+COVRC_DIR = os.path.abspath(os.path.dirname(__file__) + "/../../")
+TOP_DIR = os.path.abspath(os.path.dirname(__file__) + "/../../../")
 
 def graceful_kill_vllm(timeout=10):
     """
@@ -23,12 +26,12 @@ def graceful_kill_vllm(timeout=10):
     """
     # Step 1: Send SIGTERM
     print("Sending SIGTERM to vllm processes...")
-    subprocess.run(["pkill", "-15", "vllm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["pkill", "-f", "-15", "vllm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     
     # Step 2: Wait for processes to exit
     for _ in range(timeout):
         # Check if any vllm process is still running
-        result = subprocess.run(["pgrep", "vllm"], capture_output=True)
+        result = subprocess.run(["pgrep", "-f", "vllm"], capture_output=True)
         if result.returncode != 0:
             print("All vllm processes exited gracefully.")
             return
@@ -36,21 +39,22 @@ def graceful_kill_vllm(timeout=10):
     
     # Step 3: Timeout reached, force kill
     print(f"vllm processes did not exit within {timeout} seconds. Sending SIGKILL...")
-    subprocess.run(["pkill", "-9", "vllm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(["pkill", "-f", "-9", "vllm"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     
     # Optional: Verify they're gone
     time.sleep(1)
-    result = subprocess.run(["pgrep", "vllm"], capture_output=True)
+    result = subprocess.run(["pgrep", "-f", "vllm"], capture_output=True)
     if result.returncode == 0:
         print("Warning: vllm processes still running (may require manual kill)")
     else:
         print("All vllm processes killed forcefully.")
 
-def setup_vllm(is_prefill, node_num, base_api_port):
+def setup_vllm(is_prefill, port_list):
     env = os.environ.copy()
     env['VLLM_ENABLE_MC2'] = '0'
     env['VLLM_USE_V1'] = '1'
-    env["ASCEND_RT_VISIBLE_DEVICES"] = "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23"
+    if "ASCEND_RT_VISIBLE_DEVICES" not in env:
+        env["ASCEND_RT_VISIBLE_DEVICES"] = "0"
     env['RAY_EXPERIMENTAL_NOSET_ASCEND_RT_VISIBLE_DEVICES'] = "1"
     env['HCCL_CONNECT_TIMEOUT'] = "3600"
     env["VLLM_WORKER_MULTIPROC_METHOD"] = "fork"
@@ -58,6 +62,8 @@ def setup_vllm(is_prefill, node_num, base_api_port):
     env["NO_NPU_MOCK"] = "1"
     env["RANDOM_MODE"] = "1"
     env["KV_CACHE_MODE"] = "1"
+    env["COVERAGE_PROCESS_START"] = f"{COVRC_DIR}/.coveragerc"
+    env["PYTHONPATH"] = f"{CUR_DIR}" + ":" + env.get("PYTHONPATH", "")
     node_type = "decode"
     if is_prefill:
         node_type = "prefill"
@@ -65,10 +71,12 @@ def setup_vllm(is_prefill, node_num, base_api_port):
 
     proc_list = []
     log_list = []
-    for idx in range(node_num):
+    idx = 0
+    for port in port_list:
         cmd = [
-            "vllm", "serve", model_path,
-            "--port", f"{base_api_port + idx}",
+            sys.executable, "-m", "coverage", "run", f"--source={TOP_DIR}", "--parallel-mode", "-m",
+            "vllm.entrypoints.openai.api_server", "--model",  model_path,
+            "--port", f"{port}",
             "--max_num_seqs", "128",
             "--max_model_len", "8000",
             "--tensor_parallel_size", f"{tp}",
@@ -87,7 +95,7 @@ def setup_vllm(is_prefill, node_num, base_api_port):
         if log_file.exists():
             log_file.unlink()
         if idx == 0:
-            print(f"\n[SETUP] Starting {node_num} {node_type} background processes with command: {' '.join(cmd)}")
+            print(f"\n[SETUP] Starting {len(port_list)} {node_type} background processes with command: {' '.join(cmd)}")
 
         proc = subprocess.Popen(
             cmd,
@@ -97,8 +105,9 @@ def setup_vllm(is_prefill, node_num, base_api_port):
             text=True,
             bufsize=1,
         )
-        print(f"[SETUP] Starting {node_type} instance {idx}, pid {proc.pid} -> {log_file}")
+        print(f"[SETUP] Starting {node_type} instance {idx}, pid {proc.pid}, port {port} -> {log_file}")
         proc_list.append(proc)
+        idx += 1
     return proc_list, log_list
 
 def cleanup_subprocess(processes):
@@ -119,14 +128,23 @@ def cleanup_subprocess(processes):
     #     if lf.exists():
     #         lf.unlink()
 
-def strart_vllm_mock(prefill_num=1, prefill_base_api_port=8000, decode_num=1, decode_base_api_port=9000):
+def strart_vllm_mock(prefill_num=0, decode_num=0):
     processes = []
     log_files = []
 
-    proc_list, log_list = setup_vllm(True, prefill_num, prefill_base_api_port)
+    if prefill_num == 0 and decode_num == 0:
+        ports = port_manager.get_ports_from_file()
+    else:
+        ports = port_manager.load_ports(prefill_num, decode_num)
+    prefill_port_list = ports["prefill"]
+    decode_port_list = ports["decode"]
+    prefill_num = len(prefill_port_list)
+    decode_num = len(decode_port_list)
+
+    proc_list, log_list = setup_vllm(True, prefill_port_list)
     processes.extend(proc_list)
     log_files.extend(log_list)
-    proc_list, log_list = setup_vllm(False, decode_num, decode_base_api_port)
+    proc_list, log_list = setup_vllm(False, decode_port_list)
     processes.extend(proc_list)
     log_files.extend(log_list)
 
@@ -179,8 +197,8 @@ if __name__ == "__main__":
     args = sys.argv[1:]
 
     if len(args) == 0:
-        strart_vllm_mock(prefill_num=1, decode_num=1)
-    elif len(args) == 4:
+        strart_vllm_mock()
+    elif len(args) == 2:
         try:
             numeric_args = []
             for arg in args:
@@ -188,13 +206,13 @@ if __name__ == "__main__":
             strart_vllm_mock(*numeric_args)
         except ValueError as e:
             print(f"Error: All four arguments must be valid numbers. Got: {args}")
-            print("Usage: python script.py <prefill_num> <prefill_base_api_port> <decode_num> <decode_base_api_port>")
+            print("Usage: python script.py <prefill_num> <decode_num>")
             sys.exit(1)
     elif len(args) == 1 and args[0] == "stop":
         graceful_kill_vllm()
     else:
         print(f"Error: Invalid arguments: {args}")
         print("Usage:")
-        print("  python run_vllm_mock.py <prefill_num> <prefill_base_api_port> <decode_num> <decode_base_api_port>  # Start with 4 numbers")
+        print("  python run_vllm_mock.py <prefill_num> <decode_num>   # Start with 2 numbers")
         print("  python run_vllm_mock.py stop                         # Stop/cleanup")
         sys.exit(1)
