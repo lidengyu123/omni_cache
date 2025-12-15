@@ -1,5 +1,12 @@
-````markdown
+## 0. 指定使用的计算卡编号
 
+测试脚本支持通过环境变量指定运行时可见的计算卡编号。
+
+在启动测试前，可通过设置 `ASCEND_RT_VISIBLE_DEVICES` 来限制测试进程可使用的卡：
+
+```bash
+export ASCEND_RT_VISIBLE_DEVICES=4,5,6,7
+````
 ## 1. 测试启动方式
 
 所有测试均通过根目录下的脚本启动：
