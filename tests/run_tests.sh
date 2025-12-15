@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 export COVERAGE_RCFILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.coveragerc"
-pip install pytest-cov diff-cover beautifulsoup4
+pip install pytest-cov diff-cover beautifulsoup4 gcovr
 set -euo pipefail
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT_DIR=$(cd "${SCRIPT_DIR}/.." && pwd)
+
+bash "${SCRIPT_DIR}/download_config.sh"
 
 # shellcheck source=tests/utils.sh
 source "${SCRIPT_DIR}/utils.sh"
@@ -76,6 +78,7 @@ fi
 set +e
 (cd "${ROOT_DIR}" && "${cmd[@]}")
 set -e
+
 cd "${ROOT_DIR}"
 coverage xml
 
