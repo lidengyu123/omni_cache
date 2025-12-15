@@ -18,6 +18,24 @@ from omni.adaptors.vllm.worker.npu_model_runner import (
 )
 
 
+def parse_ascend_devices():
+    import os
+    # Get the environment variable, default to empty string if not found
+    env_val = os.environ.get('ASCEND_RT_VISIBLE_DEVICES', '')
+    
+    if not env_val.strip():
+        # Handle case where env var is missing or empty
+        return 0, [0, 1]
+    try:
+        # Split by comma and convert to integers
+        visible_die_list = [int(x.strip()) for x in env_val.split(',') if x.strip()]
+        first_die_no = visible_die_list[0] if visible_die_list else None
+    except ValueError as e:
+        print(f"Error parsing ASCEND_RT_VISIBLE_DEVICES: {e}, using default values.")
+        return 0, [0, 1]
+
+    return first_die_no, visible_die_list
+
 # ---- Lightweight test doubles -------------------------------------------------
 
 
@@ -342,9 +360,8 @@ def sampler_and_drafter(monkeypatch):
 
 @pytest.fixture
 def npu_device():
-    if not torch_npu.npu.is_available():
-        pytest.skip("Ascend NPU is required for these tests")
-    return torch.device("npu")
+    first_die = parse_ascend_devices()[0]
+    return torch.device(f"npu:{first_die}")
 
 
 def make_vllm_config(
