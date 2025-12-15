@@ -520,7 +520,7 @@ ngx_str_t omni_health_status_export_json(omni_global_state_t *gs, ngx_pool_t *po
     ngx_uint_t num_prefill_instance = (gs->prefill_pod_size > 0) ? gs->prefill_pod_size : gs->num_prefill_endpoints;
     ngx_uint_t num_decode_instance = (gs->decode_pod_size > 0) ? gs->decode_pod_size : 1;
 
-    ngx_uint_t num_decode_card_per_instance = gs->num_decode_endpoints / (2 * gs->decode_pod_size);
+    ngx_uint_t num_decode_card_per_instance = gs->num_decode_endpoints / (2 * num_decode_instance);
     ngx_uint_t num_prefill_card_per_instance = DECODE_INSTANCE_GROUP_SIZE / 2;
 
     ngx_uint_t code;
