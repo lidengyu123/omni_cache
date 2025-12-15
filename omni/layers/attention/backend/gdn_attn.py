@@ -73,6 +73,8 @@ class GDNAttentionMetadata:
     cu_seqlen: Optional[int] = None
     batch_ptr: Optional[torch.Tensor] = None
     token_chunk_offset_ptr: Optional[torch.Tensor] = None
+    # bool tensor of shape (max_batch_size, ) on NPU
+    actual_tokens_mask: Optional[torch.Tensor] = None
 
 
 class GDNAttentionMetadataBuilder(AscendAttentionMetadataBuilder):
@@ -359,6 +361,7 @@ class GDNAttentionMetadataBuilder(AscendAttentionMetadataBuilder):
             spec_token_masks=spec_token_masks,
             num_accepted_tokens=num_accepted_tokens,
             num_spec_tokens=num_spec_tokens,
+            actual_tokens_mask=ascend_attn_metadata.actual_tokens_mask,
         )
         return attn_metadata
 
@@ -400,6 +403,12 @@ class GDNAttentionMetadataBuilder(AscendAttentionMetadataBuilder):
 
         is_pd_seperate_d = self.runner.vllm_config.kv_transfer_config is not None and \
                            self.runner.vllm_config.kv_transfer_config.kv_role == 'kv_consumer'
+
+        if is_pd_seperate_d:
+            actual_tokens_mask = torch.zeros((self.runner.max_batch_size, ), dtype=torch.bool, device=self.runner.device)
+            actual_tokens_mask[:num_tokens] = True
+        else:
+            actual_tokens_mask = None
 
         non_spec_query_start_loc = torch.tensor([0, 1], device=self.runner.device)
         non_spec_state_indices_tensor = self.block_table.block_table[:, 0]
@@ -454,6 +463,7 @@ class GDNAttentionMetadataBuilder(AscendAttentionMetadataBuilder):
             spec_token_masks=None,
             num_accepted_tokens=None,
             num_spec_tokens=0,
+            actual_tokens_mask=actual_tokens_mask,
         )
         return attn_metadata
 
