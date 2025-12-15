@@ -1,4 +1,4 @@
-{"deepseek_v3" {
+{"deepseek_v3": {
   "config_groups": {
     "group_0": {
       "input_activations": {
