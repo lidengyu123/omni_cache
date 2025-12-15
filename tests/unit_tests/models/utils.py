@@ -66,5 +66,31 @@ def creat_vllm_config(base_config):
     return vllm_config
 
 
-def load_configs():
-    pass
+def load_configs(
+    base_path: Union[str, Path] = "./configs",
+    config_mode: Optional[str] = None,
+    required_key: Optional[str] = None,
+    encoding: str = "utf-8",
+    verbose: bool = False
+) -> Dict[str, Any]:
+    base_path = Path(base_path)
+    if not base_path.exists():
+            raise FileNotFoundError(f"Config base path is not existed!: {base_path}")
+
+    config_file = os.path.join(base_path, "{}.json".format(config_mode))
+    if not os.path.exists(config_file):
+        raise FileNotFoundError(f"config_file is not existed!: {config_file}")
+    
+    with open(config_file, 'r', encoding=encoding) as f:
+        config_data = json.load(f)
+
+    if required_key not in config_data:
+        error_msg = (
+            f"Configuration file is missing required key: '{required_key}'。\n"
+            f"Loaded configuration files: {config_file}\n"
+            f"Keys available at the top level: {list(config_data.keys())}"
+        )
+        raise KeyError(error_msg)
+        return None
+
+    return config_data[required_key]
