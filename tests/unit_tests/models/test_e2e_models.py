@@ -50,7 +50,7 @@ class Test_e2e_models():
         if enable_quant:
             required_key = self.vllm_config.model_config.hf_config.model_type
             quant_configs = load_configs(config_mode="quantization_config", required_key=required_key)
-            if quant_configs.get("quant_method") == "compressed_tensor":
+            if quant_configs.get('quant_method') == "compressed-tensors":
                 self.vllm_config.model_config.hf_config.quantization_config = AscendCompressedTensorsConfig.from_config(quant_configs)
         # Optional: update model_extra_config
         model_extra_config.task_config.decode_gear_list = [self.vllm_config.scheduler_config.max_batch_size]
