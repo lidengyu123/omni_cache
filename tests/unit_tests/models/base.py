@@ -18,7 +18,7 @@ from vllm.v1.core.kv_cache_utils import create_kv_cache_group_specs
 from vllm.utils import is_pin_memory_available, supports_dynamo
 from vllm.platforms import current_platform
 from vllm.v1.utils import bind_kv_cache
-from vllm.model_executor.model_loader.utils import set_default_torch_dtype, process_weights_after_loading
+from vllm.model_executor.model_loader.utils import set_default_torch_dtype, process_weights_after_loading, configure_quant_config
 from vllm.v1.worker.gpu_input_batch import CachedRequestState, InputBatch
 from vllm.sampling_params import SamplingParams
 from vllm.v1.worker.block_table import BlockTable
@@ -155,6 +155,9 @@ class MockRunner:
                 with set_current_vllm_config(self.vllm_config, check_compile=False):
                     self.model = model_cls(vllm_config=self.vllm_config)
             # quantization
+            if self.model_config.hf_text_config.quantization_config is not None:
+                configure_quant_config(self.model_config.hf_text_config.quantization_config, model_cls)
+                
             process_weights_after_loading(self.model, self.vllm_config.model_config, target_device)
         self.model.eval()
         return self.model

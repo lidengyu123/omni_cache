@@ -1,6 +1,9 @@
+import os
+import json
+from pathlib import Path
 from collections import Counter
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Dict, Optional, Union
 from unittest.mock import MagicMock, Mock
 
 import torch
@@ -61,3 +64,7 @@ def creat_vllm_config(base_config):
     vllm_config.speculative_config = None
     vllm_config.kv_transfer_config = None
     return vllm_config
+
+
+def load_configs():
+    pass
