@@ -66,6 +66,7 @@ config_DeepseekV3ForCausalLM = PretrainedConfig(
                         "original_max_position_embeddings": 4096,
                         "type": "yarn"
                     },
+        quantization_config=None
     )
 
 @contextmanager
