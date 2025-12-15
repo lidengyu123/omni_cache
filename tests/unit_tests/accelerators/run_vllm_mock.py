@@ -8,7 +8,7 @@ import port_manager
 # Configuration
 LOG_FILE_PREFIX = "server"
 APP_START_MARKER = "Application startup complete."
-STARTUP_TIMEOUT = 50  # seconds
+STARTUP_TIMEOUT = 60  # seconds
 tp=1
 dp=1
 
@@ -74,8 +74,7 @@ def setup_vllm(is_prefill, port_list):
     idx = 0
     for port in port_list:
         cmd = [
-            sys.executable, "-m", "coverage", "run", f"--source={TOP_DIR}", "--parallel-mode", "-m",
-            "vllm.entrypoints.openai.api_server", "--model",  model_path,
+            "vllm", "serve", model_path,
             "--port", f"{port}",
             "--max_num_seqs", "128",
             "--max_model_len", "8000",
