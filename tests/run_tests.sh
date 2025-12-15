@@ -76,7 +76,7 @@ fi
 set +e
 (cd "${ROOT_DIR}" && "${cmd[@]}")
 set -e
-
+cd "${ROOT_DIR}"
 coverage xml
 
 # 2. 合并所有补丁文件到 combine.patch
