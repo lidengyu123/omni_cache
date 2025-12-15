@@ -55,18 +55,19 @@ class GemmaRMSNorm(CustomOp):
             residual,
         )
 
-    def forward(
-            self,
-            x: torch.Tensor,
-            weight: torch.Tensor,
-            variance_epsilon: float,
-    ) -> torch.Tensor:
-        output, _ = torch_npu.npu_rms_norm(
-            x,
-            weight,
-            variance_epsilon,
-        )
-        return output
+    def forward_cuda(
+        self,
+        x: torch.Tensor,
+        residual: Optional[torch.Tensor] = None,
+    ) -> Union[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
+        if torch.compiler.is_compiling():
+            return self.forward_native(x, residual)
+        if not getattr(self, "_is_compiling", False):
+            model_cfg = model_extra_config()
+            if model_cfg.get("use_gemma_rmsnorm", False):
+                self.forward_static = torch.compile(self.forward_static)
+                self._is_compiling = True
+        return self.forward_native(x, residual)
 
 class RMSNorm(RMSNormGPU):
     def forward(
