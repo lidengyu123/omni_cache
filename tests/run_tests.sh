@@ -7,7 +7,10 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT_DIR=$(cd "${SCRIPT_DIR}/.." && pwd)
 
 bash "${SCRIPT_DIR}/download_config.sh"
-
+cd ${ROOT_DIR}/omni/accelerators/sched/omni_proxy/
+bash build.sh --skip-extras -c
+unset http_proxy
+unset https_proxy
 # shellcheck source=tests/utils.sh
 source "${SCRIPT_DIR}/utils.sh"
 
@@ -82,25 +85,25 @@ set -e
 cd "${ROOT_DIR}"
 coverage xml
 
-# 2. 合并所有补丁文件到 combine.patch
-cat "omni/adaptors/vllm/patches/"*.patch > "./combine.patch"
-
-# 3. 替换 coverage.xml 中的路径
-sed -i 's|infer_engines/vllm/vllm|vllm|g' "coverage.xml"
-
-# 4.omni 报告
+# 2.omni 报告
 coverage html --include="*/omni/*" -d coverage_html/omni
 coverage xml --include="*/omni/*" -o coverage.xml.omni
 
-# 5.vllm 报告
+# 3.vllm 报告
 coverage html --include="*/infer_engines/vllm/*" -d coverage_html/vllm
 coverage xml --include="*/infer_engines/vllm/*" -o coverage.xml.vllm
 
-# 6.生成diff报告
+# 4. 替换 coverage.xml 中的路径
+sed -i 's|infer_engines/vllm/vllm|vllm|g' "coverage.xml"
+
+# 5.生成diff报告
+cd infer_engines/vllm
+git diff > ${ROOT_DIR}/combine.patch
+cd ${ROOT_DIR}
 diff-cover coverage.xml --diff-file combine.patch --format html:coverage_html/patch_coverage.html
 python tests/patch_diff.py
 
-# 7.生成proxy报告
+# 6.生成proxy报告
 bash "tests/unit_tests/accelerators/gen_proxy_cov.sh"
 rm -rf coverage_html/proxy_report/*
 mv proxy_report/ coverage_html/proxy_report
