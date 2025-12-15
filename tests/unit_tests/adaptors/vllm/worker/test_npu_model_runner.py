@@ -401,6 +401,7 @@ def make_vllm_config(
 
 
 def test_init_spec_decode_and_default_gears(parallel_state, sampler_and_drafter, npu_device):
+    # Ensure spec decode init derives batch sizes, gears, and drafter/sampler on last PP rank.
     model_cfg = DummyModelConfig()
     cache_cfg = DummyCacheConfig()
     sched_cfg = DummySchedulerConfig(max_num_batched_tokens=12, max_num_seqs=2)
@@ -431,6 +432,7 @@ def test_init_spec_decode_and_default_gears(parallel_state, sampler_and_drafter,
 
 
 def test_init_requires_gears_for_adaptive_spec(parallel_state, sampler_and_drafter, npu_device):
+    # Adaptive speculative decoding without decode_gear_list should raise.
     model_cfg = DummyModelConfig()
     cache_cfg = DummyCacheConfig()
     sched_cfg = DummySchedulerConfig(max_num_batched_tokens=8, max_num_seqs=2)
@@ -454,6 +456,7 @@ def test_init_requires_gears_for_adaptive_spec(parallel_state, sampler_and_draft
 
 
 def test_init_hybrid_chunked_prefill_graph_mode(parallel_state, sampler_and_drafter, npu_device):
+    # Hybrid chunked-prefill graph mode toggles max_batch_size to max_num_tokens.
     model_cfg = DummyModelConfig()
     cache_cfg = DummyCacheConfig()
     sched_cfg = DummySchedulerConfig(max_num_batched_tokens=20, max_num_seqs=2, enable_chunked_prefill=True)
@@ -478,6 +481,7 @@ def test_init_hybrid_chunked_prefill_graph_mode(parallel_state, sampler_and_draf
 
 
 def test_init_training_flags_and_c8_kv_dtype(monkeypatch, parallel_state, sampler_and_drafter, npu_device):
+    # Training save flags and C8 kv_cache dtype selection respect kv_role and mla flag.
     from omni.models.config_loader import loader
 
     model_cfg = DummyModelConfig(use_mla=False)
@@ -524,6 +528,7 @@ def test_init_training_flags_and_c8_kv_dtype(monkeypatch, parallel_state, sample
 def test_initialize_kv_cache_registers_and_binds(
     monkeypatch, kv_transfer_group, parallel_state, sampler_and_drafter, npu_device
 ):
+    # KV cache init allocates tensors, binds to runner/forward context, and registers with transfer group.
     model_cfg = DummyModelConfig()
     cache_cfg = DummyCacheConfig(block_size=2)
     sched_cfg = DummySchedulerConfig()
@@ -595,6 +600,7 @@ def test_initialize_kv_cache_registers_and_binds(
 
 
 def test_prepare_kv_cache_swaps(monkeypatch, parallel_state, sampler_and_drafter, npu_device):
+    # Swap in/out hooks delegate to cache engine when blocks are provided.
     model_cfg = DummyModelConfig()
     cache_cfg = DummyCacheConfig()
     sched_cfg = DummySchedulerConfig()
@@ -624,6 +630,7 @@ def test_prepare_kv_cache_swaps(monkeypatch, parallel_state, sampler_and_drafter
 
 
 def test_get_max_token_num_allreduce(monkeypatch, parallel_state, sampler_and_drafter, npu_device):
+    # _get_max_token_num picks global max via all_reduce when DP enabled.
     model_cfg = DummyModelConfig()
     cache_cfg = DummyCacheConfig()
     sched_cfg = DummySchedulerConfig()
@@ -654,6 +661,7 @@ def test_get_max_token_num_allreduce(monkeypatch, parallel_state, sampler_and_dr
 
 
 def test_get_closest_gear_error(parallel_state, sampler_and_drafter, npu_device):
+    # _get_closest_gear raises when requested token count exceeds max gear.
     model_cfg = DummyModelConfig()
     cache_cfg = DummyCacheConfig()
     sched_cfg = DummySchedulerConfig()
@@ -678,6 +686,7 @@ def test_get_closest_gear_error(parallel_state, sampler_and_drafter, npu_device)
 
 
 def test_simple_prepare_inputs_calls_flashattn(monkeypatch, parallel_state, sampler_and_drafter, npu_device):
+    # _simple_prepare_inputs hits flashattn advance when accepted_num is provided.
     model_cfg = DummyModelConfig()
     cache_cfg = DummyCacheConfig(block_size=2)
     sched_cfg = DummySchedulerConfig(max_num_seqs=1)
@@ -752,5 +761,6 @@ def test_simple_prepare_inputs_calls_flashattn(monkeypatch, parallel_state, samp
 
 
 def test_get_pad_size_respects_tp(monkeypatch):
+    # _get_pad_size accounts for tensor parallel world size.
     monkeypatch.setattr("omni.adaptors.vllm.worker.npu_model_runner.get_tensor_model_parallel_world_size", lambda: 2)
     assert _get_pad_size(3) == 1
