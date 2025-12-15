@@ -97,7 +97,9 @@ coverage xml --include="*/infer_engines/vllm/*" -o coverage.xml.vllm
 sed -i 's|infer_engines/vllm/vllm|vllm|g' "coverage.xml"
 
 # 5.生成diff报告
-git diff infer_engines/vllm > combine.patch
+cd infer_engines/vllm
+git diff > ${ROOT_DIR}/combine.patch
+cd ${ROOT_DIR}
 diff-cover coverage.xml --diff-file combine.patch --format html:coverage_html/patch_coverage.html
 python tests/patch_diff.py
 
