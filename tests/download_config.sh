@@ -8,7 +8,7 @@ echo "[INFO] Preparing mock model files in ${MOCK_DIR}"
 
 mkdir -p "${MOCK_DIR}"
 
-BASE_URL="https://hf-mirror.com/Qwen/Qwen2.5-7B-Instruct/raw/main"
+BASE_URL="https://huggingface.co/Qwen/Qwen2.5-7B-Instruct/raw/main"
 
 wget -q --show-progress --no-check-certificate "${BASE_URL}/config.json" \
   -O "${MOCK_DIR}/config.json"
