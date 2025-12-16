@@ -4,12 +4,14 @@ from pathlib import Path
 from collections import Counter
 from types import SimpleNamespace
 from typing import Any, Dict, Optional, Union
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock, Mock, patch
 
 import torch
-from vllm.config import CacheConfig, ParallelConfig, CompilationLevel, CompilationConfig, SchedulerConfig, DeviceConfig
+from vllm.config import CacheConfig, ParallelConfig, CompilationLevel, CompilationConfig, SchedulerConfig, DeviceConfig, SpeculativeConfig
 from vllm.platforms import current_platform
 from omni.adaptors.vllm.compilation.compile_config import NPUCompilationConfig
+
+default_config_path = os.path.normpath(os.path.join(os.path.abspath(__file__), '../configs'))
 
 def creat_vllm_config(base_config):
     model_config = SimpleNamespace(
@@ -65,9 +67,16 @@ def creat_vllm_config(base_config):
     vllm_config.kv_transfer_config = None
     return vllm_config
 
+@patch("vllm.config.SpeculativeConfig",
+new_callable=lambda: MagicMock(spec=SpeculativeConfig))
+def get_speculative_config(mock_speculative_config):
+    mock_speculative_config.method = 'deepseek_mtp'
+    mock_speculative_config.model = ''
+    mock_speculative_config.num_speculative_tokens = 1
+    return mock_speculative_config
 
 def load_configs(
-    base_path: Union[str, Path] = "./configs",
+    base_path: Union[str, Path] = default_config_path,
     config_mode: Optional[str] = None,
     required_key: Optional[str] = None,
     encoding: str = "utf-8",

@@ -65,14 +65,11 @@ class MockRunner:
         self.dummy_drafter_mark_static = False
         self.pin_memory = is_pin_memory_available()
         self.decode_gear_list = self.vllm_config.npu_compilation_config.decode_gear_list
-        if not self.use_spec_decode:
-            self.max_batch_size = self.max_num_reqs
-        elif not self.speculative_config.enable_adaptive:
-            self.max_batch_size = self.max_num_reqs * (1 + self.speculative_config.num_speculative_tokens)
-        else:
+        self.max_batch_size = self.vllm_config.scheduler_config.max_batch_size
+        if self.use_spec_decode:
             if self.decode_gear_list is None or len(self.decode_gear_list) == 0:
                 raise RuntimeError("When enable adaptive speculative decoding, decode_gear_list must be set.")
-            self.max_batch_size = self.decode_gear_list[0]
+
 
         self.max_num_tokens = self.vllm_config.scheduler_config.max_num_batched_tokens
         self.req_cnt = 0
@@ -99,11 +96,9 @@ class MockRunner:
         self.slot_mapping = torch.zeros(self.max_num_tokens,
                                         dtype=torch.int64,
                                         device=self.device)
-
-        num_tokens_per_reqs_decode = 1 if not self.use_spec_decode else (1 + self.speculative_config.num_speculative_tokens)
         self.graph_block_tables = np.zeros(
-            (self.max_num_reqs * num_tokens_per_reqs_decode,
-             (self.model_config.max_model_len + self.block_size - 1) // self.block_size),
+            (self.max_batch_size,
+            (self.model_config.max_model_len + self.block_size - 1) // self.block_size),
             dtype=np.int32)
         self.arange_np = np.arange(max(self.max_num_reqs + 1,
                                        self.max_model_len,
