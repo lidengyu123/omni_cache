@@ -16,6 +16,10 @@ from omni.adaptors.vllm.worker.npu_model_runner import (
     NPUModelRunner,
     _get_pad_size,
 )
+from omni.layers.attention.backend.attention import AscendAttentionState
+from omni.layers.attention.backend.attention_dummy_builder import (
+    DummyAttentionMetadataBuilder,
+)
 
 
 def parse_ascend_devices():
@@ -257,6 +261,43 @@ class FakeModel(torch.nn.Module):
         return torch.zeros((token_shape, self.hidden_size), device=positions.device, dtype=torch.float16)
 
     __call__ = forward
+
+
+class RecordingDummyBuilder(DummyAttentionMetadataBuilder):
+    def __init__(self, device):
+        self.device = device
+        self.calls: list[dict] = []
+        self.runner = None
+        self.mark_static_called = False
+
+    def build(self, *, num_reqs, num_actual_tokens, max_query_len, **kwargs):
+        call = dict(num_reqs=num_reqs, num_actual_tokens=num_actual_tokens,
+                    max_query_len=max_query_len, **kwargs)
+        self.calls.append(call)
+        seq_lens = torch.full((num_reqs,), max_query_len, dtype=torch.int64,
+                              device=self.device)
+        metadata = SimpleNamespace(
+            attn_state=getattr(self.runner, "attn_state", None),
+            query_lens=seq_lens.clone(),
+            seq_lens=seq_lens.clone(),
+            slot_mapping=torch.zeros(num_actual_tokens, dtype=torch.int64,
+                                     device=self.device),
+            slot_indices=torch.zeros((num_actual_tokens, 2),
+                                     dtype=torch.int64,
+                                     device=self.device),
+            decode=SimpleNamespace(
+                seq_lens=seq_lens.clone(),
+                block_table=torch.zeros((num_reqs, 1), dtype=torch.int64,
+                                        device=self.device),
+            ),
+        )
+        return metadata
+
+    def build_dummy(self, *args, **kwargs):
+        return SimpleNamespace()
+
+    def mark_static_for_attn_metadata(self, *_, **__):
+        self.mark_static_called = True
 
     def compute_logits(self, hidden_states, _):
         return torch.zeros((hidden_states.shape[0], 1), device=hidden_states.device, dtype=hidden_states.dtype)
@@ -764,3 +805,135 @@ def test_get_pad_size_respects_tp(monkeypatch):
     # _get_pad_size accounts for tensor parallel world size.
     monkeypatch.setattr("omni.adaptors.vllm.worker.npu_model_runner.get_tensor_model_parallel_world_size", lambda: 2)
     assert _get_pad_size(3) == 1
+
+
+@pytest.mark.parametrize(
+    "num_scheduled_tokens,num_computed_tokens,decode_gears,expected_state,expected_pad,tp_world_size",
+    [
+        ({"req0": 1, "req1": 1}, [0, 0], [4, 8], AscendAttentionState.DecodeOnly, 2, 1),
+        ({"req0": 2, "req1": 1}, [0, 0], [1], AscendAttentionState.PrefillNoCache, 1, 2),
+    ],
+)
+def test_prepare_inputs_branches(
+    monkeypatch,
+    parallel_state,
+    sampler_and_drafter,
+    npu_device,
+    num_scheduled_tokens,
+    num_computed_tokens,
+    decode_gears,
+    expected_state,
+    expected_pad,
+    tp_world_size,
+):
+    # _prepare_inputs handles decode vs prefill paths, padding, and metadata builder hooks.
+    monkeypatch.setattr(
+        "omni.adaptors.vllm.worker.npu_model_runner.get_tensor_model_parallel_world_size",
+        lambda: tp_world_size,
+    )
+    model_cfg = DummyModelConfig(max_model_len=8)
+    model_cfg.disable_cascade_attn = True
+    cache_cfg = DummyCacheConfig(block_size=2)
+    sched_cfg = DummySchedulerConfig(
+        max_num_batched_tokens=8, max_num_seqs=len(num_scheduled_tokens)
+    )
+    parallel_cfg = DummyParallelConfig()
+    npu_comp_cfg = DummyNPUCompilationConfig(
+        level=CompilationLevel.PIECEWISE, decode_gear_list=decode_gears
+    )
+
+    vllm_cfg = make_vllm_config(
+        model_config=model_cfg,
+        cache_config=cache_cfg,
+        scheduler_config=sched_cfg,
+        parallel_config=parallel_cfg,
+        npu_compilation_config=npu_comp_cfg,
+        spec_config=None,
+        kv_role=None,
+        additional_config={},
+    )
+    runner = NPUModelRunner(vllm_cfg, npu_device)
+    runner.cascade_attn_enabled = False
+
+    backend = SimpleNamespace(
+        get_kv_cache_shape=lambda num_blocks, block_size, num_kv_heads, head_size, *args: (
+            num_blocks,
+            block_size,
+            num_kv_heads,
+            head_size,
+        ),
+        init_kv_cache_each_layer=lambda shape, dtype, device, model_config, enable_graph: torch.zeros(
+            shape, dtype=dtype, device="cpu"
+        ),
+    )
+    runner.attn_backends = [backend]
+    runner.attn_metadata_builders = [SimpleNamespace()]
+    monkeypatch.setattr(runner, "initialize_attn_backend", lambda cfg: None)
+
+    layer_name = "layers.0.attn"
+    spec = AttentionSpec(
+        block_size=cache_cfg.block_size,
+        num_kv_heads=1,
+        head_size=model_cfg.head_size,
+        dtype=torch.float16,
+        use_mla=model_cfg.use_mla,
+    )
+    kv_cfg = KVCacheConfig(
+        num_blocks=2,
+        tensors={layer_name: KVCacheTensor(size=spec.page_size_bytes)},
+        kv_cache_groups=[KVCacheGroupSpec(layer_names=[layer_name], kv_cache_spec=spec)],
+    )
+    runner.initialize_kv_cache(kv_cfg)
+
+    builder = RecordingDummyBuilder(npu_device)
+    builder.runner = runner
+    runner.attn_metadata_builders = [builder]
+
+    req_ids = list(num_scheduled_tokens.keys())
+    runner.input_batch._req_ids = req_ids
+    runner.input_batch.req_id_to_index = {rid: idx for idx, rid in enumerate(req_ids)}
+    num_reqs = len(req_ids)
+    runner.input_batch.num_computed_tokens_cpu[:num_reqs] = num_computed_tokens
+    for idx, req_id in enumerate(req_ids):
+        total_for_req = num_computed_tokens[idx] + num_scheduled_tokens[req_id]
+        runner.input_batch.token_ids_cpu[idx, :total_for_req] = (
+            torch.arange(total_for_req, dtype=torch.int64).numpy() + (idx + 1) * 10
+        )
+
+    scheduler_output = SimpleNamespace(
+        total_num_scheduled_tokens=sum(num_scheduled_tokens.values()),
+        num_scheduled_tokens=num_scheduled_tokens,
+        scheduled_spec_decode_tokens={},
+        num_common_prefix_blocks=[0],
+    )
+
+    attn_metadata, graph_pad_size, sample_indices, positions, spec_decode_metadata = runner._prepare_inputs(
+        scheduler_output
+    )
+
+    assert runner.attn_state == expected_state
+    assert graph_pad_size == expected_pad
+    assert spec_decode_metadata is None
+    assert builder.calls and builder.calls[0]["graph_pad_size"] == expected_pad
+    assert builder.mark_static_called is (expected_state == AscendAttentionState.DecodeOnly)
+
+    total_tokens = scheduler_output.total_num_scheduled_tokens
+    expected_positions = []
+    expected_input_ids = []
+    cu_tokens = []
+    cum = 0
+    for idx, rid in enumerate(req_ids):
+        for offset in range(num_scheduled_tokens[rid]):
+            position = num_computed_tokens[idx] + offset
+            expected_positions.append(position)
+            expected_input_ids.append((idx + 1) * 10 + position)
+        cum += num_scheduled_tokens[rid]
+        cu_tokens.append(cum)
+    assert positions.cpu().tolist()[:total_tokens] == expected_positions
+    assert positions.numel() == total_tokens + expected_pad
+    assert runner.input_ids[:total_tokens].cpu().tolist() == expected_input_ids
+    assert sample_indices.cpu().tolist() == [tok - 1 for tok in cu_tokens]
+
+    first_metadata = attn_metadata[layer_name]
+    assert first_metadata.attn_state == expected_state
+    assert first_metadata.decode.seq_lens.shape[0] == num_reqs
