@@ -96,8 +96,6 @@ class MockRunner:
         self.slot_mapping = torch.zeros(self.max_num_tokens,
                                         dtype=torch.int64,
                                         device=self.device)
-
-        num_tokens_per_reqs_decode = 1 if not self.use_spec_decode else (1 + self.speculative_config.num_speculative_tokens)
         self.graph_block_tables = np.zeros(
             (self.max_batch_size,
             (self.model_config.max_model_len + self.block_size - 1) // self.block_size),
