@@ -4,6 +4,7 @@ import os
 from omni.adaptors.vllm.patches.pangu_patch import patch_pangu
 from omni.adaptors.vllm.patches.shm_bug_fix_patch import patch_shm_to_zmq
 from omni.adaptors.vllm.patches.thinking_tag_bug_fix_patch import patch_thinking_bug_fix
+from omni.accelerators.reasoning_compression.apply import init_think_compressor_env
 
 def patch_vllm_distributed():
     from vllm import distributed
@@ -75,6 +76,9 @@ def patch_all():
     patch_shm_to_zmq()
     patch_thinking_bug_fix()
     patch_update_xgrammar_graph()
+    init_think_compressor_env()
     _patch_done = True
 
 patch_all() 
+
+#
