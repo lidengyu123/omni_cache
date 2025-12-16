@@ -17,7 +17,7 @@ from vllm.config import set_current_vllm_config
 from omni.models.config_loader.loader import model_extra_config
 from omni.quantization.compressed_tensors.compressed_tensors import AscendCompressedTensorsConfig
 from .base import MockRunner
-from .utils import creat_vllm_config, load_configs
+from .utils import creat_vllm_config, load_configs, get_speculative_config
 from .registry import HF_EXAMPLE_MODELS
 
 class Test_e2e_models():
@@ -32,7 +32,7 @@ class Test_e2e_models():
             )
             initialize_model_parallel(world_size, 1)
 
-    def _model_runner(self, local_rank: int, world_size: int, model_info, enable_graph, enable_quant):
+    def _model_runner(self, local_rank: int, world_size: int, model_info, enable_graph, enable_quant, enable_speculative):
 
         os.environ["GLOO_SOCKET_IFNAME"] = "enp23s0f3"
         os.environ["TP_SOCKET_IFNAME"] = "enp23s0f3"
@@ -41,8 +41,6 @@ class Test_e2e_models():
 
         self.vllm_config = creat_vllm_config(model_info.hf_config)
 
-        # Optional: update vllm_config
-        self.vllm_config.npu_compilation_config.decode_gear_list = [self.vllm_config.scheduler_config.max_batch_size]
         # enable graph compile
         if enable_graph:
             self.vllm_config.npu_compilation_config.level = CompilationLevel.DYNAMO_AS_IS
@@ -52,9 +50,17 @@ class Test_e2e_models():
             quant_configs = load_configs(config_mode="quantization_config", required_key=required_key)
             if quant_configs.get('quant_method') == "compressed-tensors":
                 self.vllm_config.model_config.hf_config.quantization_config = AscendCompressedTensorsConfig.from_config(quant_configs)
-        # Optional: update model_extra_config
-        model_extra_config.task_config.decode_gear_list = [self.vllm_config.scheduler_config.max_batch_size]
 
+        if enable_speculative:
+            self.vllm_config.speculative_config = get_speculative_config()
+            decode_bsz = 1 + self.vllm_config.speculative_config.num_speculative_tokens
+            self.vllm_config.scheduler_config.max_batch_size *= decode_bsz
+
+        decode_gear_list = [self.vllm_config.scheduler_config.max_batch_size]
+        # Optional: update model_extra_config
+        model_extra_config.task_config.decode_gear_list = decode_gear_list
+        # Optional: update vllm_config
+        self.vllm_config.npu_compilation_config.decode_gear_list = decode_gear_list
         torch.npu.set_device(local_rank)
         self.device = torch.device(f"{current_platform.device_type}:0")
 
@@ -95,11 +101,12 @@ class Test_e2e_models():
         assert forward_results[0].shape == torch.Size([self.vllm_config.scheduler_config.max_batch_size, self.vllm_config.model_config.hf_config.hidden_size])
         assert forward_results[1].shape == torch.Size([self.vllm_config.scheduler_config.max_batch_size, self.vllm_config.model_config.hf_config.vocab_size])
 
+    @pytest.mark.parametrize("enable_speculative", [False, True])
     @pytest.mark.parametrize("enable_quant", [False, True])
     @pytest.mark.parametrize("enable_graph", [False, True])
     @pytest.mark.parametrize("world_size", [1])
     @pytest.mark.parametrize("model_arch", HF_EXAMPLE_MODELS.get_supported_archs())
-    def test_model(self, world_size: int, model_arch: str, enable_graph: bool, enable_quant: bool):
+    def test_model(self, world_size: int, model_arch: str, enable_graph: bool, enable_quant: bool, enable_speculative: bool):
         model_info = HF_EXAMPLE_MODELS.get_hf_info(model_arch)
 
         with tempfile.NamedTemporaryFile(delete=False) as tfile:
@@ -108,7 +115,7 @@ class Test_e2e_models():
         try:
             mp.spawn(
                 self._model_runner,
-                args=(world_size, model_info, enable_graph, enable_quant),
+                args=(world_size, model_info, enable_graph, enable_quant, enable_speculative),
                 nprocs=world_size,
             )
         finally:
