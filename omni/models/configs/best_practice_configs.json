@@ -515,7 +515,7 @@
    {
       "model": "qwen3_480b",
       "hardware": "A3",
-      "precision": "w8a8",
+      "precision": "w8a8c8",
       "prefill_node_num": 1,
       "decode_node_num": 1,
       "pd_disaggregation": true,

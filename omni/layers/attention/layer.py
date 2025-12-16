@@ -16,11 +16,13 @@
 """Attention layer."""
 from typing import Any, Dict, List, Optional
 
+import re
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
 import vllm.envs as envs
+import vllm.attention.layer as attn_layer
 from vllm.attention import AttentionType
 from vllm.attention.selector import backend_name_to_enum, get_attn_backend
 from vllm.config import CacheConfig, get_current_vllm_config
@@ -29,7 +31,34 @@ from vllm.model_executor.layers.quantization.base_config import (
     QuantizationConfig)
 from vllm.platforms import _Backend, current_platform
 from vllm.attention.layer import Attention
+from omni.models.config_loader.loader import model_extra_config
 
+if not hasattr(attn_layer.Attention, "_origin_init"):
+    attn_layer.Attention._origin_init = attn_layer.Attention.__init__
+
+def remap_drafter_prefix(prefix: str, cc) -> str:
+    """
+    Remap drafter attention prefix into continuous layer index space
+    following the main model layers.
+    """
+    m = re.match(r"model\.layers\.(\d+)\.self_attn\.attn", prefix)
+    old_i = int(m.group(1))
+
+    # Initialize drafter base layer index (max main layer + 1)
+    if not hasattr(cc, "_drafter_base"):
+        main_layers = [
+            int(x.group(1))
+            for k in cc.static_forward_context.keys()
+            if (x := re.match(r"model\.layers\.(\d+)\.self_attn\.attn", k))
+        ]
+        cc._drafter_base = max(main_layers) + 1
+
+    # Record drafter starting index on first occurrence
+    if not hasattr(cc, "_drafter_start"):
+        cc._drafter_start = old_i
+
+    real_i = old_i - cc._drafter_start
+    return f"model.layers.{cc._drafter_base + real_i}.self_attn.attn"
 
 def attention_init_c8(
     self,
@@ -154,3 +183,80 @@ def attention_init_c8(
     self.q_range = torch.tensor(envs.Q_SCALE_CONSTANT, dtype=torch.float32)
     self.k_range = torch.tensor(envs.K_SCALE_CONSTANT, dtype=torch.float32)
     self.v_range = torch.tensor(envs.V_SCALE_CONSTANT, dtype=torch.float32)
+
+def attention_init_c8_qwen3moe(
+    self,
+    num_heads,
+    head_size,
+    scale,
+    num_kv_heads=None,
+    alibi_slopes=None,
+    cache_config=None,
+    quant_config=None,
+    blocksparse_params=None,
+    logits_soft_cap=None,
+    per_layer_sliding_window=None,
+    use_mla=False,
+    prefix: str = "",
+    attn_type="decoder",
+    total_num_kv_heads=None,
+    **extra_impl_args,
+):
+    real_quant_config = quant_config 
+    cc = get_current_vllm_config().compilation_config 
+    reg_prefix = prefix 
+    
+    if getattr(cc, "_loading_drafter", False):
+        reg_prefix = remap_drafter_prefix(prefix, cc)
+    else:
+        reg_prefix = prefix
+
+    # Run "original Attention.init" first, but set quant_config to None
+    attn_layer.Attention._origin_init(
+        self,
+        num_heads,
+        head_size,
+        scale,
+        num_kv_heads=num_kv_heads,
+        alibi_slopes=alibi_slopes,
+        cache_config=cache_config,
+        quant_config=None,
+        blocksparse_params=blocksparse_params,
+        logits_soft_cap=logits_soft_cap,
+        per_layer_sliding_window=per_layer_sliding_window,
+        use_mla=use_mla,
+        prefix=reg_prefix,
+        attn_type=attn_type,
+        **extra_impl_args,
+    )
+
+    if reg_prefix != prefix:
+        # original kv scale
+        base_param = getattr(getattr(self, "q_proj", None), "weight", None) \
+              or getattr(getattr(self, "k_proj", None), "weight", None)
+
+        dtype  = base_param.dtype  if base_param is not None else torch.bfloat16
+        device = base_param.device if base_param is not None else None
+
+        dummy = torch.ones((1, 1, head_size), dtype=dtype, device=device)
+
+        self.k_scale = dummy
+        self.v_scale = dummy.clone()
+        self._k_scale = dummy.clone()
+        self._v_scale = dummy.clone()
+        return
+    
+    if not getattr(model_extra_config.operator_opt_config, "enable_c8", False):
+        return
+    if real_quant_config is None:
+        return
+
+    quant_method = real_quant_config.get_quant_method(self, prefix=prefix)
+    if quant_method is None or isinstance(quant_method, UnquantizedLinearMethod):
+        return
+
+    self.quant_method = quant_method
+    if total_num_kv_heads is None:
+        total_num_kv_heads = self.num_kv_heads
+
+    self.quant_method.create_weights(self, total_num_kv_heads, self.head_size)
