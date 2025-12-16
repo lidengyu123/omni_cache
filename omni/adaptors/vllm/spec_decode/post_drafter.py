@@ -126,19 +126,15 @@ class PostDrafter(EagleProposer):
             self.vllm_config.speculative_config.draft_model_config
         target_attn_layer_names = set(
             get_layers_from_vllm_config(self.vllm_config, Attention).keys())
-        comp_config = self.vllm_config.compilation_config
 
-        with set_temporary_value(self.vllm_config, "model_config", self.draft_model_config):
-            with set_temporary_value(comp_config, "_loading_drafter", True):
-                with set_temporary_value(self.vllm_config, "quant_config", None):
-                    with set_temporary_value(model_extra_config.operator_opt_config, "enable_c8", False):
-                        self.model = get_model(vllm_config=self.vllm_config, model_config=draft_model_config)
-                        self.model.set_share_weight(target_model)
-
+        with set_temporary_value(self.vllm_config, "quant_config", None):
+            with set_temporary_value(model_extra_config.operator_opt_config, "enable_c8", False):
+                self.model = get_model(vllm_config=self.vllm_config, model_config=draft_model_config)
+                self.model.set_share_weight(target_model)
         draft_attn_layer_names = (
-            get_layers_from_vllm_config(self.vllm_config, Attention).keys() -
-            target_attn_layer_names)
-
+            get_layers_from_vllm_config(self.vllm_config, Attention).keys()
+                - target_attn_layer_names
+            )
         self.attn_layer_names = list(draft_attn_layer_names)
 
     def verify_and_prepare_inputs(self,

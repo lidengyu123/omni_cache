@@ -65,7 +65,7 @@ from omni.layers.linear import (RowParallelFlashCommLinear,
                                               QKVParallelFlashCommLinear)
 from omni.layers.rotary_embedding import get_rope
 from omni.layers.attention.backend.attention import AscendAttentionState
-from omni.layers.attention.layer import attention_init_c8_qwen3moe
+from omni.layers.attention.layer import attention_init_c8
 
 from omni.layers.utils import ConditionalTNGScope
 from omni.models.config_loader.loader import model_extra_config
@@ -201,7 +201,7 @@ class Qwen3MoeAttention(nn.Module):
             rope_scaling=rope_scaling,
         )
         if model_extra_config.operator_opt_config.enable_c8:
-            Attention.__init__ = attention_init_c8_qwen3moe
+            Attention.__init__ = attention_init_c8
             self.attn = Attention(
                 self.num_heads,
                 self.head_dim,
