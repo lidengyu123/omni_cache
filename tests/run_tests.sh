@@ -1,25 +1,27 @@
 #!/usr/bin/env bash
-export COVERAGE_RCFILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.coveragerc"
-pip install pytest-cov diff-cover beautifulsoup4 gcovr
 set -euo pipefail
+
+export COVERAGE_RCFILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/.coveragerc"
+
+pip install pytest-cov diff-cover beautifulsoup4 gcovr
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT_DIR=$(cd "${SCRIPT_DIR}/.." && pwd)
 
-bash "${SCRIPT_DIR}/download_config.sh"
-cd ${ROOT_DIR}/omni/accelerators/sched/omni_proxy/
-bash build.sh --skip-extras -c
-unset http_proxy
-unset https_proxy
 # shellcheck source=tests/utils.sh
 source "${SCRIPT_DIR}/utils.sh"
 
 target="all"
 reports_dir=""
 extra_args=()
+CONFIG_PATH=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --json-path)
+      CONFIG_PATH="$2"
+      shift 2
+      ;;
     --unit)
       target="unit"
       shift
@@ -38,6 +40,20 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+TARGET_DIR="${SCRIPT_DIR}/unit_tests/accelerators/mock_model"
+
+if [[ -n "${CONFIG_PATH}" ]]; then
+    mkdir -p "${TARGET_DIR}"
+    cp "${CONFIG_PATH}"/*.json "${TARGET_DIR}/"
+else
+    bash "${SCRIPT_DIR}/download_config.sh"
+fi
+
+cd ${ROOT_DIR}/omni/accelerators/sched/omni_proxy/
+bash build.sh --skip-extras -c
+unset http_proxy
+unset https_proxy
 
 marker_args=()
 target_path="${SCRIPT_DIR}"
