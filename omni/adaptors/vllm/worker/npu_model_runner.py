@@ -982,6 +982,8 @@ class NPUModelRunner(GPUModelRunner):
 
             # Get the valid generated tokens.
             sampled_token_ids = sampler_output.sampled_token_ids
+            if self.use_spec_decode:
+                sampled_token_ids = self.sampler.update_sampled_token_ids(sampled_token_ids, sampling_metadata)
             sampled_token_ids_list.append(sampled_token_ids)
             sampled_tokens = sampled_token_ids
 
