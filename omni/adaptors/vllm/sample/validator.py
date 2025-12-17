@@ -21,7 +21,7 @@
 from __future__ import annotations
 import torch
 import torch_npu
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 from vllm.config import VllmConfig
 from vllm.v1.outputs import SamplerOutput
@@ -32,16 +32,13 @@ from vllm.v1.spec_decode.metadata import SpecDecodeMetadata
 from omni.layers.sampler import random_choice
 from omni.models.config_loader.loader import model_extra_config
 
-if TYPE_CHECKING:
-    from omni.adaptors.vllm.worker.npu_model_runner import NPUModelRunner
-
 class SimpleValidator(RejectionSamplerV1):
 
     def __init__(
         self,
         vllm_config: VllmConfig,
         device: torch.device,
-        runner: NPUModelRunner,
+        runner: "NPUModelRunner",
         *args, **kwargs
     ) -> None:
         super().__init__(*args, **kwargs)

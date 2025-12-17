@@ -22,7 +22,7 @@ from __future__ import annotations
 import torch
 import torch_npu
 import torch.nn as nn
-from typing import Optional, List, Dict, TYPE_CHECKING
+from typing import Optional, List, Dict
 
 from vllm.attention.layer import Attention
 from vllm.config import VllmConfig, get_layers_from_vllm_config
@@ -35,8 +35,6 @@ from omni.adaptors.vllm.forward_context import set_forward_context
 from omni.layers.sampler import random_choice
 from omni.layers.attention.backend.attention import AscendAttentionState
 from omni.models.config_loader.loader import model_extra_config
-if TYPE_CHECKING:
-    from omni.adaptors.vllm.worker.npu_model_runner import NPUModelRunner
 
 def mark_static_for_graph_default(
         input_ids,
@@ -56,7 +54,7 @@ class PostDrafter(EagleProposer):
         self,
         vllm_config: VllmConfig,
         device: torch.device,
-        runner: NPUModelRunner,
+        runner: "NPUModelRunner",
     ) -> None:
         super().__init__(vllm_config, device, runner)
         self.drafter_list = []
