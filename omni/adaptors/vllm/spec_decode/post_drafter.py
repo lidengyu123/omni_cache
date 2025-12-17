@@ -126,11 +126,20 @@ class PostDrafter(EagleProposer):
             self.vllm_config.speculative_config.draft_model_config
         target_attn_layer_names = set(
             get_layers_from_vllm_config(self.vllm_config, Attention).keys())
-
-        with set_temporary_value(self.vllm_config, "quant_config", None):
-            with set_temporary_value(model_extra_config.operator_opt_config, "enable_c8", False):
-                self.model = get_model(vllm_config=self.vllm_config, model_config=draft_model_config)
-                self.model.set_share_weight(target_model)
+        
+        use_no_quant = self.method in ("eagle", "eagle3")
+        quant_cfg = (
+            set_temporary_value(self.vllm_config, "quant_config", None)
+            if use_no_quant else contextlib.nullcontext()
+        )
+        c8_cfg = (
+            set_temporary_value(model_extra_config.operator_opt_config, "enable_c8", False)
+            if use_no_quant else contextlib.nullcontext()
+        )
+        with quant_cfg, c8_cfg:
+            self.model = get_model(vllm_config=self.vllm_config, model_config=draft_model_config)
+            self.model.set_share_weight(target_model)
+        
         draft_attn_layer_names = (
             get_layers_from_vllm_config(self.vllm_config, Attention).keys()
                 - target_attn_layer_names
