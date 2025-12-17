@@ -97,7 +97,7 @@ RUN cd /workspace/copy_data && \
         exit 1; \
     fi && \
     pip cache purge && \
-    yum -y install sudo util-linux diffutils hostname net-tools dos2unix iproute && \
+    yum -y install sudo util-linux diffutils hostname net-tools dos2unix iproute wget vim  && \
     yum clean all && \
     rm -rf /var/cache/yum
 
