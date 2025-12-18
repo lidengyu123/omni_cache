@@ -71,6 +71,8 @@ class PostDrafter(EagleProposer):
         self.hidden_states = None
         self.arange = torch.arange(runner.decode_max_num_tokens, device=device)
         self.main_sampler = runner.sampler
+        self.dsa_stream = torch_npu.npu.Stream()
+
         # TODO check model type
         if self.method not in ('deepseek_mtp', 'eagle', 'eagle3', 'pangu_ultra_moe_mtp', 'qwen3_mtp', 'pangu_moe_v2_mtp'):
             raise ValueError(f"Speculative method should be one of ('deepseek_mtp', 'eagle', 'eagle3', 'pangu_ultra_moe_mtp', 'qwen3_mtp', 'pangu_moe_v2_mtp'), while get {self.method}.")
