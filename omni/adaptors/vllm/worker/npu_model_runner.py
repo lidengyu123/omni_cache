@@ -58,6 +58,10 @@ from omni.adaptors.vllm.platform import NPUPlatform
 from omni.adaptors.vllm.spec_decode.post_drafter import PostDrafter
 from omni.adaptors.vllm.worker.cache_engine import CacheEngine
 from omni.adaptors.vllm.utils import get_attr_by_names
+from omni.accelerators.reasoning_compression.apply import init_think_compressor_env
+from omni.accelerators.reasoning_compression.config import ENV
+
+init_think_compressor_env()
 
 import json
 profiling_is_set = os.getenv("PROFILING_NAMELIST", None) is not None
@@ -1230,6 +1234,8 @@ class NPUModelRunner(GPUModelRunner):
 
             # Get the valid generated tokens.
             sampled_token_ids = sampler_output.sampled_token_ids
+            if self.use_spec_decode:
+                sampled_token_ids = self.sampler.update_sampled_token_ids(sampled_token_ids, sampling_metadata)
             sampled_token_ids_list.append(sampled_token_ids)
             sampled_tokens = sampled_token_ids
 
@@ -1297,6 +1303,13 @@ class NPUModelRunner(GPUModelRunner):
                     logprobs=hidden_states.cpu(),
                     selected_token_ranks=positions[:hidden_states.shape[0]].cpu()
                 )
+    
+        # Support thinking compression by updating the current sampled token ids and length status
+        if ENV.REASONER_EARLY_THINK_STOPPING_ENABLED == 1:
+            for index, cur_sampled_token_ids in enumerate(cached_sampled_token_ids):
+                sampling_metadata.seq_data[index]._output_token_ids.extend(cur_sampled_token_ids)
+                sampling_metadata.seq_data[index].cur_seq_length += len(cur_sampled_token_ids)
+                
 
         output = ModelRunnerOutput(
             req_ids=self.input_batch.req_ids,
