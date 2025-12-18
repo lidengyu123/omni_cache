@@ -104,7 +104,7 @@ openssl req -x509 -new -nodes \
   -out volcano-tls.crt \
   -subj "/CN=volcano-admission-service.volcano-system.svc"
 
-# 使用 dry-run + apply 方式：不存在就创建，存在就覆盖 ✅
+# 使用 dry-run + apply 
 kubectl create secret generic volcano-admission-secret \
   --from-file=tls.crt=volcano-tls.crt \
   --from-file=tls.key=volcano-tls.key \
