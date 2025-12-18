@@ -150,6 +150,10 @@ all:
             VLLM_LOGGING_LEVEL: INFO
             VLLM_USE_V1: 1
             VLLM_WORKER_MULTIPROC_METHOD: fork
+            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
+            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
+            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
+            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
           host_ip: 127.0.0.2
           master_node: d0
         d1:
@@ -282,6 +286,10 @@ all:
             VLLM_LOGGING_LEVEL: INFO
             VLLM_USE_V1: 1
             VLLM_WORKER_MULTIPROC_METHOD: fork
+            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
+            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
+            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
+            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
           host_ip: 127.0.0.2
           master_node: d0
     P:
