@@ -67,4 +67,4 @@ modelarts-device-plugin-*.tgz
 若需要清除相应的安装文件，**从安装步骤的倒序依次运行各组件的uninstall脚本**。
 
 ### 2. 添加工作节点
-若后续要添加工作节点到主节点集群，需先在工作节点上完成上述所有部署步骤，再参考文档`<control_plane_to_worker_node.txt>`中的步骤依次操作。
+若后续要添加工作节点到主节点集群，需先在工作节点上完成上述所有部署步骤，再参考文档`<control_plane_to_worker_node.md>`中的步骤依次操作。
