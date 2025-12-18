@@ -5,7 +5,7 @@
 # 插入相应代理地址
 export http_proxy=""
 export https_proxy=""
-export HTTP_PROXY="httpproxy"
+export HTTP_PROXY="http_proxy"
 export HTTPS_PROXY="https_proxy"
 export no_proxy=""
 export NO_PROXY="$no_proxy"
