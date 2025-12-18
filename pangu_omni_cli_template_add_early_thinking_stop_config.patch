@@ -1,0 +1,380 @@
+Subject: [PATCH] pangu omni_cli template add early_thinking_stop config
+---
+Index: tools/omni_cli/template/cli_pangu_718b_w8a8c8_a3_18p1d.yaml
+IDEA additional info:
+Subsystem: com.intellij.openapi.diff.impl.patch.CharsetEP
+<+>UTF-8
+===================================================================
+diff --git a/tools/omni_cli/template/cli_pangu_718b_w8a8c8_a3_18p1d.yaml b/tools/omni_cli/template/cli_pangu_718b_w8a8c8_a3_18p1d.yaml
+--- a/tools/omni_cli/template/cli_pangu_718b_w8a8c8_a3_18p1d.yaml	(revision da2f39f905818c01bd2eb9d1663f7318a677e044)
++++ b/tools/omni_cli/template/cli_pangu_718b_w8a8c8_a3_18p1d.yaml	(date 1766021636749)
+@@ -153,6 +153,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d1:
+@@ -288,6 +292,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d2:
+@@ -423,6 +431,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d3:
+@@ -558,6 +570,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d4:
+@@ -693,6 +709,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d5:
+@@ -828,6 +848,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d6:
+@@ -963,6 +987,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d7:
+@@ -1098,6 +1126,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d8:
+@@ -1233,6 +1265,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d9:
+@@ -1368,6 +1404,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d10:
+@@ -1503,6 +1543,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d11:
+@@ -1638,6 +1682,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d12:
+@@ -1773,6 +1821,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d13:
+@@ -1908,6 +1960,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d14:
+@@ -2043,6 +2099,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d15:
+@@ -2178,6 +2238,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d16:
+@@ -2313,6 +2377,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+         d17:
+@@ -2448,6 +2516,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.19
+           master_node: d0
+     P:
+Index: tools/omni_cli/template/cli_pangu_718b_w4a8c16_a2_2p1d.yaml
+IDEA additional info:
+Subsystem: com.intellij.openapi.diff.impl.patch.CharsetEP
+<+>UTF-8
+===================================================================
+diff --git a/tools/omni_cli/template/cli_pangu_718b_w4a8c16_a2_2p1d.yaml b/tools/omni_cli/template/cli_pangu_718b_w4a8c16_a2_2p1d.yaml
+--- a/tools/omni_cli/template/cli_pangu_718b_w4a8c16_a2_2p1d.yaml	(revision da2f39f905818c01bd2eb9d1663f7318a677e044)
++++ b/tools/omni_cli/template/cli_pangu_718b_w4a8c16_a2_2p1d.yaml	(date 1766021304736)
+@@ -143,6 +143,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.1
+           master_node: d0
+         d1:
+@@ -267,6 +271,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.1
+           master_node: d0
+         d2:
+@@ -391,6 +399,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.1
+           master_node: d0
+         d3:
+@@ -515,6 +527,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.1
+           master_node: d0
+     P:
+Index: tools/omni_cli/template/cli_pangu_718b_w8a8c16_a3_4p1d.yaml
+IDEA additional info:
+Subsystem: com.intellij.openapi.diff.impl.patch.CharsetEP
+<+>UTF-8
+===================================================================
+diff --git a/tools/omni_cli/template/cli_pangu_718b_w8a8c16_a3_4p1d.yaml b/tools/omni_cli/template/cli_pangu_718b_w8a8c16_a3_4p1d.yaml
+--- a/tools/omni_cli/template/cli_pangu_718b_w8a8c16_a3_4p1d.yaml	(revision da2f39f905818c01bd2eb9d1663f7318a677e044)
++++ b/tools/omni_cli/template/cli_pangu_718b_w8a8c16_a3_4p1d.yaml	(date 1766021636762)
+@@ -139,6 +139,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.5
+           master_node: d0
+         d1:
+@@ -260,6 +264,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.5
+           master_node: d0
+         d2:
+@@ -381,6 +389,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.5
+           master_node: d0
+         d3:
+@@ -502,6 +514,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.5
+           master_node: d0
+     P:
+Index: tools/omni_cli/template/cli_pangu_718b_w8a8c16_a3_6p1d.yaml
+IDEA additional info:
+Subsystem: com.intellij.openapi.diff.impl.patch.CharsetEP
+<+>UTF-8
+===================================================================
+diff --git a/tools/omni_cli/template/cli_pangu_718b_w8a8c16_a3_6p1d.yaml b/tools/omni_cli/template/cli_pangu_718b_w8a8c16_a3_6p1d.yaml
+--- a/tools/omni_cli/template/cli_pangu_718b_w8a8c16_a3_6p1d.yaml	(revision da2f39f905818c01bd2eb9d1663f7318a677e044)
++++ b/tools/omni_cli/template/cli_pangu_718b_w8a8c16_a3_6p1d.yaml	(date 1766021745539)
+@@ -142,6 +142,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.7
+           master_node: d0
+           ansible_ssh_private_key_file: /path/to/key
+@@ -265,6 +269,10 @@
+             VLLM_LOGGING_LEVEL: INFO
+             VLLM_USE_V1: 1
+             VLLM_WORKER_MULTIPROC_METHOD: fork
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.7
+           master_node: d0
+           ansible_ssh_private_key_file: /path/to/key
+Index: tools/omni_cli/template/cli_pangu_72b_w8a8_a3_1p1d.yaml
+IDEA additional info:
+Subsystem: com.intellij.openapi.diff.impl.patch.CharsetEP
+<+>UTF-8
+===================================================================
+diff --git a/tools/omni_cli/template/cli_pangu_72b_w8a8_a3_1p1d.yaml b/tools/omni_cli/template/cli_pangu_72b_w8a8_a3_1p1d.yaml
+--- a/tools/omni_cli/template/cli_pangu_72b_w8a8_a3_1p1d.yaml	(revision da2f39f905818c01bd2eb9d1663f7318a677e044)
++++ b/tools/omni_cli/template/cli_pangu_72b_w8a8_a3_1p1d.yaml	(date 1766021193042)
+@@ -114,6 +114,10 @@
+             ENABLE_PREFILL_TND: 1
+             OMNI_REUSE_PREFILLED_TOKENS: 1
+             OMNI_SKIP_DECODE_TOKENIZE: 1
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.1
+           master_node: d0
+     P:
+Index: tools/omni_cli/template/cli_pangu_72b_w8a8_a3_2p1d.yaml
+IDEA additional info:
+Subsystem: com.intellij.openapi.diff.impl.patch.CharsetEP
+<+>UTF-8
+===================================================================
+diff --git a/tools/omni_cli/template/cli_pangu_72b_w8a8_a3_2p1d.yaml b/tools/omni_cli/template/cli_pangu_72b_w8a8_a3_2p1d.yaml
+--- a/tools/omni_cli/template/cli_pangu_72b_w8a8_a3_2p1d.yaml	(revision da2f39f905818c01bd2eb9d1663f7318a677e044)
++++ b/tools/omni_cli/template/cli_pangu_72b_w8a8_a3_2p1d.yaml	(date 1766021193027)
+@@ -114,6 +114,10 @@
+             ENABLE_PREFILL_TND: 1
+             OMNI_REUSE_PREFILLED_TOKENS: 1
+             OMNI_SKIP_DECODE_TOKENIZE: 1
++            REASONER_EARLY_THINK_STOPPING_ENABLED: '0'
++            REASONER_EARLY_THINK_STOPPING_STEP: '9999999'
++            REASONER_EARLY_THINK_STOPPING_STRING: '[45982]'
++            REASONER_EARLY_THINK_STOPPING_TAGS: '[45982]'
+           host_ip: 127.0.0.1
+           master_node: d0
+     P:

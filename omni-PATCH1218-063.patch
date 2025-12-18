@@ -1,0 +1,2380 @@
+diff --git a/infer_engines/bash_install_code.sh b/infer_engines/bash_install_code.sh
+index 58c91399..8d5cec9c 100644
+--- a/infer_engines/bash_install_code.sh
++++ b/infer_engines/bash_install_code.sh
+@@ -41,3 +41,4 @@ git apply --whitespace=nowarn $PATCH_ROOT/fix_bugs_first_token.patch
+ git apply --whitespace=nowarn $PATCH_ROOT/guided_decoding_adapt_prefilled_token.patch
+ git apply --whitespace=nowarn $PATCH_ROOT/patch_reasoning_thinking_bug.patch
+ git apply --whitespace=nowarn $PATCH_ROOT/support_v1_priority_schedule_for_xiaoyi.patch
++git apply --whitespace=nowarn $PATCH_ROOT/think_compression.patch
+\ No newline at end of file
+diff --git a/omni/accelerators/reasoning_compression/apply.py b/omni/accelerators/reasoning_compression/apply.py
+new file mode 100644
+index 00000000..b7e211b0
+--- /dev/null
++++ b/omni/accelerators/reasoning_compression/apply.py
+@@ -0,0 +1,56 @@
++import os
++
++def init_think_compressor_env():
++    from omni.accelerators.reasoning_compression.config import ENV
++
++    # disable all think compression and overthinking truncation features by default
++    REASONER_EARLY_THINK_STOPPING_ENABLED = int(os.environ.get("REASONER_EARLY_THINK_STOPPING_ENABLED", "0"))
++
++    ENV.REASONER_EARLY_THINK_STOPPING_ENABLED = REASONER_EARLY_THINK_STOPPING_ENABLED
++
++    REASONER_EARLY_THINK_STOPPING_STEP = int(os.environ.get("REASONER_EARLY_THINK_STOPPING_STEP", "9999999"))
++
++    """
++    default content:
++    </think>
++    [524, 27963, 1363]
++    extended content:
++    \n\nI think I already thought for a long time, and I should be able to deduce 
++    the final answer from the content above.</think>\n\n
++    [271, 40, 1781, 358, 2736, 3463, 369, 264, 1317, 892, 11, 323, 358, 1288, 387, 
++    3025, 311, 151923, 279, 1620, 4320, 505, 279, 2262, 3485, 4005, 27963, 1363]
++    """
++    REASONER_EARLY_THINK_STOPPING_STRING = os.environ.get("REASONER_EARLY_THINK_STOPPING_STRING", "[524, 27963, 1363]")
++    REASONER_EARLY_THINK_STOPPING_TAGS = os.environ.get("REASONER_EARLY_THINK_STOPPING_TAGS", "[27963, 1363]")
++    REASONER_EARLY_THINK_STOPPING_THINK_START_STRING = os.environ.get(
++        "REASONER_EARLY_THINK_STOPPING_THINK_START_STRING", ""
++    )
++    ENV.REASONER_EARLY_THINK_STOPPING_STEP = REASONER_EARLY_THINK_STOPPING_STEP
++    ENV.REASONER_EARLY_THINK_STOPPING_STRING = REASONER_EARLY_THINK_STOPPING_STRING
++    ENV.REASONER_EARLY_THINK_STOPPING_TAGS = REASONER_EARLY_THINK_STOPPING_TAGS
++    ENV.REASONER_EARLY_THINK_STOPPING_THINK_START_STRING = REASONER_EARLY_THINK_STOPPING_THINK_START_STRING
++
++    # This enables repeat detection, which stops thinking when repeated content is detected
++    REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION = int(
++        os.environ.get("REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION", "0")
++    )
++    ENV.REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION = REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION
++    REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_OUTPUT = os.environ.get(
++        "REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_OUTPUT", "\n\n</think>\n\n"
++    )
++    ENV.REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_OUTPUT = (
++        REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_OUTPUT
++    )
++
++    # This enables thinking compression algorithm, which leverages an additional model to compress thinking
++    REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION = int(
++        os.environ.get("REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION", "0")
++    )
++    ENV.REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION = REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION
++    REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION = os.environ.get(
++        "REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION",
++        REASONER_EARLY_THINK_STOPPING_STRING,
++    )
++    ENV.REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION = (
++        REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION
++    )
+diff --git a/omni/accelerators/reasoning_compression/config.py b/omni/accelerators/reasoning_compression/config.py
+new file mode 100644
+index 00000000..8f41fe15
+--- /dev/null
++++ b/omni/accelerators/reasoning_compression/config.py
+@@ -0,0 +1,18 @@
++class EnvDict(dict):
++    def __getattr__(self, name):
++        try:
++            return self[name]
++        except KeyError as e:
++            raise AttributeError(f"No such ENV variable: {name}") from e
++
++    def __setattr__(self, name, value):
++        self[name] = value
++
++    def __delattr__(self, name):
++        try:
++            del self[name]
++        except KeyError as e:
++            raise AttributeError(f"No such ENV variable: {name}") from e
++
++
++ENV = EnvDict()
+\ No newline at end of file
+diff --git a/omni/accelerators/reasoning_compression/generation_monitor.py b/omni/accelerators/reasoning_compression/generation_monitor.py
+new file mode 100644
+index 00000000..48c2896d
+--- /dev/null
++++ b/omni/accelerators/reasoning_compression/generation_monitor.py
+@@ -0,0 +1,885 @@
++import os
++import sys
++import threading
++import time
++import re
++from concurrent.futures import ThreadPoolExecutor
++import requests
++import json
++import multiprocessing
++import numpy as np
++import random
++from typing import Optional, Union, List, Dict, Tuple, Set, Iterable
++from vllm.sequence import SequenceData
++
++from omni.accelerators.reasoning_compression.utils import (
++    extract_last_sentences_str_from_thought,
++)
++from omni.accelerators.reasoning_compression.config import ENV
++from omni.accelerators.reasoning_compression.repetition_detector import (
++    TokenRepeatDetector,
++    get_env_params,
++)
++
++
++FLAG_VERIFIER_IS_REASONER = True
++
++
++def get_tokenizer(tokenizer_path):
++    from transformers import AutoTokenizer
++
++    return AutoTokenizer.from_pretrained(tokenizer_path, trust_remote_code=True)
++
++
++def call_verifier(prompt: str, request_url: str):
++    if FLAG_VERIFIER_IS_REASONER:
++        prompt = "[unused9]系统：[unused10][unused9]用户：{} /no_think"\
++            "[unused10][unused9]助手：[unused16]\n\n[unused17]\n".format(
++                prompt
++            )
++    # 耗时计算（例如调用远程接口）
++    data = {
++        "model": "pangu_auto",
++        "prompt": prompt,
++        "max_tokens": 1,
++        "logprobs": 4,
++    }
++    payload = json.dumps(data)
++
++    headers = {
++        "Content-Type": "application/json",
++        "X-Apig-AppCode": "c30f69e6162b47e08d40a213f9a3d005646d20a833bd4259a390b6ce816920a0",
++    }
++
++    response = requests.request(
++        "POST",
++        url=request_url,
++        headers=headers,
++        data=payload,
++        verify=False,
++        stream=False,
++    )
++
++    json_data = response.json()
++    return json_data
++
++
++def verify_answer_exist(
++    question: str,
++    seq: SequenceData,
++    prompt_template: str,
++    prompt_prefix: str,
++    prompt_suffix: str,
++    request_url: str,
++):
++    """
++    An asynchronous function that checks whether an answer has already been reached in this chain of thought.
++    """
++
++    reward_type = "threshold"
++
++    cur_last_sentence = seq
++
++    prompt = prompt_template
++
++    if prompt_prefix is not None:
++        prompt = prompt_prefix + prompt
++
++    prompt = prompt.replace("[QUESTION_PLACEHOLDER]", question).replace("[CONTENT_PLACEHOLDER]", cur_last_sentence)
++
++    prompt = prompt.replace("</think>", "")
++
++    if prompt_suffix is not None:
++        prompt = prompt + prompt_suffix
++
++    json_data = call_verifier(prompt, request_url)
++
++    all_logprobs = json_data["choices"][0]["logprobs"]["top_logprobs"][0]
++
++    if reward_type == "threshold":
++        yes_prob = np.exp(all_logprobs["Yes"])
++        res = yes_prob >= 0.1
++        return res
++    elif reward_type == "compare":
++        yes_prob = np.exp(all_logprobs["Yes"])
++        no_prob = np.exp(all_logprobs["No"])
++        res = yes_prob >= no_prob
++        return res
++    else:
++        return False
++
++
++def get_reward_score(
++    question: str,
++    seq1: str,
++    seq2: str,
++    prompt_template: str,
++    prompt_prefix: str,
++    prompt_suffix: str,
++    request_url: str,
++):
++    """
++    An asynchronous function that computes scores for adjacent subsequence
++    pairs by sending an API request and returning the result.
++    """
++
++    reward_type = "compare"
++
++    prev_last_sentence = extract_last_sentences_str_from_thought(seq1, num_last_several_sentences=3)
++
++    cur_last_sentence = extract_last_sentences_str_from_thought(seq2, num_last_several_sentences=3)
++
++    prompt = prompt_template
++
++    if prompt_prefix is not None:
++        prompt = prompt_prefix + prompt
++
++    prompt = (
++        prompt.replace("[QUESTION_PLACEHOLDER]", question)
++        .replace(
++            "[ANSWER1_PLACEHOLDER]",
++            (prev_last_sentence if prev_last_sentence.endswith((",", ".", "?", "!")) else prev_last_sentence + "."),
++        )
++        .replace(
++            "[ANSWER2_PLACEHOLDER]",
++            (cur_last_sentence if cur_last_sentence.endswith((",", ".", "?", "!")) else cur_last_sentence + "."),
++        )
++    )
++
++    prompt = prompt.replace("</think>", "")
++
++    if prompt_suffix is not None:
++        prompt = prompt + prompt_suffix
++
++    json_data = call_verifier(prompt, request_url)
++
++    all_logprobs = json_data["choices"][0]["logprobs"]["top_logprobs"][0]
++    if reward_type == "threshold":
++        yes_prob = np.exp(all_logprobs["Yes"])
++        res = yes_prob >= 0.1
++        return res
++    elif reward_type == "compare":
++        yes_prob = np.exp(all_logprobs["Yes"]) + np.exp(all_logprobs["yes"])
++        no_prob = np.exp(all_logprobs["No"]) + np.exp(all_logprobs["no"])
++        res = yes_prob >= no_prob
++        return res
++    else:
++        return False
++
++
++def extract_last_user_message(chat_text: str) -> str:
++    """
++    Extract the most recent user input from a multi-turn conversation string wrapped by chat_template.
++
++    Args:
++        chat_text: The complete conversation text generated according to
++            the template (including system/assistant/tool/method/user tags).
++    Returns:
++        The content of the most recent user input.
++
++    If no user input is found, returns an empty string.
++    """
++    pattern = os.environ.get(
++        "REASONER_EARLY_THINK_STOPPING_USER_PATTERN",
++        r"\[unused9\]用户：(.*?)\[unused10\]",
++    )
++
++    matches = re.findall(pattern, chat_text, flags=re.DOTALL)
++    if not matches:
++        return chat_text
++    return matches[-1].strip()
++
++
++class GenerationMonitorProcess(multiprocessing.Process):
++    def __init__(
++        self,
++        input_queue_inner: multiprocessing.JoinableQueue,
++        update_msg_queue_inner: multiprocessing.Queue,
++        shared_queue_size_inner: multiprocessing.Value,
++        stop_event_inner: multiprocessing.Event,
++        check_interval: int,
++        M: int,
++        tokenizer_path: str,
++        verify_exist_answers: Optional[bool] = True,
++    ):
++        """
++        Args:
++            input_queue (asyncio.Queue[list[SequenceData]]): Queue to receive
++                SequenceData updates (lists of SequenceData objects) from the main process.
++            update_msg_queue (asyncio.Queue[Any]): Queue to send update messages back to the main process.
++            shared_queue_size (Mutable[int]): Shared counter for synchronizing the current number of RM requests.
++            stop_event (asyncio.Event): Event flag used to terminate the task.
++            check_interval (float): Interval in seconds for periodic checks.
++            M (int): Number of consecutive True rewards required to set the stop_length.
++            verify_exist_answers (bool): Whether to enable answer verification.
++
++        Returns:
++            None
++        """
++        print("Monitor process launched.", os.getpid(), flush=True)
++        super(GenerationMonitorProcess, self).__init__()
++
++        self.input_queue = input_queue_inner
++        self.update_msg_queue = update_msg_queue_inner
++        self.shared_queue_size = shared_queue_size_inner
++        self.stop_event = stop_event_inner
++
++        self.check_interval = check_interval
++        self.M = M
++        self.verify_exist_answers = verify_exist_answers
++
++        self.n_start_round = 0
++
++        self.tokenizer = get_tokenizer(tokenizer_path)
++
++        self.prompt_prefix = os.environ.get("REASONER_EARLY_THINK_STOPPING_COMPRESSION_PROMPT_PREFIX", "")
++        self.prompt_suffix = os.environ.get("REASONER_EARLY_THINK_STOPPING_COMPRESSION_PROMPT_SUFFIX", "")
++        print(
++            f"Think compression verifier prompt prefix: {self.prompt_prefix}",
++            flush=True,
++        )
++        print(
++            f"Think compression verifier prompt subfix: {self.prompt_suffix}",
++            flush=True,
++        )
++
++        self.prompt_template_for_answer_check = os.environ.get(
++            "REASONER_EARLY_THINK_STOPPING_COMPRESSION_ANSWER_CHECK_PROMPT_TEMPLATE", ""
++        )
++        self.prompt_template_for_answer_equivalence = os.environ.get(
++            "REASONER_EARLY_THINK_STOPPING_COMPRESSION_ANSWER_EQUIVALENCE_PROMPT_TEMPLATE",
++            "",
++        )
++        print(
++            f"Think compression verifier prompt answer_check: {self.prompt_template_for_answer_check}",
++            flush=True,
++        )
++        print(
++            f"Think compression verifier prompt answer_equivalence:" f"{self.prompt_template_for_answer_equivalence}",
++            flush=True,
++        )
++
++        self._init_rank_table()
++
++    def _init_rank_table(self) -> None:
++        self.server_urls = []
++
++        server_url = os.environ.get(
++            "REASONER_EARLY_THINK_STOPPING_COMPRESSION_SERVER_URL",
++            "http://0.0.0.0:9000/v1/completions",
++        )
++        self.server_urls.append(server_url)
++
++        print(f"Monitor server list initialized: {self.server_urls}", flush=True)
++
++    def _get_request_url(self) -> str:
++        """
++        Return a random url
++        """
++        return random.choice(self.server_urls)
++
++    def _verify_reasoning_chain(self, seq: SequenceData, i: int) -> None:
++        """
++        Verify if a reasoning chain has reached a conclusion
++        """
++        question = seq.prompt
++        seq_content = seq.subsequences[i]
++        result = verify_answer_exist(
++            question,
++            seq_content,
++            self.prompt_template_for_answer_check,
++            self.prompt_prefix,
++            self.prompt_suffix,
++            request_url=self._get_request_url(),
++        )
++        with self.lock:
++            seq.valid_reasoning_chains[i] = result
++            seq.valid_reasoning_in_progress[i] = False
++        self.check_if_submit_reward(seq, debug=False)
++
++    def _process_reward(self, seq: SequenceData, i: int, j: int) -> None:
++        """
++        Calculate the reward of two adjacent chains
++        """
++        with self.counter_lock:
++            self.shared_queue_size.value += 1
++
++        question = seq.prompt
++        seq1 = seq.subsequences[i]
++        seq2 = seq.subsequences[j]
++
++        result = get_reward_score(
++            question,
++            seq1,
++            seq2,
++            self.prompt_template_for_answer_equivalence,
++            self.prompt_prefix,
++            self.prompt_suffix,
++            request_url=self._get_request_url(),
++        )
++
++        with self.lock:
++            seq.reward_scores[(i, j)] = result
++            seq.reward_in_progress[(i, j)] = False
++
++        with self.counter_lock:
++            self.shared_queue_size.value -= 1
++
++    def check_content_repeat(self, seq: SequenceData, model_pred: str) -> None:
++        """
++        用于检查已生成内容中是否存在重复，如果存在重复，通知主进程进行终止
++        """
++        detector = self.sequences_repeat_detector.get(seq.seq_id, None)
++        if detector is None:
++            detector = TokenRepeatDetector(**self.repeat_detector_env_params)
++            self.sequences_repeat_detector[seq.seq_id] = detector
++
++        if seq.prompt is None:
++            seq.prompt = self.tokenizer.decode(seq.prompt_token_ids)
++            seq.prompt = extract_last_user_message(seq.prompt)
++
++        st = time.time()
++        result = detector.detect(model_pred)
++        et = time.time()
++        if result[0] is not None:
++            start_index, repeated_str, count, positions, detection_type = result
++            print("===============================================", flush=True)
++            print("Found repeated generation", flush=True)
++            print(f"Seq: {seq.seq_id}", flush=True)
++            print(f"Start: {start_index}", flush=True)
++            print(f"Repeated content {repeated_str}", flush=True)
++            print(f"Repeat time: {count}", flush=True)
++            print(f"Repeat type: {detection_type}", flush=True)
++            print(f"Repeat positions: {positions}", flush=True)
++            print(f"seq.stop_length {seq.stop_length} seq.stop_type {seq.stop_type}")
++            print(f"seq.is_think_finished: {seq.is_think_finished}", flush=True)
++            print(f">>>> Check content repeat time: {et - st}", flush=True)
++            print("===============================================", flush=True)
++            if seq.is_think_finished:
++                with self.lock:
++                    seq.stop_length = len(seq.output_token_ids)
++                    seq.stop_type = "repeated_output_in_summary"
++                self.update_msg_queue.put(
++                    {
++                        "seq_id": seq.seq_id,
++                        "stop_length": seq.stop_length,
++                        "stop_type": "repeated_output_in_summary",
++                    }
++                )
++                print(
++                    f"setting stop length of seq {seq.seq_id} to "
++                    f"{len(seq.output_token_ids)} type: repeated_output_in_summary",
++                    flush=True,
++                )
++                return
++
++            if seq.stop_length is None or (seq.stop_length is not None and seq.stop_type != "repeated_output"):
++                with self.lock:
++                    seq.stop_length = len(seq.output_token_ids)
++                    seq.stop_type = "repeated_output"
++                self.update_msg_queue.put(
++                    {
++                        "seq_id": seq.seq_id,
++                        "stop_length": seq.stop_length,
++                        "stop_type": "repeated_output",
++                    }
++                )
++                print(
++                    f"setting stop length of seq {seq.seq_id} to "
++                    f" {len(seq.output_token_ids)} type: repeated_output",
++                    flush=True,
++                )
++
++    def reward_check_thread(self) -> None:
++        """
++        Check if any of the sequence has been flagged as repeated conclusion
++        """
++        print("Calling reward_check_thread", flush=True)
++        while self.running:
++            with self.lock:
++                self.reward_check()
++            time.sleep(self.check_interval)
++
++    def reward_check(self) -> None:
++        for seq in self.sequences.values():
++            if seq.stop_length is None:
++                # if overthinking has been found, skip this step
++                if self.enable_underthinking_truncation:
++                    if (
++                        len(seq.subsequences) >= self.num_underthinking_stop_rounds
++                        and len(seq.output_token_ids) >= self.num_underthinking_stop_tokens
++                    ):
++                        seq.stop_length = len(seq.output_token_ids)
++                        self.update_msg_queue.put(
++                            {
++                                "seq_id": seq.seq_id,
++                                "stop_length": seq.stop_length,
++                                "stop_type": "exceed_limit",
++                            }
++                        )
++                        seq.stop_type = "exceed_limit"
++                        print(
++                            f"setting stop length of seq {seq.seq_id} to "
++                            f"{len(seq.output_token_ids)} type: exceed_limit",
++                            flush=True,
++                        )
++                        continue
++                self.check_overthinking(seq)
++
++    def check_overthinking_with_verify_reasoning_chains(self, seq: SequenceData) -> None:
++        """
++        Run overthinking detection
++        """
++        consecutive = 0
++        next_i = None
++        for i in range(len(seq.subsequences) - 2):
++            if next_i is not None:
++                if i < next_i:
++                    continue
++            i_is_valid = seq.valid_reasoning_chains.get(i, False)
++
++            if not i_is_valid:
++                # This step is not valid, or has no conclusion
++                consecutive = 0
++                continue
++
++            should_break_consecutive = False
++            found = False
++            for j in range(i + 1, len(seq.subsequences) - 1):
++                # find j that pairs with i
++                j_is_valid = seq.valid_reasoning_chains.get(j, None)
++
++                if j_is_valid is None:
++                    # non consecutive
++                    should_break_consecutive = True
++                    break
++                if j_is_valid == True:
++                    # found adjacent j
++                    found = True
++                    break
++            if should_break_consecutive:
++                # move into the next i
++                consecutive = 0
++                continue
++            if not found:
++                # did not find j that satisfies
++                consecutive = 0
++                continue
++
++            # i, j both have conclusion and they are found to have repeated conclusions
++            key = (i, j)
++
++            next_i = j
++            if seq.reward_scores.get(key, None) == True:
++                consecutive += 1
++                if consecutive >= self.M:
++                    seq.stop_length = len(seq.output_token_ids)
++                    seq.stop_type = "repeated_conclusion"
++                    if self.enable_overthinking_truncation:
++                        # if overthinking truncation is not enabled, the main process will not be notified.
++                        # This message will be saved in monitor only
++                        print(
++                            f"setting stop length of seq {seq.seq_id} to "
++                            f"{len(seq.output_token_ids)} type: repeated_conclusion",
++                            flush=True,
++                        )
++                        self.update_msg_queue.put(
++                            {
++                                "seq_id": seq.seq_id,
++                                "stop_length": seq.stop_length,
++                                "stop_type": "repeated_conclusion",
++                            }
++                        )
++                    else:
++                        print(
++                            f"Detected (but no action) seq {seq.seq_id} length "
++                            f"{len(seq.output_token_ids)} type: repeated_conclusion",
++                            flush=True,
++                        )
++                    break
++            else:
++                consecutive = 0
++
++    def check_overthinking(self, seq: SequenceData) -> None:
++        if self.enable_verify_reasoning_chains:
++            # Do checking with different ways
++            self.check_overthinking_with_verify_reasoning_chains(seq)
++        else:
++            consecutive = 0
++            for i in range(len(seq.subsequences) - 1):
++                key = (i, i + 1)
++                if seq.reward_scores.get(key, None) == True:
++                    consecutive += 1
++                    if consecutive >= self.M:
++                        seq.stop_length = len(seq.output_token_ids)
++                        seq.stop_type = "repeated_conclusion"
++                        if self.enable_overthinking_truncation:
++                            # if overthinking truncation is not enabled, the main process will not be notified.
++                            # This message will be saved in monitor only
++                            print(
++                                f"setting stop length of seq {seq.seq_id} to "
++                                f"{len(seq.output_token_ids)} type: repeated_conclusion",
++                                flush=True,
++                            )
++                            self.update_msg_queue.put(
++                                {
++                                    "seq_id": seq.seq_id,
++                                    "stop_length": seq.stop_length,
++                                    "stop_type": "repeated_conclusion",
++                                }
++                            )
++                        break
++                else:
++                    consecutive = 0
++
++    def signal_check_thread(self) -> None:
++        """
++        Check stop event regularly to close the monitor
++        """
++        while not self.stop_event.is_set():
++            time.sleep(1)
++        self.running = False
++        os._exit(0)
++
++    def process_sequence(self, seq: SequenceData) -> None:
++        """
++        Process a single sequence: read the data and detokenize.
++        If self.enable_repeat_check is enabled, invoke the repeat-detection module.
++        If self.enable_reward_check is enabled, invoke the thinking-compression module.
++        """
++        # Read new data
++        computed_len = seq.output_cursor
++        max_len = len(seq.output_token_ids)
++
++        if computed_len < max_len:
++            self._process_new_data(seq, computed_len, max_len)
++        else:
++            return
++
++        if self.enable_repeat_check:
++            self._submit_repeat_check(seq, seq.output_token_ids[computed_len:max_len])
++
++        if seq.is_think_finished:
++            return
++
++        if self.enable_reward_check:
++            self._process_reward_check(seq)
++
++    def _process_new_data(self, seq: SequenceData, computed_len: int, max_len: int) -> None:
++        new_text = ""
++        new_ids = []
++        if self.enable_reward_check:
++            new_text = self.tokenizer.decode(seq.output_token_ids[computed_len:max_len])
++            seq.output_text += new_text
++        if self.enable_repeat_check:
++            new_ids = seq.output_token_ids[computed_len:max_len]
++        seq.output_cursor = max_len
++
++    def _submit_repeat_check(self, seq: SequenceData, new_ids: List[int]) -> None:
++        self.repeat_check_executor.submit(self.check_content_repeat, seq, new_ids)
++
++    def _process_reward_check(self, seq: SequenceData) -> None:
++        if seq.prompt is None:
++            seq.prompt = self.tokenizer.decode(seq.prompt_token_ids)
++            seq.prompt = extract_last_user_message(seq.prompt)
++
++        if len(seq.subsequences) != 0:
++            text = seq.subsequences[-1] + seq.output_text
++        else:
++            text = seq.output_text
++
++        # If there is a  "Content" tag, only process content before it
++        match = re.search(r"^(.*?)Content", text, re.DOTALL)
++        text = match.group(1) if match else text
++
++        # Split text by predefined delimiters (capturing delimiters)
++        delimiters = [
++            "\n\nBut",
++            "\n\nWait",
++            "\n\nHowever",
++            "\n\nLet me verify this",
++            "\n\nAlternatively",
++            "\n\n不过",
++            "\n\n等等",
++            "\n\n或者",
++            "\n\n让我再仔细检查一下",
++            "\n\n另一种方法",
++            "\n\n另一种可能",
++            "\n\n",
++        ]
++        # Build regex pattern using grouped delimiters
++        regex = r"(" + "|".join(map(re.escape, delimiters)) + ")"
++        splits = re.split(regex, text)
++
++        # Merge each delimiter into the following chunk
++        result_list = [splits[0]]
++        for i in range(1, len(splits), 2):
++            if i + 1 < len(splits):
++                result_list.append(splits[i] + splits[i + 1])
++            else:
++                result_list.append(splits[i])
++
++        # Remove empty strings and strip whitespace
++        splits = [s.strip() for s in result_list]
++
++        if len(splits) > 1:
++            front_splits = splits[:-1]
++            rear_splits = splits[-1:]
++            # Only remove earlier splits, since the last chunk may be incomplete
++            front_splits = [s for s in front_splits if len(s) > 30]
++            splits = front_splits + rear_splits
++
++        # Insert the newly split chunks into seq.subsequences
++        if len(seq.subsequences) != 0:
++            seq.subsequences[-1] = splits[0]
++            seq.subsequences.extend(splits[1:])
++        else:
++            seq.subsequences.extend(splits)
++
++        splits = seq.subsequences
++
++        # Asynchronously compute rewards: if enough subsequences, compute rewards on adjacent pairs
++        if self.enable_verify_reasoning_chains:
++            if len(splits) >= self.n_start_round:
++                for i in range(self.n_start_round, len(splits) - 1):
++                    # Launch the reasoning-chain verification process
++                    if i in seq.valid_reasoning_chains or seq.valid_reasoning_in_progress.get(i, False):
++                        continue
++                    seq.valid_reasoning_in_progress[i] = True
++                    self.executor.submit(self._verify_reasoning_chain, seq, i)
++
++        # Check whether to submit reward tasks
++        self.check_if_submit_reward(seq)
++
++    def check_if_submit_reward(self, seq, debug=False):
++        """
++        Determine whether to submit reward tasks based on subsequence validation states.
++        Asynchronously compute reward: if there are enough subsequences, schedule adjacent-pair reward processing.
++        """
++        splits = seq.subsequences
++
++        # If there are at least n_start_round + 3 subsequences, consider reward checks
++        if len(splits) >= (self.n_start_round + 3):
++            max_round_to_check = self.n_start_round + 1000
++            # Iterate through subsequence indices eligible for reward
++            for i in range(self.n_start_round, len(splits) - 2):
++                if self.enable_verify_reasoning_chains:
++                    if debug:
++                        print(seq.valid_reasoning_chains, flush=True)
++                    # Check if the i-th reasoning chain is validated
++                    i_is_valid = seq.valid_reasoning_chains.get(i, None)
++                    if not i_is_valid:
++                        if debug:
++                            print(f"Index {i} not valid or not completed.", flush=True)
++                        # This subsequence pair has not been verified yet
++                        continue
++
++                    # Find a valid j > i where reasoning is also validated
++                    found_valid_j = False
++                    for j in range(i + 1, len(splits) - 1):
++                        j_is_done = seq.valid_reasoning_chains.get(j, None)
++                        if j_is_done is None:
++                            break
++
++                        j_is_valid = seq.valid_reasoning_chains.get(j, False)
++                        if j_is_valid:
++                            # Found a j with validated reasoning
++                            found_valid_j = True
++                            break
++
++                    if not found_valid_j:
++                        # No matching validated subsequence found after i
++                        continue
++
++                    key = (i, j)
++                    if debug:
++                        print(f"Key {key} is valid, proceeding.", flush=True)
++                else:
++                    # Without reasoning chain verification, default to adjacent pairs
++                    key = (i, i + 1)
++
++                # Skip rounds beyond the maximum check limit
++                if i > max_round_to_check:
++                    continue
++
++                # If this reward pair is not already processed or in progress, submit it
++                if key in seq.reward_scores or seq.reward_in_progress.get(key, False):
++                    continue
++                seq.reward_in_progress[key] = True
++
++                self.executor.submit(self._process_reward, seq, key[0], key[1])
++
++    def run(self):
++        """
++        Main process. Initialize data and start the busy loop.
++        """
++
++        self.sequences = {}
++        self.sequences_repeat_detector = {}
++
++        self.executor = ThreadPoolExecutor(max_workers=256)
++        self.repeat_check_executor = ThreadPoolExecutor(max_workers=256)
++
++        self.lock = threading.Lock()
++        self.counter_lock = threading.Lock()
++
++        self.running = True
++
++        self.enable_reward_check = int(os.environ.get("REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION", "0"))
++        self.enable_repeat_check = int(os.environ.get("REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION", "0"))
++
++        self.enable_verify_reasoning_chains = True
++
++        if int(os.environ.get("REASONER_EARLY_THINK_STOPPING_COMPRESSION_UNDERTHINKING", "0")) == 1:
++            self.num_underthinking_stop_tokens = int(
++                os.environ.get(
++                    "REASONER_EARLY_THINK_STOPPING_COMPRESSION_UNDERTHINKING_STOP_TOKENS",
++                    "15000",
++                )
++            )
++            self.num_underthinking_stop_rounds = int(
++                os.environ.get(
++                    "REASONER_EARLY_THINK_STOPPING_COMPRESSION_UNDERTHINKING_STOP_ROUNDS",
++                    "20",
++                )
++            )
++            self.num_underthinking_max_tokens = int(
++                os.environ.get(
++                    "REASONER_EARLY_THINK_STOPPING_COMPRESSION_UNDERTHINKING_MAX_TOKENS",
++                    "3000",
++                )
++            )
++            self.enable_underthinking_truncation = True
++        else:
++            self.enable_underthinking_truncation = False
++
++        if int(os.environ.get("REASONER_EARLY_THINK_STOPPING_COMPRESSION_OVERTHINKING", "0")) == 1:
++            self.num_overthinking_max_tokens = int(
++                os.environ.get(
++                    "REASONER_EARLY_THINK_STOPPING_COMPRESSION_OVERTHINKING_MAX_TOKENS",
++                    "3000",
++                )
++            )
++            self.enable_overthinking_truncation = True
++        else:
++            self.enable_overthinking_truncation = False
++
++        if self.enable_repeat_check:
++            self.repeat_detector_env_params = get_env_params()
++            print(
++                "Loaded repeat detector parameters: ",
++                self.repeat_detector_env_params,
++                flush=True,
++            )
++
++        # launch the thread that detects stop signal
++        signal_check_thread = threading.Thread(target=self.signal_check_thread)
++        signal_check_thread.daemon = True
++        signal_check_thread.start()
++
++        if self.enable_reward_check:
++            # start reward check thread
++            reward_check_thread = threading.Thread(target=self.reward_check_thread)
++            reward_check_thread.daemon = True
++            reward_check_thread.start()
++
++            if self.prompt_template_for_answer_check == "":
++                print("WARNING: prompt_template_for_answer_check is empty", flush=True)
++            if self.prompt_template_for_answer_equivalence == "":
++                print(
++                    "WARNING: prompt_template_for_answer_equivalence is empty",
++                    flush=True,
++                )
++
++        while self.running:
++            # Get updates from the input queue and block until new data comes
++            seq_data_list = self.input_queue.get(block=True)
++
++            # drop data in the last round
++            while not self.input_queue.empty():
++                seq_data_list = self.input_queue.get(block=False)
++
++            # remove SequenceData that doesn't exist in this batch
++            new_ids = {seq.seq_id for seq in seq_data_list}
++            with self.lock:
++                self.do_sequences(new_ids)
++                # update or add data
++                self.update_sequences(seq_data_list)
++
++            self.input_queue.task_done()
++
++            try:
++                # launch processing threads
++                with ThreadPoolExecutor(max_workers=128) as executor:
++                    all_seqs = [seq for seq in self.sequences.values()]
++                    results = list(executor.map(self.process_sequence, all_seqs))
++
++            except Exception as e:
++                print("ERROR:", str(e), flush=True)
++
++    def update_sequences(self, seq_data_list: List[SequenceData]) -> None:
++        for seq in seq_data_list:
++            temp_seq = self.sequences.get(seq.seq_id, None)
++            if temp_seq is not None:
++                # copy necessary content to the passed in seq
++                seq.prompt = temp_seq.prompt
++                seq.output_text = temp_seq.output_text
++                seq.output_cursor = temp_seq.output_cursor
++                seq.stop_length = temp_seq.stop_length
++                seq.subsequences = temp_seq.subsequences
++                seq.reward_scores = temp_seq.reward_scores
++                seq.reward_in_progress = temp_seq.reward_in_progress
++                seq.valid_reasoning_chains = temp_seq.valid_reasoning_chains
++                seq.valid_reasoning_in_progress = temp_seq.valid_reasoning_in_progress
++            self.sequences[seq.seq_id] = seq
++
++    def do_sequences(self, new_ids: List[int]) -> None:
++        for seq_id in list(self.sequences.keys()):
++            if seq_id not in new_ids:
++                seq = self.sequences.pop(seq_id, None)
++                if seq is not None:
++                    del seq
++                detector = self.sequences_repeat_detector.pop(seq_id, None)
++                if detector is not None:
++                    del detector
++
++
++monitor_instance = None
++input_queue = None
++update_msg_queue = None
++shared_queue_size = None
++stop_event = None
++
++
++def create_monitor(*args, **kwargs):
++    """Create and return monitor"""
++    print("Initializing GenerationMonitorProcess", flush=True)
++
++    global monitor_instance, input_queue, update_msg_queue, shared_queue_size, stop_event
++    if monitor_instance is None:
++        input_queue = multiprocessing.JoinableQueue()
++        update_msg_queue = multiprocessing.Queue()
++        shared_queue_size = multiprocessing.Value("i", 0)
++        stop_event = multiprocessing.Event()
++        monitor_instance = GenerationMonitorProcess(
++            input_queue,
++            update_msg_queue,
++            shared_queue_size,
++            stop_event,
++            *args,
++            **kwargs,
++        )
++        monitor_instance.start()
++    return monitor_instance, input_queue, update_msg_queue, shared_queue_size
++
++
++def get_monitor():
++    """Get monitor"""
++    return monitor_instance, input_queue, update_msg_queue, shared_queue_size
++
++
++def stop_monitor():
++    """Stop the monitor process"""
++
++    print("Set monitor process stop event.")
++    stop_event.set()
+diff --git a/omni/accelerators/reasoning_compression/repetition_detector.py b/omni/accelerators/reasoning_compression/repetition_detector.py
+new file mode 100644
+index 00000000..67d81e5f
+--- /dev/null
++++ b/omni/accelerators/reasoning_compression/repetition_detector.py
+@@ -0,0 +1,493 @@
++import collections
++import math
++import os
++import time
++
++
++def get_env_params():
++    """
++    从环境变量中获取参数，如果存在则覆盖默认值，并返回所有参数的字典。
++    """
++    params = {}
++    params["enable_relaxed_repeat_detection"] = bool(
++        int(os.getenv("REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION_RELAXED_ENABLED", "0"))
++    )
++    params["min_length"] = int(os.getenv("REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION_MIN_LENGTH", 5))
++    params["min_repeats"] = int(os.getenv("REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION_MIN_REPEATS", 5))
++    params["max_length"] = int(os.getenv("REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION_MAX_LENGTH", 800))
++    params["min_length_relaxed"] = int(
++        os.getenv("REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION_MIN_LENGTH_RELAXED", 5)
++    )
++    params["min_repeats_relaxed"] = int(
++        os.getenv("REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION_MIN_REPEATS_RELAXED", 5)
++    )
++    params["max_length_relaxed"] = int(
++        os.getenv("REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION_MAX_LENGTH_RELAXED", 50)
++    )
++    params["max_check_blocks_relaxed"] = int(
++        os.getenv(
++            "REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION_MAX_CHECK_BLOCKS_RELAXED",
++            10,
++        )
++    )
++    params["similarity_threshold_relaxed"] = float(
++        os.getenv(
++            "REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION_SIMILARITY_THRESHOLD_RELAXED",
++            0.8,
++        )
++    )
++    params["base"] = int(os.getenv("REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION_BASE", 257))
++    params["mod"] = int(os.getenv("REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION_MOD", 10**9 + 7))
++
++    return params
++
++
++class TokenRepeatDetector:
++    def __init__(
++        self,
++        min_length=5,
++        min_repeats=5,
++        max_length=100,
++        min_length_relaxed=None,
++        min_repeats_relaxed=None,
++        max_length_relaxed=50,
++        max_check_blocks_relaxed=10,
++        similarity_threshold_relaxed=0.8,
++        base=257,
++        mod=10**9 + 7,
++        enable_relaxed_repeat_detection=False,
++    ):
++        """
++        初始化 TokenRepeatDetector 对象。
++
++        参数：
++          - min_length: 严格重复检测的候选重复子串的最小有效长度
++          - min_repeats: 严格重复检测的至少连续重复的次数要求
++          - max_length: 严格重复检测最大候选子串长度（默认100）
++          - min_length_relaxed: 不严格重复检测的候选重复子串的最小有效长度
++          - min_repeats_relaxed: 不严格重复检测的至少连续重复的次数要求
++          - max_length_relaxed: 不严格重复检测时的最大候选子串长度（默认50）
++          - max_check_blocks_relaxed: 用于不严格重复检测时，最大检查块数（默认10）
++          - similarity_threshold_relaxed: 用于不严格重复检测时的词频相似度阈值（默认0.8）
++          - base: 滚动哈希算法中的基数（默认257）
++          - mod: 滚动哈希算法中的模数（默认10**9 + 7）
++          - enable_relaxed_repeat_detection: 是否启动不严格重复检测
++        """
++        # 直接使用传入的参数
++        self.min_length = min_length
++        self.min_repeats = min_repeats
++        self.max_length = max_length
++        self.min_length_relaxed = min_length_relaxed
++        self.min_repeats_relaxed = min_repeats_relaxed
++        self.max_length_relaxed = max_length_relaxed
++        self.max_check_blocks_relaxed = max_check_blocks_relaxed
++        self.similarity_threshold_relaxed = similarity_threshold_relaxed
++        self.enable_relaxed_repeat_detection = enable_relaxed_repeat_detection
++
++        self.base = base
++        self.mod = mod
++        self.tokens = []  # 当前所有 token ids
++        self.prefix = [0]  # 前缀哈希数组，prefix[i] 表示 tokens[:i] 的哈希值
++        self.power = [1]  # 幂数组，power[i] = base**i % mod
++
++    def update(self, new_tokens):
++        """
++        增量更新 token 列表和滚动哈希预处理数据。
++
++        参数：
++          - new_tokens: 新追加的 token ids
++        """
++        for token in new_tokens:
++            new_hash = (self.prefix[-1] * self.base + token) % self.mod
++            self.prefix.append(new_hash)
++            new_power = (self.power[-1] * self.base) % self.mod
++            self.power.append(new_power)
++        self.tokens.extend(new_tokens)
++
++    def get_hash(self, i, j):
++        """
++        在 O(1) 时间内返回子串 tokens[i:j] 的哈希值。
++
++        参数：
++          - i: 子串起始位置
++          - j: 子串结束位置（不包含）
++
++        返回：
++          - 子串的哈希值
++        """
++        return (self.prefix[j] - self.prefix[i] * self.power[j - i]) % self.mod
++
++    def calculate_word_freq(self, token_list):
++        """
++        计算 token 列表中的词频（使用 Counter）
++
++        参数：
++          - token_list: 待计算词频的 token 列表
++
++        返回：
++          - 词频字典（每个 token 出现的次数）
++        """
++        return dict(collections.Counter(token_list))
++
++    def cosine_similarity(self, freq1, freq2):
++        """
++        计算两个词频字典的余弦相似度。
++
++        参数：
++          - freq1: 第一个词频字典
++          - freq2: 第二个词频字典
++
++        返回：
++          - 余弦相似度（0到1之间的浮动值）
++        """
++        intersection = set(freq1.keys()) & set(freq2.keys())
++        numerator = sum([freq1[x] * freq2[x] for x in intersection])
++        sum1 = sum([freq1[x] ** 2 for x in freq1])
++        sum2 = sum([freq2[x] ** 2 for x in freq2])
++        denominator = math.sqrt(sum1) * math.sqrt(sum2)
++        if denominator == 0:
++            return 0.0
++        return float(numerator) / denominator
++
++    def detect_strict_repeat(self, min_length, min_repeats, max_length):
++        """
++        严格重复检测：检查是否存在完全相同的子串。
++
++        将新 tokens 追加到已有 tokens 中，并检测尾部是否存在连续重复的候选子串。
++
++        检测要求：
++          1. 候选子串为尾部 l 个 token（l 在 min_length 到 max_length 范围内）。
++          2. 候选子串的有效长度不少于 min_length。
++          3. 从尾部向前扫描，若连续相邻块与候选子串完全相同，
++             连续重复次数达到 min_repeats 时立即返回结果。
++
++        参数：
++          - new_tokens: 新追加的 token ids
++          - min_length: 可选，覆盖构造时设定的 min_length（不计空白）
++          - min_repeats: 可选，覆盖构造时设定的 min_repeats
++          - max_length: 可选，候选子串检测时的最大长度限制
++
++        返回值：
++          若检测到符合条件的重复子串，则返回一个元组：
++             (重复子串在文本中最左侧的起始位置, 重复子串, 重复次数, 各次出现的起始索引列表)
++          若没有找到，则返回 None。
++        """
++        L = len(self.tokens)
++
++        if L < min_length * min_repeats:
++            return None, None, None, None, None
++
++        # 候选子串的最大长度不超过 L // min_repeats，
++        # 如果指定了 max_length，则候选上限为二者中的较小值
++        candidate_upper = L // min_repeats
++        if max_length is not None:
++            candidate_upper = min(candidate_upper, max_length)
++
++        for l in range(min_length, candidate_upper + 1):
++            candidate = self.tokens[-l:]
++            candidate_hash = self.get_hash(L - l, L)
++            count = 1  # 尾部这段已经算一次
++            positions = [L - l]
++            pos = L - l
++
++            while pos - l >= 0 and self.get_hash(pos - l, pos) == candidate_hash:
++                count += 1
++                pos -= l
++                positions.append(pos)
++
++            if count >= min_repeats:
++                positions = positions[::-1]  # 翻转为从小到大排序
++                # 新增检查：候选块在连续区域之外不应出现
++                # 暂时去除安全机制 if any(self.tokens[i:i+l] == candidate for i in range(positions[0])):
++                # 暂时去除安全机制     continue  # 如果在连续区域之前出现，则跳过
++                return positions[0], candidate, count, positions, "strict"
++        return None, None, None, None, None
++
++    def detect_relaxed_repeat(
++        self,
++        min_length,
++        min_repeats,
++        max_length=None,
++        max_check_blocks=None,
++        similarity_threshold=None,
++    ):
++        """
++        不严格重复检测：通过词频相似性判断是否存在重复。
++
++        参数：
++          - min_length: 不严格重复检测的最小候选子串长度
++          - min_repeats: 不严格重复检测的最小重复次数
++          - max_length: 不严格重复检测时的最大候选子串长度（默认为50）
++          - max_check_blocks: 最大检查块数（默认为10）
++          - similarity_threshold: 词频相似度的阈值（默认为0.8）
++
++        返回：
++          - (起始位置, 重复子串, 重复次数, 位置列表, 重复类型) 或 None
++        """
++
++        if max_length is None:
++            max_length = self.max_length_relaxed
++        if max_check_blocks is None:
++            max_check_blocks = self.max_check_blocks_relaxed
++        if similarity_threshold is None:
++            similarity_threshold = self.similarity_threshold_relaxed
++
++        L = len(self.tokens)
++
++        if L < min_length * min_repeats:
++            return None, None, None, None, None
++
++        # 候选子串的最大长度不超过 L // min_repeats，
++        candidate_upper = L // min_repeats
++        candidate_upper = min(candidate_upper, max_length)
++
++        for l in range(min_length, candidate_upper + 1):
++            candidate = self.tokens[-l:]
++            candidate_freq = self.calculate_word_freq(candidate)
++
++            count = 1  # 尾部这段已经算一次
++            positions = [L - l]
++            pos = L - l
++
++            min_index_to_search = L - l * max_check_blocks
++            if min_index_to_search < 0:
++                min_index_to_search = 0
++
++            while pos - l >= min_index_to_search:
++                prev_tokens = self.tokens[pos - l : pos]
++                prev_freq = self.calculate_word_freq(prev_tokens)
++
++                similarity = self.cosine_similarity(candidate_freq, prev_freq)
++
++                if similarity >= similarity_threshold:  # 设置一个相似度阈值，0.8 可以调整
++                    count += 1
++                    positions.append(pos)
++
++                pos -= l
++                if count >= min_repeats:
++                    positions = positions[::-1]  # 翻转为从小到大排序
++                    return positions[0], candidate, count, positions, "relaxed"
++
++        return None, None, None, None, None
++
++    def detect(self, new_tokens, min_length=None, min_repeats=None, max_length=None):
++        """
++        综合检测方法：
++          1. 严格重复检测：通过滚动哈希检测严格匹配的重复。
++          2. 不严格重复检测：通过词频相似性检测相似的重复。
++
++        参数：
++          - new_tokens: 新追加的 token ids
++          - min_length: 严格重复检测的最小候选子串长度
++          - min_repeats: 严格重复检测的最小重复次数
++          - max_length: 不严格重复检测时的最大候选子串长度（可选）
++
++        返回：
++          - 检测到的重复子串和位置信息，包含重复类型（'strict' 或 'relaxed'）
++          - 若未检测到重复，则返回 None
++        """
++        if min_length is None:
++            min_length = self.min_length
++        if min_repeats is None:
++            min_repeats = self.min_repeats
++        if max_length is None:
++            max_length = self.max_length
++
++        self.update(new_tokens)
++
++        strict_result = self.detect_strict_repeat(min_length, min_repeats, max_length)
++        if strict_result[0] is not None:
++            return strict_result
++
++        if self.enable_relaxed_repeat_detection:
++            relaxed_result = self.detect_relaxed_repeat(self.min_length_relaxed, self.min_repeats_relaxed)
++            return relaxed_result
++        else:
++            return strict_result
++
++
++def test_token_repeat_detector():
++    test_cases = [
++        {
++            "description": "空 token 列表",
++            "min_length": 5,
++            "min_repeats": 2,
++            "updates": [[]],
++            "expected": None,
++            "max_length": None,
++        },
++        {
++            "description": "没有重复 token",
++            "min_length": 5,
++            "min_repeats": 2,
++            "updates": [[1, 2, 3, 4, 5]],
++            "expected": None,
++            "max_length": None,
++        },
++        {
++            "description": "正好连续重复 min_repeats 次",
++            "min_length": 3,
++            "min_repeats": 3,
++            "updates": [[1, 2, 3], [1, 2, 3], [1, 2, 3]],
++            "expected": ("strict", [1, 2, 3]),
++            "max_length": None,
++        },
++        {
++            "description": "重复 token 中包含空白，空白不计入有效长度",
++            "min_length": 2,
++            "min_repeats": 4,
++            "updates": [[1, 2], [1, 2], [1, 2], [1, 2]],
++            "expected": ("strict", [1, 2]),
++            "max_length": None,
++        },
++        {
++            "description": "重复 token 出现但不连续",
++            "min_length": 2,
++            "min_repeats": 2,
++            "updates": [[1], [2], [3], [1], [2]],
++            "expected": None,
++            "max_length": None,
++        },
++        {
++            "description": "候选块有效长度正好等于 min_length（去除空白后）",
++            "min_length": 3,
++            "min_repeats": 3,
++            "updates": [[1, 2, 3], [1, 2, 3], [1, 2, 3]],
++            "expected": ("strict", [1, 2, 3]),
++            "max_length": None,
++        },
++        {
++            "description": "文本长度不足以容纳重复块",
++            "min_length": 5,
++            "min_repeats": 3,
++            "updates": [[1, 2]],
++            "expected": None,
++            "max_length": None,
++        },
++        {
++            "description": "使用 max_length 限制",
++            "min_length": 3,
++            "min_repeats": 3,
++            "updates": [[5, 6, 7], [5, 6, 7], [5, 6, 7]],
++            "expected": ("strict", [5, 6, 7]),
++            "max_length": 3,
++        },
++        {
++            "description": "复杂的重复模式（更多的重复次数）",
++            "min_length": 3,
++            "min_repeats": 5,
++            "updates": [[1, 2, 3], [1, 2, 3], [1, 2, 3], [1, 2, 3], [1, 2, 3]],
++            "expected": ("strict", [1, 2, 3]),
++            "max_length": None,
++        },
++        {
++            "description": "Token 长度刚好达到最大值",
++            "min_length": 4,
++            "min_repeats": 3,
++            "updates": [[1, 2, 3, 4], [1, 2, 3, 4], [1, 2, 3, 4]],
++            "expected": ("strict", [1, 2, 3, 4]),
++            "max_length": 4,
++        },
++        {
++            "description": "只存在严格重复",
++            "min_length": 3,
++            "min_repeats": 3,
++            "min_length_relaxed": 4,
++            "min_repeats_relaxed": 2,
++            "updates": [[1, 2, 3], [1, 2, 3], [1, 2, 3]],
++            "expected": ("strict", [1, 2, 3]),
++            "max_length": None,
++        },
++        {
++            "description": "同时存在严格重复和不严格重复",
++            "min_length": 3,
++            "min_repeats": 3,
++            "min_length_relaxed": 3,
++            "min_repeats_relaxed": 4,
++            "updates": [
++                [28, 19, 13, 2030, 91],
++                [45, 91, 765, 45, 91],
++                [374, 91, 45, 91, 374],
++                [220, 16, 8651, 45, 91],
++                [374, 220, 16, 91, 45],
++                [1, 2, 3],
++                [1, 2, 3],
++                [1, 2, 3],
++            ],
++            "expected": ("strict", [1, 2, 3]),
++            "max_length": None,
++        },
++        {
++            "description": "没有重复",
++            "min_length": 3,
++            "min_repeats": 3,
++            "min_length_relaxed": 4,
++            "min_repeats_relaxed": 5,
++            "updates": [[1, 2, 4], [5, 6, 7]],
++            "expected": None,
++            "max_length": None,
++        },
++    ]
++
++    for idx, case in enumerate(test_cases, start=1):
++        print(f"Test Case {idx}: {case['description']}")
++        # 获取环境变量并传入构造函数
++        env_params = get_env_params()
++        env_params.update(
++            dict(
++                min_length=case["min_length"],
++                min_repeats=case["min_repeats"],
++                max_length=case.get("max_length", env_params["max_length"]),
++                min_length_relaxed=case.get("min_length_relaxed", env_params["min_length_relaxed"]),
++                min_repeats_relaxed=case.get("min_repeats_relaxed", env_params["min_repeats_relaxed"]),
++            )
++        )
++        print(env_params)
++        detector = TokenRepeatDetector(**env_params)
++        result = None
++        for update in case["updates"]:
++            result = detector.detect(update)
++        if result:
++            repeat_type, candidate = result[4], result[1]
++            print(f"  Detected {repeat_type} repeat candidate:", candidate)
++        else:
++            print("  No candidate detected")
++        expected = case["expected"]
++        if expected is None:
++            if result[0] is None:
++                print("  PASS")
++            else:
++                print("  FAIL: expected None but got a candidate")
++        else:
++            if result is not None and (result[4], result[1]) == expected:
++                print("  PASS")
++            else:
++                print("  FAIL: expected candidate:", expected)
++        print()
++
++
++def time_test():
++    """
++    耗时测试：构造一个较大的 token list，不断追加重复块，测试 detect 方法的性能。
++    """
++    detector = TokenRepeatDetector(min_length=50, min_repeats=10)
++    block = [1, 2, 3, 4, 5]  # 构造重复块
++    n = 10000  # 追加 10000 次重复块
++    start_time = time.time()
++    for _ in range(n):
++        result = detector.detect(block)
++    end_time = time.time()
++    print("Time Test:")
++    print(f"Added {n} blocks, total time: {end_time - start_time:.4f} seconds")
++    if result:
++        start_index, candidate, count, positions = result
++        print("Final candidate:", candidate)
++        print("Count:", count, "Positions:", positions[:5], "...")
++    else:
++        print("No candidate detected")
++
++
++if __name__ == "__main__":
++    os.environ["REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION_RELAXED_ENABLED"] = "1"
++    test_token_repeat_detector()
++    print("-" * 40)
+diff --git a/omni/accelerators/reasoning_compression/think_compressor.py b/omni/accelerators/reasoning_compression/think_compressor.py
+new file mode 100644
+index 00000000..599314b8
+--- /dev/null
++++ b/omni/accelerators/reasoning_compression/think_compressor.py
+@@ -0,0 +1,338 @@
++import os
++import torch
++import torch.nn as nn
++from typing import Optional, Union, List, Dict, Tuple, Set, Iterable
++from vllm.sequence import SequenceData
++from vllm.v1.sample.metadata import SamplingMetadata
++
++from omni.accelerators.reasoning_compression.config import ENV
++from omni.accelerators.reasoning_compression.utils import (
++    tokenize_without_special_tokens,
++)
++from omni.accelerators.reasoning_compression.generation_monitor import (
++    create_monitor,
++    get_tokenizer,
++)
++
++import queue
++import logging
++
++# Configure logging
++logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
++logger = logging.getLogger(__name__)
++
++
++class ThinkCompressor(nn.Module):
++    def __init__(self):
++        super().__init__()
++
++        self.init_parameters()
++        # Only repetition detection and verifier based think compression rely on the additional monitor
++        if ENV.REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION or ENV.REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION:
++            self.init_monitor()
++
++        if ENV.REASONER_EARLY_THINK_STOPPING_ENABLED:
++            self.init_stopping_token_ids()
++
++    def init_parameters(self) -> None:
++
++        self.enable_early_stop = ENV.REASONER_EARLY_THINK_STOPPING_ENABLED == 1
++        self.tokenizer_path = ENV.PRECHECKPOINT_PATH
++
++        # Rollback and disable all think compression features due to invalid tokenizer
++        if self.tokenizer_path is None or not os.path.exists(self.tokenizer_path):
++            ENV.REASONER_EARLY_THINK_STOPPING_ENABLED = False
++            ENV.REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION = False
++            ENV.REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION = False
++            ENV.REASONER_EARLY_THINK_STOPPING_COMPRESSION_OVERTHINKING = False
++            ENV.REASONER_EARLY_THINK_STOPPING_COMPRESSION_UNDERTHINKING = False
++            self.enable_early_stop = False
++
++        self.REASONER_EARLY_THINK_STOPPING_STEP = ENV.REASONER_EARLY_THINK_STOPPING_STEP
++        self.REASONER_EARLY_THINK_STOPPING_STRING = ENV.REASONER_EARLY_THINK_STOPPING_STRING
++        self.REASONER_EARLY_THINK_STOPPING_TAGS = ENV.REASONER_EARLY_THINK_STOPPING_TAGS
++
++        print(
++            "self.REASONER_EARLY_THINK_STOPPING_STEP=",
++            self.REASONER_EARLY_THINK_STOPPING_STEP,
++            flush=True,
++        )
++        print(
++            "self.REASONER_EARLY_THINK_STOPPING_STRING=",
++            self.REASONER_EARLY_THINK_STOPPING_STRING,
++            flush=True,
++        )
++        print(
++            "self.REASONER_EARLY_THINK_STOPPING_TAGS=",
++            self.REASONER_EARLY_THINK_STOPPING_TAGS,
++            flush=True,
++        )
++        print(
++            "ENV.REASONER_EARLY_THINK_STOPPING_THINK_START_STRING",
++            ENV.REASONER_EARLY_THINK_STOPPING_THINK_START_STRING,
++            flush=True,
++        )
++
++        if ENV.REASONER_EARLY_THINK_STOPPING_THINK_START_STRING == "":
++            # When this is not set, we always do early stopping
++            # This is for backward compatibility
++            self.enforce_early_stopping = True
++        else:
++            # convert to tuple so that it can be directly compared
++            self.think_start_token_ids = tuple(
++                tokenize_without_special_tokens(self.tokenizer, ENV.REASONER_EARLY_THINK_STOPPING_THINK_START_STRING)
++            )
++            self.enforce_early_stopping = False
++
++        self.think_end_token_ids = eval(self.REASONER_EARLY_THINK_STOPPING_STRING)
++        print("self.think_end_token_ids", self.think_end_token_ids, flush=True)
++
++        # convert to tuple so that it can be directly compared
++        self.think_stop_tag_ids = tuple(eval(self.REASONER_EARLY_THINK_STOPPING_TAGS))
++        print("self.think_stop_tag_ids", self.think_stop_tag_ids, flush=True)
++
++        self.initialized = True
++
++    def init_monitor(self) -> None:
++        """Initialize the monitor"""
++        self.add_interval = 50
++        self.last_accessed = 0
++        (
++            self.reasoner_monitor,
++            self.input_queue,
++            self.update_msg_queue,
++            self.shared_queue_size,
++        ) = create_monitor(
++            check_interval=0.1,
++            M=2,
++            tokenizer_path=self.tokenizer_path,
++        )
++
++    def init_stopping_token_ids(self) -> None:
++        """Set end token ids"""
++        self.tokenizer = get_tokenizer(self.tokenizer_path)
++        self.think_end_token_ids_for_repeated_conclusion = tokenize_without_special_tokens(
++            self.tokenizer,
++            ENV.REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION,
++        )
++        self.think_end_token_ids_for_repeated_output = tokenize_without_special_tokens(
++            self.tokenizer, ENV.REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_OUTPUT
++        )
++
++        self.think_end_token_ids_for_repeated_output_in_summary = [self.tokenizer.eos_token_id]
++        print(
++            ">>>>>>  REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION",
++            ENV.REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION,
++            flush=True,
++        )
++        print(
++            ">>>>>>  think_end_token_ids_for_repeated_conclusion",
++            self.think_end_token_ids_for_repeated_conclusion,
++            flush=True,
++        )
++        print(
++            ">>>>>>  REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_OUTPUT",
++            ENV.REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_OUTPUT,
++            flush=True,
++        )
++        print(
++            ">>>>>>  think_end_token_ids_for_repeated_output",
++            self.think_end_token_ids_for_repeated_output,
++            flush=True,
++        )
++        print(
++            ">>>>>>  think_end_token_ids_for_repeated_output_in_summary",
++            self.think_end_token_ids_for_repeated_output_in_summary,
++            flush=True,
++        )
++
++    def get_thinking_status(self, sampling_metadata: SamplingMetadata):
++        """Put data into the input queue and get message from the monitor"""
++        all_seq_data = []
++        ref_table = {}
++
++        # recoding the status for the whole batch
++        flag_need_checking = False
++        for _seq_data in sampling_metadata.seq_data:
++            seq_id = _seq_data.seq_id
++            ref_table[seq_id] = _seq_data
++            all_seq_data.append(_seq_data)
++
++            # request level monitoring for thinking and repetition generation
++            if _seq_data.cur_seq_length - _seq_data.prev_think_checking_pos >= self.add_interval:
++                _seq_data.prev_think_checking_pos = _seq_data.cur_seq_length
++                flag_need_checking = True
++
++        """
++        as long as one request triggers checking,
++        check the whole batch to avoid late checking when speculative decoding is enabled
++        especially for ngram and SAM like many token drafting methods
++        """
++
++        if flag_need_checking:
++            self.input_queue.put(all_seq_data)
++
++        try:
++            # Get message from the message queue
++            while True:
++                msg = self.update_msg_queue.get(block=False)
++                self._process_message(ref_table, msg)
++        except queue.Empty:
++            pass
++
++    def get_think_stop_step(self, seq_data: SequenceData):
++        # control thinking budget for each request
++        if hasattr(seq_data, "thinking_budget") and seq_data.thinking_budget is not None:
++            default_think_stop_step = seq_data.thinking_budget
++        else:
++            default_think_stop_step = self.REASONER_EARLY_THINK_STOPPING_STEP
++
++        if seq_data.stop_length is not None:
++            if seq_data.stop_type == "repeated_output_in_summary":
++                # 对summary中的终止需要特殊处理
++                # 无论REASONER_EARLY_THINK_STOPPING_STEP是什么，都应该用seq_data.stop_length
++                think_stop_step = seq_data.stop_length
++            else:
++                # 如果stop length被设置得比REASONER_EARLY_THINK_STOPPING_STEP更大，
++                # 那么它之前就已经开始了硬终止，此处应当保持最小的那个
++                think_stop_step = min(default_think_stop_step, seq_data.stop_length)
++        else:
++            think_stop_step = default_think_stop_step
++        return think_stop_step
++
++    def update_guided_decoding_info(self, seq_data, tags_to_fix) -> None:
++        tags_to_fix.append(self._get_guided_decoding_token_id(seq_data))
++
++    def update_sampled_token_ids(self, token_ids: torch.Tensor, seq_datas) -> torch.Tensor:
++        """
++        For the already sampled token ids, directly update the sampling token ids based on guided decoding info
++        """
++        num_tokens = token_ids.shape[-1]
++        if token_ids.ndim == 1:
++            for req_idx, _seq_data in enumerate(seq_datas):
++                target_token_id = self._get_guided_decoding_token_id(_seq_data, 0)
++                if target_token_id is not None:
++                    token_ids[req_idx] = target_token_id
++        else:
++            for req_idx, _seq_data in enumerate(seq_datas):
++                # handle end of guided_decoding_token_ids for speculative decoding
++                has_valid_guided_tokens = False
++                # record the thinking stop position and the current possible token positions to
++                # reduce overhead for speculative decoding, as multiple tokens need to be checked
++                think_stop_step = self.get_think_stop_step(_seq_data)
++                sampled_output_token_length = len(_seq_data.output_token_ids)
++                max_cur_sampled_output_token_length = sampled_output_token_length + num_tokens
++                for offset in range(num_tokens):
++                    target_token_id = self._get_guided_decoding_token_id(
++                        _seq_data, offset, think_stop_step=think_stop_step)
++
++                    if target_token_id is not None:
++                        token_ids[req_idx, offset] = target_token_id
++                        # label that guided decoding for SD is enabled
++                        has_valid_guided_tokens = True
++                    
++                    """
++                    for requests with both SD and guided decoding enabled,
++                    if over-length tokens over the defined guided_decoding_token_ids, 
++                    set them as invalid tokens to avoid chaos in output semantics
++                    """
++                    if target_token_id is None:
++                        if has_valid_guided_tokens:
++                            token_ids[req_idx, offset] = -1
++                        elif sampled_output_token_length > think_stop_step or \
++                            max_cur_sampled_output_token_length < think_stop_step:
++                            # if guided decoding is not enabled for all possible tokens, exit now to reduce overhead
++                            break
++
++        return token_ids
++
++    def _get_guided_decoding_token_id(self, seq_data, offset=0, think_stop_step=None):
++        """ """
++        seq_id = seq_data.seq_id
++
++        if seq_data.is_think_finished and seq_data.stop_type != "repeated_output_in_summary":
++            return None
++
++        if seq_data.stop_type == "repeated_output" or seq_data.stop_type == "exceed_limit":
++            think_end_token_ids_in_use = self.think_end_token_ids_for_repeated_output
++        elif seq_data.stop_type == "repeated_output_in_summary":
++            think_end_token_ids_in_use = self.think_end_token_ids_for_repeated_output_in_summary
++        elif seq_data.stop_type == "repeated_output_in_no_think_mode":
++            think_end_token_ids_in_use = self.think_end_token_ids_for_repeated_output_in_no_think_mode
++        elif seq_data.stop_type == "repeated_conclusion":
++            think_end_token_ids_in_use = self.think_end_token_ids_for_repeated_conclusion
++        else:
++            think_end_token_ids_in_use = self.think_end_token_ids
++
++        prompt_token_ids = seq_data.prompt_token_ids
++        output_token_ids = seq_data.output_token_ids
++
++        if not seq_data.is_think_started:
++            if self.enforce_early_stopping:
++                # For backward compatibility, some old scripts do not have think start tokens
++                seq_data.is_think_started = True
++            else:
++                if output_token_ids[-len(self.think_start_token_ids) :] == self.think_start_token_ids:
++                    # When think start token is detected
++                    seq_data.is_think_started = True
++                    seq_data.is_think_finished = False
++
++        if not seq_data.is_think_started:
++            # When think is not started, skip
++            return None
++
++        if output_token_ids[-len(self.think_stop_tag_ids) :] == self.think_stop_tag_ids:
++            seq_data.is_think_finished = True
++            return None
++
++        current_len = len(output_token_ids) + offset
++
++        # Get think stop step
++        if think_stop_step is None:
++            think_stop_step = self.get_think_stop_step(seq_data)
++
++        if current_len < think_stop_step:
++            # Reduce resource use
++            return None
++
++        # Catch over-length requests
++        if current_len >= think_stop_step and current_len - think_stop_step < len(think_end_token_ids_in_use):
++
++            tag_index = current_len - think_stop_step
++            tag_idx = think_end_token_ids_in_use[tag_index]
++            print(
++                f"PID: {os.getpid()}, seq_id {seq_id}, reason {seq_data.stop_type} current_len: {current_len}, "
++                f"think_stop_step: {think_stop_step}, Appending {tag_idx} "
++                f"from think_end_token_ids_in_use {think_end_token_ids_in_use}",
++                flush=True,
++            )
++            return tag_idx
++        else:
++            return None
++
++    def _process_message(self, ref_table: Dict, msg: Dict):
++        """process messages from the monitor"""
++        seq_id = msg["seq_id"]
++        stop_length = msg["stop_length"]
++        stop_type = msg.get("stop_type", "exceed_limit")
++
++        if seq_id in ref_table:
++            seq = ref_table[seq_id]
++            update = False
++            if seq.stop_length is None:
++                update = True
++            else:
++                if stop_type == "repeated_output" and seq.stop_type != "repeated_output":
++                    update = True
++                if stop_type == "repeated_output_in_summary" and seq.stop_type != "repeated_output_in_summary":
++                    update = True
++
++            if update:
++                if len(seq.output_token_ids) > stop_length:
++                    stop_length = len(seq.output_token_ids)
++                ref_table[seq_id].stop_length = stop_length
++                ref_table[seq_id].stop_type = stop_type
++                print(
++                    f"Main Process: seq {seq_id} stop_length is set to {stop_length}," f" type is {stop_type}",
++                    flush=True,
++                )
+diff --git a/omni/accelerators/reasoning_compression/utils.py b/omni/accelerators/reasoning_compression/utils.py
+new file mode 100644
+index 00000000..f6baa894
+--- /dev/null
++++ b/omni/accelerators/reasoning_compression/utils.py
+@@ -0,0 +1,41 @@
++import re
++import torch
++
++re_sentence_splitter = re.compile('([.!?﹒﹔﹖﹗．；。！？]["’”」』]{0,2}|：(?=["‘“「『]{1,2}|$))')
++
++
++def split_sentence(sentence):
++    s = sentence
++    sent_list = []
++    for i in re_sentence_splitter.split(s):
++        if re_sentence_splitter.match(i) and sent_list:
++            sent_list[-1] += i
++        elif i:
++            sent_list.append(i)
++    return sent_list
++
++
++def extract_last_sentences_from_thought(thought, num_last_several_sentences=3):
++    sentences_init = split_sentence(thought)
++
++    sentences = []
++    for _sent in sentences_init:
++        if _sent != "" and _sent != "\n":
++            sentences.append(_sent)
++
++    # Get the last two sentences
++    last_several_sentences = sentences[-num_last_several_sentences:]
++
++    return last_several_sentences
++
++
++def extract_last_sentences_str_from_thought(thought, num_last_several_sentences=3):
++    last_several_sentences = extract_last_sentences_from_thought(
++        thought, num_last_several_sentences=num_last_several_sentences
++    )
++    return "".join(last_several_sentences)
++
++
++def tokenize_without_special_tokens(tokenizer, text):
++    """Use tokenizer to get tokenized ids (without special tokens)"""
++    return tokenizer(text, add_special_tokens=False).input_ids
+diff --git a/omni/adaptors/vllm/patches/model_patch.py b/omni/adaptors/vllm/patches/model_patch.py
+index 94adfabc..003a7b82 100644
+--- a/omni/adaptors/vllm/patches/model_patch.py
++++ b/omni/adaptors/vllm/patches/model_patch.py
+@@ -77,4 +77,4 @@ def patch_all():
+     patch_update_xgrammar_graph()
+     _patch_done = True
+ 
+-patch_all() 
++patch_all()
+diff --git a/omni/adaptors/vllm/patches/think_compression.patch b/omni/adaptors/vllm/patches/think_compression.patch
+new file mode 100644
+index 00000000..8d734bc1
+--- /dev/null
++++ b/omni/adaptors/vllm/patches/think_compression.patch
+@@ -0,0 +1,342 @@
++diff --git a/vllm/entrypoints/openai/protocol.py b/vllm/entrypoints/openai/protocol.py
++index 7743ae47f..32bca3010 100644
++--- a/vllm/entrypoints/openai/protocol.py
+++++ b/vllm/entrypoints/openai/protocol.py
++@@ -406,7 +406,12 @@ class ChatCompletionRequest(OpenAIBaseModel):
++     kv_transfer_params: Optional[dict[str, Any]] = Field(
++         default=None,
++         description="KVTransfer parameters used for disaggregated serving.")
++-
+++    
+++    vllm_xargs: Optional[dict[str, Union[str, int, float]]] = Field(
+++        default=None,
+++        description=("Additional request parameters with string or "
+++                     "numeric values, used by custom extensions."),
+++    )
++     # --8<-- [end:chat-completion-extra-params]
++ 
++     # Default sampling parameters for chat completion requests
++@@ -515,7 +520,10 @@ class ChatCompletionRequest(OpenAIBaseModel):
++             whitespace_pattern=self.guided_whitespace_pattern,
++             structural_tag=self.structural_tag,
++         )
++-
+++        extra_args: dict[str, Any] = self.vllm_xargs if self.vllm_xargs else {}
+++        if self.kv_transfer_params:
+++            # Pass in kv_transfer_params via extra_args
+++            extra_args["kv_transfer_params"] = self.kv_transfer_params
++         return SamplingParams.from_optional(
++             n=self.n,
++             best_of=self.best_of,
++@@ -544,8 +552,7 @@ class ChatCompletionRequest(OpenAIBaseModel):
++                 else RequestOutputKind.FINAL_ONLY,
++             guided_decoding=guided_decoding,
++             logit_bias=self.logit_bias,
++-            extra_args=({"kv_transfer_params": self.kv_transfer_params}
++-                        if self.kv_transfer_params else None))
+++            extra_args=extra_args or None)
++ 
++     def _get_guided_json_from_tool(
++             self) -> Optional[Union[str, dict, BaseModel]]:
++@@ -858,6 +865,11 @@ class CompletionRequest(OpenAIBaseModel):
++         default=None,
++         description="KVTransfer parameters used for disaggregated serving.")
++ 
+++    vllm_xargs: Optional[dict[str, Union[str, int, float]]] = Field(
+++        default=None,
+++        description=("Additional request parameters with string or "
+++                     "numeric values, used by custom extensions."),
+++    )
++     # --8<-- [end:completion-extra-params]
++ 
++     # Default sampling parameters for completion requests
++@@ -954,7 +966,11 @@ class CompletionRequest(OpenAIBaseModel):
++             backend=self.guided_decoding_backend,
++             whitespace_pattern=self.guided_whitespace_pattern,
++         )
++-
+++        
+++        extra_args: dict[str, Any] = self.vllm_xargs if self.vllm_xargs else {}
+++        if self.kv_transfer_params:
+++            # Pass in kv_transfer_params via extra_args
+++            extra_args["kv_transfer_params"] = self.kv_transfer_params
++         return SamplingParams.from_optional(
++             n=self.n,
++             best_of=self.best_of,
++@@ -984,8 +1000,7 @@ class CompletionRequest(OpenAIBaseModel):
++             guided_decoding=guided_decoding,
++             logit_bias=self.logit_bias,
++             allowed_token_ids=self.allowed_token_ids,
++-            extra_args=({"kv_transfer_params": self.kv_transfer_params}
++-                        if self.kv_transfer_params else None))
+++            extra_args=extra_args or None)
++ 
++     @model_validator(mode="before")
++     @classmethod
++diff --git a/vllm/sampling_params.py b/vllm/sampling_params.py
++index 500f3644c..4e4c7feca 100644
++--- a/vllm/sampling_params.py
+++++ b/vllm/sampling_params.py
++@@ -247,6 +247,8 @@ class SamplingParams(
++     # Fields used for bad words
++     bad_words: Optional[list[str]] = None
++     _bad_words_token_ids: Optional[list[list[int]]] = None
+++    
+++    thinking_budget: int = None
++ 
++     @staticmethod
++     def from_optional(
++diff --git a/vllm/sequence.py b/vllm/sequence.py
++index d359f897d..50c6b8da4 100644
++--- a/vllm/sequence.py
+++++ b/vllm/sequence.py
++@@ -187,6 +187,23 @@ class SequenceData(msgspec.Struct,
++ 
++     # It is used to compute mrope_position_ids.
++     _mrope_position_delta: Optional[int] = None
+++    
+++    is_think_finished: bool = False
+++    is_think_started: bool = False
+++    thinking_budget: int = None
+++    stop_length: int = None
+++    stop_type: str = None
+++    seq_id: int = None
+++    prompt: str = None
+++    output_text: str = ""
+++    output_cursor: int = 0
+++    prev_think_checking_pos: int = 0 # record each request checking status
+++    cur_seq_length: int = 0 # record each request generation length
+++    subsequences: list = []
+++    reward_scores: dict = {}
+++    reward_in_progress: dict = {}
+++    valid_reasoning_chains: dict = {}
+++    valid_reasoning_in_progress: dict = {}
++ 
++     @staticmethod
++     def from_prompt_token_counts(
++diff --git a/vllm/transformers_utils/tokenizer_group.py b/vllm/transformers_utils/tokenizer_group.py
++index 8b9e4881e..70f885d73 100644
++--- a/vllm/transformers_utils/tokenizer_group.py
+++++ b/vllm/transformers_utils/tokenizer_group.py
++@@ -9,7 +9,7 @@ from vllm.transformers_utils.tokenizer import (AnyTokenizer, encode_tokens,
++                                                get_lora_tokenizer_async,
++                                                get_tokenizer)
++ from vllm.utils import LRUCache
++-
+++from omni.accelerators.reasoning_compression.config import ENV
++ 
++ class TokenizerGroup:
++     """A group of tokenizers that can be used for LoRA adapters."""
++@@ -107,6 +107,8 @@ class TokenizerGroup:
++ def init_tokenizer_from_configs(model_config: ModelConfig,
++                                 scheduler_config: SchedulerConfig,
++                                 lora_config: Optional[LoRAConfig]):
+++    # Set the global tokenizer path for think compression and other applications
+++    ENV.PRECHECKPOINT_PATH = model_config.tokenizer
++     return TokenizerGroup(
++         tokenizer_id=model_config.tokenizer,
++         enable_lora=bool(lora_config),
++diff --git a/vllm/v1/sample/metadata.py b/vllm/v1/sample/metadata.py
++index e97e1235f..b1816d758 100644
++--- a/vllm/v1/sample/metadata.py
+++++ b/vllm/v1/sample/metadata.py
++@@ -41,3 +41,5 @@ class SamplingMetadata:
++ 
++     # req_index -> bad_words_token_ids
++     bad_words_token_ids: dict[int, list[list[int]]]
+++    
+++    seq_data: list
++diff --git a/vllm/v1/sample/sampler.py b/vllm/v1/sample/sampler.py
++index 16561d30a..28df74253 100644
++--- a/vllm/v1/sample/sampler.py
+++++ b/vllm/v1/sample/sampler.py
++@@ -10,6 +10,10 @@ from vllm.v1.sample.ops.bad_words import apply_bad_words
++ from vllm.v1.sample.ops.penalties import (apply_all_penalties,
++                                           apply_min_token_penalties)
++ from vllm.v1.sample.ops.topk_topp_sampler import TopKTopPSampler
+++from omni.accelerators.reasoning_compression.config import ENV
+++from omni.accelerators.reasoning_compression.think_compressor import (
+++    ThinkCompressor,
+++)
++ 
++ _SAMPLING_EPS = 1e-5
++ 
++@@ -19,11 +23,19 @@ class Sampler(nn.Module):
++     def __init__(self):
++         super().__init__()
++         self.topk_topp_sampler = TopKTopPSampler()
+++      
+++        # additional think_compressor instance to not significantly modify sampler
+++        self.think_compressor = None
+++        self.enable_early_stop = False
+++        if ENV.REASONER_EARLY_THINK_STOPPING_ENABLED:
+++            self.think_compressor = ThinkCompressor()
+++            self.enable_early_stop = self.think_compressor.enable_early_stop
++ 
++     def forward(
++         self,
++         logits: torch.Tensor,
++         sampling_metadata: SamplingMetadata,
+++        is_bonus_token: bool = False,
++     ) -> SamplerOutput:
++         # NOTE(woosuk): Use the original logits (before any penalties or
++         # temperature scaling) for the top-k logprobs.
++@@ -61,6 +73,9 @@ class Sampler(nn.Module):
++         # Use int32 to reduce the tensor size.
++         sampled = sampled.to(torch.int32)
++ 
+++        if not is_bonus_token:
+++            sampled = self.update_sampled_token_ids(sampled, sampling_metadata)
+++
++         # These are GPU tensors.
++         sampler_output = SamplerOutput(
++             # The sampled tokens are expanded to 2D tensor with shape
++@@ -268,3 +283,33 @@ class Sampler(nn.Module):
++                 sampling_metadata.output_token_ids,
++             )
++         return logits
+++
+++    def update_sampled_token_ids(
+++    self,
+++    token_ids: torch.Tensor,
+++    sampling_metadata: SamplingMetadata,
+++    ) -> torch.Tensor:
+++        """
+++        Guided decoding during reasoner thinking compression and repetition detection
+++
+++        Args:
+++            logits: original logits
+++            sampling_metadata: sampling config and sequence data
+++
+++        Output:
+++            logits: modified logits with only selected tokens with valid prob
+++        """
+++        # If guided decoding for thinking compression is not enabled, skip now
+++        if self.enable_early_stop is False:
+++            return token_ids
+++
+++        # Send the current sequence status to generation monitor
+++        # Only repetition detection and verifier based think compression rely on the additional monitor
+++        if ENV.REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION or ENV.REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION:
+++            self.think_compressor.get_thinking_status(sampling_metadata)
+++
+++        # Update logits for guided decoding as required
+++        if self.enable_early_stop:
+++            return self.think_compressor.update_sampled_token_ids(token_ids, sampling_metadata.seq_data)
+++
+++        return token_ids
++\ No newline at end of file
++diff --git a/vllm/v1/worker/gpu_input_batch.py b/vllm/v1/worker/gpu_input_batch.py
++index 7628272ee..36c56d807 100644
++--- a/vllm/v1/worker/gpu_input_batch.py
+++++ b/vllm/v1/worker/gpu_input_batch.py
++@@ -15,6 +15,9 @@ from vllm.v1.outputs import LogprobsTensors
++ from vllm.v1.sample.metadata import SamplingMetadata
++ from vllm.v1.utils import copy_slice
++ from vllm.v1.worker.block_table import MultiGroupBlockTable
+++from omni.accelerators.reasoning_compression.config import ENV
+++import array
+++from vllm.sequence import SequenceData
++ 
++ _SAMPLING_EPS = 1e-5
++ 
++@@ -224,6 +227,12 @@ class InputBatch:
++ 
++         # This is updated each time the batch constituents change.
++         self.sampling_metadata = self._make_sampling_metadata()
+++        
+++        # save req_id to sequence data
+++        self.sequence_data: dict[str, SequenceData] = {}
+++        
+++        # patch for thinking budget control for each request. req_index -> thinking_budget
+++        self.thinking_budget: dict[int, int] = {}
++ 
++     @property
++     def req_ids(self) -> list[str]:
++@@ -307,6 +316,13 @@ class InputBatch:
++         if sampling_params.min_tokens:
++             self.min_tokens[req_index] = (sampling_params.min_tokens,
++                                           sampling_params.all_stop_token_ids)
+++            
+++        # patch for thinking budget control for each request
+++        if sampling_params.extra_args and "thinking_budget" in sampling_params.extra_args and\
+++            sampling_params.extra_args["thinking_budget"] > 0:
+++            self.thinking_budget[req_index] = sampling_params.extra_args["thinking_budget"]
+++        else:
+++            self.thinking_budget[req_index] = None
++ 
++         # NOTE(woosuk): self.generators should not include the requests that
++         # do not have their own generator.
++@@ -378,6 +394,7 @@ class InputBatch:
++         self.num_logprobs.pop(req_id, None)
++         self.num_prompt_logprobs.pop(req_id, None)
++         self.in_progress_prompt_logprobs_cpu.pop(req_id, None)
+++        self.thinking_budget.pop(req_index, None)
++ 
++         # LoRA
++         lora_id = self.request_lora_mapping[req_index]
++@@ -428,6 +445,9 @@ class InputBatch:
++             self.repetition_penalties_cpu[i2], self.repetition_penalties_cpu[i1]
++         self.min_p_cpu[i1], self.min_p_cpu[i2] =\
++             self.min_p_cpu[i2], self.min_p_cpu[i1]
+++            
+++            
+++        swap_dict_values(self.thinking_budget, i1, i2)
++ 
++         # NOTE: the following is unsafe
++         # self.token_ids_cpu[i1, ...], self.token_ids_cpu[i2, ...], =\
++@@ -507,6 +527,11 @@ class InputBatch:
++             self.repetition_penalties_cpu[
++                 empty_index] = self.repetition_penalties_cpu[last_req_index]
++             self.min_p_cpu[empty_index] = self.min_p_cpu[last_req_index]
+++            
+++            thinking_budget = self.thinking_budget.pop(last_req_index, None)
+++            if thinking_budget is not None:
+++                self.thinking_budget[empty_index] = thinking_budget
+++                
++             generator = self.generators.pop(last_req_index, None)
++             if generator is not None:
++                 self.generators[empty_index] = generator
++@@ -577,6 +602,8 @@ class InputBatch:
++             copy_slice(self.allowed_token_ids_mask_cpu_tensor,
++                        self.allowed_token_ids_mask, num_reqs)
++             allowed_token_ids_mask = self.allowed_token_ids_mask[:num_reqs]
+++            
+++        all_seq_data = self._handle_early_think_stopping(num_reqs)
++ 
++         return SamplingMetadata(
++             temperature=temperature,
++@@ -597,8 +624,32 @@ class InputBatch:
++             logit_bias=self.logit_bias[:num_reqs],
++             allowed_token_ids_mask=allowed_token_ids_mask,
++             bad_words_token_ids=self.bad_words_token_ids,
+++            seq_data=all_seq_data,
++         )
++-
+++        
+++    def _handle_early_think_stopping(self, num_reqs):
+++        all_seq_data = [None] * num_reqs
+++        if ENV.REASONER_EARLY_THINK_STOPPING_ENABLED == 1:
+++            if num_reqs > 0:
+++                max_prompt_len = self.num_prompt_tokens[: self.num_reqs].max()
+++                prompt_token_ids_list = self.token_ids_cpu[:num_reqs, :max_prompt_len].tolist()
+++
+++                for req_id, index in self.req_id_to_index.items():
+++                    seq_data = self.sequence_data.get(req_id, None)
+++                    if seq_data is None:
+++                        seq_data = SequenceData(
+++                            _prompt_token_ids=array.array(
+++                                "l",
+++                                prompt_token_ids_list[index][: self.num_prompt_tokens[index]],
+++                            ),
+++                            seq_id=req_id,
+++                            thinking_budget=self.thinking_budget[index]
+++                        )
+++                        self.sequence_data[req_id] = seq_data
+++
+++                    seq_data._output_token_ids = array.array("l", self.req_output_token_ids[index])
+++                    all_seq_data[index] = seq_data
+++        return all_seq_data
++     def _make_prompt_token_ids_tensor(self) -> torch.Tensor:
++         max_prompt_len = self.num_prompt_tokens[:self.num_reqs].max()
++         prompt_token_ids_cpu_tensor = torch.empty(
+diff --git a/omni/adaptors/vllm/sample/sampler.py b/omni/adaptors/vllm/sample/sampler.py
+index c83cbbd2..ec74e235 100644
+--- a/omni/adaptors/vllm/sample/sampler.py
++++ b/omni/adaptors/vllm/sample/sampler.py
+@@ -133,6 +133,7 @@ class AscendSamplerV1(SamplerV1):
+         top_p = None if sampling_metadata.top_p is None else sampling_metadata.top_p.repeat_interleave(**repeat_parameters)
+         top_k = None if sampling_metadata.top_k is None else sampling_metadata.top_k.repeat_interleave(**repeat_parameters)
+         min_p = None if sampling_metadata.min_p is None else sampling_metadata.min_p.repeat_interleave(**repeat_parameters)
++        seq_data = None if sampling_metadata.seq_data is None else sampling_metadata.seq_data
+         allowed_token_ids_mask = None if sampling_metadata.allowed_token_ids_mask is None \
+             else sampling_metadata.allowed_token_ids_mask.repeat_interleave(**repeat_parameters)
+ 
+@@ -155,6 +156,7 @@ class AscendSamplerV1(SamplerV1):
+             logit_bias=sampling_metadata.logit_bias,
+             allowed_token_ids_mask=allowed_token_ids_mask,
+             bad_words_token_ids=sampling_metadata.bad_words_token_ids,
++            seq_data=seq_data
+         )
+ 
+     # TODO apply min p on logits directly
+diff --git a/omni/adaptors/vllm/worker/npu_model_runner.py b/omni/adaptors/vllm/worker/npu_model_runner.py
+index c9876328..0cda9a4d 100644
+--- a/omni/adaptors/vllm/worker/npu_model_runner.py
++++ b/omni/adaptors/vllm/worker/npu_model_runner.py
+@@ -55,6 +55,10 @@ from omni.adaptors.vllm.platform import NPUPlatform
+ from omni.adaptors.vllm.spec_decode.post_drafter import PostDrafter
+ from omni.adaptors.vllm.worker.cache_engine import CacheEngine
+ from omni.adaptors.vllm.utils import get_attr_by_names
++from omni.accelerators.reasoning_compression.apply import init_think_compressor_env
++from omni.accelerators.reasoning_compression.config import ENV
++
++init_think_compressor_env()
+ 
+ if TYPE_CHECKING:
+     import xgrammar as xgr  # type: ignore[import-untyped]
+@@ -980,6 +984,8 @@ class NPUModelRunner(GPUModelRunner):
+ 
+             # Get the valid generated tokens.
+             sampled_token_ids = sampler_output.sampled_token_ids
++            if self.use_spec_decode:
++                sampled_token_ids = self.sampler.update_sampled_token_ids(sampled_token_ids, sampling_metadata)
+             sampled_token_ids_list.append(sampled_token_ids)
+             sampled_tokens = sampled_token_ids
+ 
+@@ -1033,6 +1039,12 @@ class NPUModelRunner(GPUModelRunner):
+         logger.info(f" ***** execute model cost:{cost:.6f}="
+                     f"{cost_upd_states:.6f}+{cost_proc_reqs:.6f}+{cost_logits:.6f}+{cost_bitmask:.6f}"
+                     f"+{cost_disc:.6f}+{cost_sampler:.6f}+{cost_drafter:.6f}+{cost_device_output:.6f}+{cost_output:.6f}")
++        
++        # Support thinking compression by updating the current sampled token ids and length status
++        if ENV.REASONER_EARLY_THINK_STOPPING_ENABLED == 1:
++            for index, cur_sampled_token_ids in enumerate(cached_sampled_token_ids):
++                sampling_metadata.seq_data[index]._output_token_ids.extend(cur_sampled_token_ids)
++                sampling_metadata.seq_data[index].cur_seq_length += len(cur_sampled_token_ids)
+ 
+         return ModelRunnerOutput(
+             req_ids=self.input_batch.req_ids,
+diff --git a/tools/scripts/apiserverlog/server_0.log b/tools/scripts/apiserverlog/server_0.log
+index c5c4da02..90e5ac86 100644
+--- a/tools/scripts/apiserverlog/server_0.log
++++ b/tools/scripts/apiserverlog/server_0.log
+@@ -44,44 +44,44 @@ INFO 06-13 18:12:09 [api_server.py:1289] vLLM API server version 0.9.1.dev7+gef8
+ INFO 06-13 18:12:10 [config.py:1899] Disabled the custom all-reduce kernel because it is not supported on current platform.
+ INFO 06-13 18:12:10 [cli_args.py:297] non-default args: {'port': 9090, 'trust_remote_code': True, 'max_model_len': 16384, 'enforce_eager': True, 'served_model_name': ['deepseek'], 'data_parallel_size_local': 1, 'data_parallel_address': '7.150.8.141', 'data_parallel_rpc_port': 8080, 'enable_expert_parallel': True, 'block_size': 128}
+ INFO 06-13 18:12:10 [config.py:214] Replacing legacy 'type' key with 'rope_type'
+-ERROR 06-13 18:12:20 [registry.py:361] Error in inspecting model architecture 'DeepseekV2ForCausalLM'
+-ERROR 06-13 18:12:20 [registry.py:361] Traceback (most recent call last):
+-ERROR 06-13 18:12:20 [registry.py:361]   File "/home/lc/omni_infer/infer_engines/vllm/vllm/model_executor/models/registry.py", line 592, in _run_in_subprocess
+-ERROR 06-13 18:12:20 [registry.py:361]     returned.check_returncode()
+-ERROR 06-13 18:12:20 [registry.py:361]   File "/home/ma-user/anaconda3/envs/py311/lib/python3.11/subprocess.py", line 501, in check_returncode
+-ERROR 06-13 18:12:20 [registry.py:361]     raise CalledProcessError(self.returncode, self.args, self.stdout,
+-ERROR 06-13 18:12:20 [registry.py:361] subprocess.CalledProcessError: Command '['/home/ma-user/anaconda3/envs/py311/bin/python', '-m', 'viztracer', '--quiet', '--quiet', '--ignore_frozen', '--tracer_entries', '9999999', '--log_async', '--subprocess_child', '--dump_raw', '--subprocess_child', '--dump_raw', '-o', '/tmp/tmpbxytxvpv/result.json', '-m', 'vllm.model_executor.models.registry', '--']' returned non-zero exit status 1.
+-ERROR 06-13 18:12:20 [registry.py:361] 
+-ERROR 06-13 18:12:20 [registry.py:361] The above exception was the direct cause of the following exception:
+-ERROR 06-13 18:12:20 [registry.py:361] 
+-ERROR 06-13 18:12:20 [registry.py:361] Traceback (most recent call last):
+-ERROR 06-13 18:12:20 [registry.py:361]   File "/home/lc/omni_infer/infer_engines/vllm/vllm/model_executor/models/registry.py", line 359, in _try_inspect_model_cls
+-ERROR 06-13 18:12:20 [registry.py:361]     return model.inspect_model_cls()
+-ERROR 06-13 18:12:20 [registry.py:361]            ^^^^^^^^^^^^^^^^^^^^^^^^^
+-ERROR 06-13 18:12:20 [registry.py:361]   File "/home/lc/omni_infer/infer_engines/vllm/vllm/model_executor/models/registry.py", line 330, in inspect_model_cls
+-ERROR 06-13 18:12:20 [registry.py:361]     return _run_in_subprocess(
+-ERROR 06-13 18:12:20 [registry.py:361]            ^^^^^^^^^^^^^^^^^^^
+-ERROR 06-13 18:12:20 [registry.py:361]   File "/home/lc/omni_infer/infer_engines/vllm/vllm/model_executor/models/registry.py", line 595, in _run_in_subprocess
+-ERROR 06-13 18:12:20 [registry.py:361]     raise RuntimeError(f"Error raised in subprocess:\n"
+-ERROR 06-13 18:12:20 [registry.py:361] RuntimeError: Error raised in subprocess:
+-ERROR 06-13 18:12:20 [registry.py:361] <frozen runpy>:128: RuntimeWarning: 'vllm.model_executor.models.registry' found in sys.modules after import of package 'vllm.model_executor.models', but prior to execution of 'vllm.model_executor.models.registry'; this may result in unpredictable behaviour
+-ERROR 06-13 18:12:20 [registry.py:361] Traceback (most recent call last):
+-ERROR 06-13 18:12:20 [registry.py:361]   File "<frozen runpy>", line 198, in _run_module_as_main
+-ERROR 06-13 18:12:20 [registry.py:361]   File "<frozen runpy>", line 88, in _run_code
+-ERROR 06-13 18:12:20 [registry.py:361]   File "/home/ma-user/anaconda3/envs/py311/lib/python3.11/site-packages/viztracer/__main__.py", line 8, in <module>
+-ERROR 06-13 18:12:20 [registry.py:361]     main()
+-ERROR 06-13 18:12:20 [registry.py:361]   File "/home/ma-user/anaconda3/envs/py311/lib/python3.11/site-packages/viztracer/main.py", line 698, in main
+-ERROR 06-13 18:12:20 [registry.py:361]     success, err_msg = ui.run()
+-ERROR 06-13 18:12:20 [registry.py:361]                        ^^^^^^^^
+-ERROR 06-13 18:12:20 [registry.py:361]   File "/home/ma-user/anaconda3/envs/py311/lib/python3.11/site-packages/viztracer/main.py", line 330, in run
+-ERROR 06-13 18:12:20 [registry.py:361]     return self.run_module()
+-ERROR 06-13 18:12:20 [registry.py:361]            ^^^^^^^^^^^^^^^^^
+-ERROR 06-13 18:12:20 [registry.py:361]   File "/home/ma-user/anaconda3/envs/py311/lib/python3.11/site-packages/viztracer/main.py", line 413, in run_module
+-ERROR 06-13 18:12:20 [registry.py:361]     return self.run_code(code, global_dict)
+-ERROR 06-13 18:12:20 [registry.py:361]            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+-ERROR 06-13 18:12:20 [registry.py:361]   File "/home/ma-user/anaconda3/envs/py311/lib/python3.11/site-packages/viztracer/main.py", line 384, in run_code
+-ERROR 06-13 18:12:20 [registry.py:361]     exec(code, global_dict)
+-ERROR 06-13 18:12:20 [registry.py:361] RuntimeError: VizTracer: Unexpected type. Might be an event mismatch.
++ERROR 06-13 18:12:20 [registry.py:361] Error in inspecting model architecture 'DeepseekV2ForCausalLM'
++ERROR 06-13 18:12:20 [registry.py:361] Traceback (most recent call last):
++ERROR 06-13 18:12:20 [registry.py:361]   File "/home/lc/omni_infer/infer_engines/vllm/vllm/model_executor/models/registry.py", line 592, in _run_in_subprocess
++ERROR 06-13 18:12:20 [registry.py:361]     returned.check_returncode()
++ERROR 06-13 18:12:20 [registry.py:361]   File "/home/ma-user/anaconda3/envs/py311/lib/python3.11/subprocess.py", line 501, in check_returncode
++ERROR 06-13 18:12:20 [registry.py:361]     raise CalledProcessError(self.returncode, self.args, self.stdout,
++ERROR 06-13 18:12:20 [registry.py:361] subprocess.CalledProcessError: Command '['/home/ma-user/anaconda3/envs/py311/bin/python', '-m', 'viztracer', '--quiet', '--quiet', '--ignore_frozen', '--tracer_entries', '9999999', '--log_async', '--subprocess_child', '--dump_raw', '--subprocess_child', '--dump_raw', '-o', '/tmp/tmpbxytxvpv/result.json', '-m', 'vllm.model_executor.models.registry', '--']' returned non-zero exit status 1.
++ERROR 06-13 18:12:20 [registry.py:361] 
++ERROR 06-13 18:12:20 [registry.py:361] The above exception was the direct cause of the following exception:
++ERROR 06-13 18:12:20 [registry.py:361] 
++ERROR 06-13 18:12:20 [registry.py:361] Traceback (most recent call last):
++ERROR 06-13 18:12:20 [registry.py:361]   File "/home/lc/omni_infer/infer_engines/vllm/vllm/model_executor/models/registry.py", line 359, in _try_inspect_model_cls
++ERROR 06-13 18:12:20 [registry.py:361]     return model.inspect_model_cls()
++ERROR 06-13 18:12:20 [registry.py:361]            ^^^^^^^^^^^^^^^^^^^^^^^^^
++ERROR 06-13 18:12:20 [registry.py:361]   File "/home/lc/omni_infer/infer_engines/vllm/vllm/model_executor/models/registry.py", line 330, in inspect_model_cls
++ERROR 06-13 18:12:20 [registry.py:361]     return _run_in_subprocess(
++ERROR 06-13 18:12:20 [registry.py:361]            ^^^^^^^^^^^^^^^^^^^
++ERROR 06-13 18:12:20 [registry.py:361]   File "/home/lc/omni_infer/infer_engines/vllm/vllm/model_executor/models/registry.py", line 595, in _run_in_subprocess
++ERROR 06-13 18:12:20 [registry.py:361]     raise RuntimeError(f"Error raised in subprocess:\n"
++ERROR 06-13 18:12:20 [registry.py:361] RuntimeError: Error raised in subprocess:
++ERROR 06-13 18:12:20 [registry.py:361] <frozen runpy>:128: RuntimeWarning: 'vllm.model_executor.models.registry' found in sys.modules after import of package 'vllm.model_executor.models', but prior to execution of 'vllm.model_executor.models.registry'; this may result in unpredictable behaviour
++ERROR 06-13 18:12:20 [registry.py:361] Traceback (most recent call last):
++ERROR 06-13 18:12:20 [registry.py:361]   File "<frozen runpy>", line 198, in _run_module_as_main
++ERROR 06-13 18:12:20 [registry.py:361]   File "<frozen runpy>", line 88, in _run_code
++ERROR 06-13 18:12:20 [registry.py:361]   File "/home/ma-user/anaconda3/envs/py311/lib/python3.11/site-packages/viztracer/__main__.py", line 8, in <module>
++ERROR 06-13 18:12:20 [registry.py:361]     main()
++ERROR 06-13 18:12:20 [registry.py:361]   File "/home/ma-user/anaconda3/envs/py311/lib/python3.11/site-packages/viztracer/main.py", line 698, in main
++ERROR 06-13 18:12:20 [registry.py:361]     success, err_msg = ui.run()
++ERROR 06-13 18:12:20 [registry.py:361]                        ^^^^^^^^
++ERROR 06-13 18:12:20 [registry.py:361]   File "/home/ma-user/anaconda3/envs/py311/lib/python3.11/site-packages/viztracer/main.py", line 330, in run
++ERROR 06-13 18:12:20 [registry.py:361]     return self.run_module()
++ERROR 06-13 18:12:20 [registry.py:361]            ^^^^^^^^^^^^^^^^^
++ERROR 06-13 18:12:20 [registry.py:361]   File "/home/ma-user/anaconda3/envs/py311/lib/python3.11/site-packages/viztracer/main.py", line 413, in run_module
++ERROR 06-13 18:12:20 [registry.py:361]     return self.run_code(code, global_dict)
++ERROR 06-13 18:12:20 [registry.py:361]            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
++ERROR 06-13 18:12:20 [registry.py:361]   File "/home/ma-user/anaconda3/envs/py311/lib/python3.11/site-packages/viztracer/main.py", line 384, in run_code
++ERROR 06-13 18:12:20 [registry.py:361]     exec(code, global_dict)
++ERROR 06-13 18:12:20 [registry.py:361] RuntimeError: VizTracer: Unexpected type. Might be an event mismatch.
+ ERROR 06-13 18:12:20 [registry.py:361] 
+ Traceback (most recent call last):
+   File "<frozen runpy>", line 198, in _run_module_as_main
