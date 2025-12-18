@@ -32,21 +32,15 @@ warn() {
   echo -e "${YELLOW}[WARN] $1${NC}"
 }
 
-echo "=========================================="
 echo "  Kubernetes Preflight Check (v2.1 Final) "
-echo "=========================================="
 
-#--------------------------------------------------
 # CPU & 内存
-#--------------------------------------------------
 echo ">>> Checking CPU & Memory..."
 lscpu | egrep 'Model name|CPU\(s\)'
 free -h
 ok "CPU & Memory detected"
 
-#--------------------------------------------------
 # 磁盘空间检查（>=15% 或 >=20G）
-#--------------------------------------------------
 echo ">>> Checking Disk Space..."
 
 check_disk() {
@@ -73,9 +67,7 @@ check_disk /run
 check_disk /var/lib/containerd
 check_disk /var/lib/kubelet
 
-#--------------------------------------------------
 # 自动补全 /etc/hosts
-#--------------------------------------------------
 echo ">>> Checking /etc/hosts..."
 
 NODE_IP=$(ip route get 1 | awk '{print $7}')
@@ -88,16 +80,12 @@ else
   ok "/etc/hosts already contains node mapping"
 fi
 
-#--------------------------------------------------
 # OS 信息
-#--------------------------------------------------
 echo ">>> OS Information:"
 cat /etc/os-release | head -5
 ok "OS detected"
 
-#--------------------------------------------------
 # MAC & product_uuid 校验
-#--------------------------------------------------
 echo ">>> Checking MAC & Product UUID..."
 
 ip link | grep link/ether || warn "No MAC address detected by ip link"
@@ -111,9 +99,7 @@ else
   ok "product_uuid detected: $UUID"
 fi
 
-#--------------------------------------------------
 # Swap 检查（必须关闭）
-#--------------------------------------------------
 echo ">>> Checking Swap..."
 
 SWAP_STATUS=$(swapon --show)
@@ -124,9 +110,7 @@ else
   ok "Swap is disabled"
 fi
 
-#--------------------------------------------------
 # containerd 状态检查
-#--------------------------------------------------
 echo ">>> Checking containerd..."
 
 if ! systemctl is-active --quiet containerd; then
@@ -135,9 +119,7 @@ else
   ok "containerd is running"
 fi
 
-#--------------------------------------------------
 # kube-apiserver 端口 6443 占用检查（必须为空）
-#--------------------------------------------------
 echo ">>> Checking kube-apiserver port 6443..."
 
 PORT_CHECK=$(ss -lntp | grep 6443 || echo "no-listen")
@@ -149,12 +131,8 @@ else
   ok "Port 6443 is free (no-listen)"
 fi
 
-#--------------------------------------------------
 # 最终放行
-#--------------------------------------------------
-echo "=========================================="
 echo -e "${GREEN} ALL PREFLIGHT CHECKS PASSED — SAFE TO DEPLOY K8S ${NC}"
-echo "=========================================="
 
 ### 二、关闭 SELinux 并调整内核参数
 setenforce 0 2>/dev/null || true
