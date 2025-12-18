@@ -41,10 +41,9 @@ if TYPE_CHECKING:
 
 @contextlib.contextmanager
 def set_temporary_value(obj, attr_name, temp_value):
-    # 检查是否是字典类型
     is_dict = isinstance(obj, dict)
 
-    # 保存原始值和存在状态
+    # Save the original value and its existence status
     if is_dict:
         existed = attr_name in obj
         original_value = obj[attr_name] if existed else None
@@ -53,21 +52,22 @@ def set_temporary_value(obj, attr_name, temp_value):
         original_value = getattr(obj, attr_name) if existed else None
 
     try:
-        # 设置新值
+        # Set the temporary value
         if is_dict:
             obj[attr_name] = temp_value
         else:
             setattr(obj, attr_name, temp_value)
         yield
     finally:
-        # 恢复原始状态
+        # Restore the original state
         if existed:
             if is_dict:
                 obj[attr_name] = original_value
             else:
                 setattr(obj, attr_name, original_value)
         else:
-            # 如果原始不存在，则删除添加的属性/键
+            # If the attribute/key didn't exist originally,
+            # remove the temporary addition
             if is_dict:
                 if attr_name in obj:
                     del obj[attr_name]
