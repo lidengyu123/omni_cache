@@ -50,7 +50,7 @@ index 257234430..3ed7dc664 100644
 +    num_step: Optional[int] = 1
 \ No newline at end of file
 diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
-index 4c6b3eea0..5d297ff1a 100644
+index 4c6b3eea0..de13ef0f8 100644
 --- a/vllm/v1/core/sched/scheduler.py
 +++ b/vllm/v1/core/sched/scheduler.py
 @@ -21,7 +21,7 @@ from vllm.v1.core.kv_cache_manager import KVCacheBlocks, KVCacheManager
@@ -138,13 +138,22 @@ index 4c6b3eea0..5d297ff1a 100644
 -                    del new_token_ids[num_new:]  # Trim new tokens if needed.
 -                    break
 +
-+            stopped, num_new = add_token_and_check_stop(new_token_ids, request, self.max_model_len - (1 + self.num_spec_tokens) * num_steps + 1 if (self.vllm_config.kv_transfer_config is not None and self.vllm_config.kv_transfer_config.kv_role == "kv_consumer") else self.max_model_len)
++            stopped, num_new = add_token_and_check_stop(new_token_ids, request, self.max_model_len)
 +            if stopped:
 +                kv_transfer_params = self._free_request(request)
 +                del new_token_ids[num_new:]  # Trim new tokens if needed.
  
              # Extract sample logprobs if needed.
              if request.sampling_params.logprobs is not None and logprobs:
+@@ -890,7 +900,7 @@ class Scheduler(SchedulerInterface):
+ 
+     def _free_blocks(self, request: Request):
+         assert request.is_finished()
+-        assert request.request_id not in self._cached_reqs_data
++
+         self.kv_cache_manager.free(request)
+         self.kv_cache_manager.free_block_hashes(request)
+         del self.requests[request.request_id]
 @@ -929,7 +939,7 @@ class Scheduler(SchedulerInterface):
          if not self.log_stats:
              return None
@@ -156,7 +165,7 @@ index 4c6b3eea0..5d297ff1a 100644
              num_accepted_tokens=num_accepted_tokens)
 
 diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
-index 740ba60fe..75b284f03 100644
+index 740ba60fe..80b17d0d2 100644
 --- a/vllm/v1/engine/core.py
 +++ b/vllm/v1/engine/core.py
 @@ -38,6 +38,7 @@ from vllm.v1.request import Request, RequestStatus
@@ -178,8 +187,8 @@ index 740ba60fe..75b284f03 100644
 +            self.async_schedule = additional_config.get(
 +                    "async_schedule", False)
 +
-+            if additional_config.get("multi_step", 1):
-+                self.step_num = additional_config.get("multi_step", 1)
++            if additional_config.get("multi_step", False):
++                self.step_num = 4
  
          self.scheduler: SchedulerInterface = Scheduler(
              vllm_config=vllm_config,
@@ -275,17 +284,17 @@ index 740ba60fe..75b284f03 100644
 +            for each_cached_req in self.cur_batch.scheduled_cached_reqs:
 +                if each_cached_req.req_id in output.req_ids:
 +                    req_idx = output.req_id_to_index[each_cached_req.req_id]
-+                    new_tokens = output.sampled_token_ids[-1][req_idx]
++                    new_tokens = output.sampled_token_ids[req_idx]
 +                    spec_tokens = None
 +                    len_spec_tokens = 0
-+                    if output.spec_token_ids is not None and output.spec_token_ids[-1] is not None:
-+                        spec_tokens = output.spec_token_ids[-1][req_idx]
++                    if output.spec_token_ids is not None:
++                        spec_tokens = output.spec_token_ids[req_idx]
 +                        len_spec_tokens = len(spec_tokens)
 +                    if len(each_cached_req.new_token_ids) != self.cur_batch.num_scheduled_tokens[each_cached_req.req_id]:
 +                        self.cur_batch.total_num_scheduled_tokens = self.cur_batch.total_num_scheduled_tokens - self.cur_batch.num_scheduled_tokens[each_cached_req.req_id] + len(new_tokens[-1:]) + len_spec_tokens
 +                        self.cur_batch.num_scheduled_tokens[each_cached_req.req_id] = len(new_tokens[-1:]) + len_spec_tokens
 +                        each_cached_req.new_token_ids = new_tokens[-1:]
-+                        actual_computed_tokens = len(output.sampled_token_ids[0][req_idx])
++                        actual_computed_tokens = len(output.sampled_token_ids[req_idx])
 +                        each_cached_req.num_computed_tokens =  \
 +                            each_cached_req.num_computed_tokens + actual_computed_tokens \
 +                            - self.last_batch.num_scheduled_tokens[each_cached_req.req_id] * self.step_num
