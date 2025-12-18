@@ -18,7 +18,6 @@
 # limitations under the License.
 #
 
-from __future__ import annotations
 import torch
 import torch_npu
 import torch.nn as nn
@@ -35,8 +34,6 @@ from omni.adaptors.vllm.forward_context import set_forward_context
 from omni.layers.sampler import random_choice
 from omni.layers.attention.backend.attention import AscendAttentionState
 from omni.models.config_loader.loader import model_extra_config
-if TYPE_CHECKING:
-    from omni.adaptors.vllm.worker.npu_model_runner import NPUModelRunner
 
 def mark_static_for_graph_default(
         input_ids,
@@ -56,12 +53,12 @@ class PostDrafter(EagleProposer):
         self,
         vllm_config: VllmConfig,
         device: torch.device,
-        runner: NPUModelRunner,
+        runner: "NPUModelRunner",
     ) -> None:
         super().__init__(vllm_config, device, runner)
         self.drafter_list = []
         self.method = self.vllm_config.speculative_config.method
-        self.enable_adaptive = self.speculative_config.enable_adaptive
+        self.enable_adaptive = self.vllm_config.speculative_config.enable_adaptive
         self.mark_static = False
         self.rejection_sampler = runner.rejection_sampler
         self.use_rejection_sampler = runner.use_rejection_sampler
