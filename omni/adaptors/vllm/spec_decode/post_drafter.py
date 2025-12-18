@@ -53,7 +53,7 @@ class PostDrafter(EagleProposer):
         self,
         vllm_config: VllmConfig,
         device: torch.device,
-        runner: "NPUModelRunner",
+        runner,
     ) -> None:
         super().__init__(vllm_config, device, runner)
         self.drafter_list = []

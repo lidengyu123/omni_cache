@@ -37,7 +37,7 @@ class SimpleValidator(RejectionSamplerV1):
         self,
         vllm_config: VllmConfig,
         device: torch.device,
-        runner: "NPUModelRunner",
+        runner,
         *args, **kwargs
     ) -> None:
         super().__init__(*args, **kwargs)
@@ -130,7 +130,7 @@ class SparseRejectionSamplerValidator(RejectionSamplerV1):
         self,
         vllm_config: VllmConfig,
         device: torch.device,
-        runner: "NPUModelRunner",
+        runner,
         *args, **kwargs
     ) -> None:
         super().__init__(*args, **kwargs)
