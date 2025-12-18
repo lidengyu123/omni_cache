@@ -23,10 +23,10 @@ from typing import List, Optional
 import torch
 import torch.nn as nn
 from transformers import PretrainedConfig
-
+from vllm.utils import supports_dynamo
 from vllm.attention.backends.abstract import AttentionMetadata
 from vllm.compilation.decorators import support_torch_compile
-from vllm.config import CacheConfig, ModelConfig, VllmConfig
+from vllm.config import CacheConfig, ModelConfig, VllmConfig, CompilationLevel
 from vllm.distributed.communication_op import tensor_model_parallel_all_gather
 from vllm.distributed.parallel_state import (
     get_dp_group,
@@ -120,6 +120,12 @@ class PanguProMoEMultiTokenPredictorLayer(PanguProMoEDecoderLayer):
             quant_config,
             prefix)
 
+        self.enable_torchair_graph_mode = (
+                    vllm_config.npu_compilation_config.level > CompilationLevel.NO_COMPILATION and supports_dynamo())
+        self.is_pd_seperate_d = vllm_config.kv_transfer_config is not None and vllm_config.kv_transfer_config.kv_role == "kv_consumer"
+        self.is_hybrid_chunked_prefill_graph_mode = self.enable_torchair_graph_mode and not self.is_pd_seperate_d and \
+            not vllm_config.additional_config.get("enable_hybrid_graph_mode", False) and vllm_config.scheduler_config.enable_chunked_prefill
+
     def forward(
         self,
         input_ids: torch.Tensor,
@@ -167,7 +173,11 @@ class PanguProMoEMultiTokenPredictorLayer(PanguProMoEDecoderLayer):
         if attn_metadata is None:
             logits = self.compute_lmhead(hidden_states[-1:, ...], None)
         else:
-            logits = self.compute_lmhead(hidden_states, selected_indices)
+            # when use ChunkedPrefill, selected_indices can cause GE graph recompilation, temporarily set to None
+            if self.is_hybrid_chunked_prefill_graph_mode:
+                logits = self.compute_lmhead(hidden_states, None)
+            else:
+                logits = self.compute_lmhead(hidden_states, selected_indices)
 
         return logits, hidden_states
 
@@ -244,6 +254,12 @@ class PanguProMoEMTP(nn.Module):
             vllm_config=vllm_config,
             prefix=maybe_prefix(prefix, "model"))
         self.n_predictor = self.config.num_mtp_layers
+
+        self.enable_torchair_graph_mode = (
+                    vllm_config.npu_compilation_config.level > CompilationLevel.NO_COMPILATION and supports_dynamo())
+        self.is_pd_seperate_d = vllm_config.kv_transfer_config is not None and vllm_config.kv_transfer_config.kv_role == "kv_consumer"
+        self.is_hybrid_chunked_prefill_graph_mode = self.enable_torchair_graph_mode and not self.is_pd_seperate_d and \
+            not vllm_config.additional_config.get("enable_hybrid_graph_mode", False) and vllm_config.scheduler_config.enable_chunked_prefill
 
     def set_share_weight(self, target_model):
         self.model.set_share_weight(target_model)
@@ -440,5 +456,6 @@ class PanguProMoEMTP(nn.Module):
             return True
         if isinstance(attn_metadata, dict):
             attn_metadata = attn_metadata[next(iter(attn_metadata))]
-
+        if self.is_hybrid_chunked_prefill_graph_mode and attn_metadata.attn_state == AscendAttentionState.ChunkedPrefill:
+            return False
         return attn_metadata.attn_state != AscendAttentionState.DecodeOnly
