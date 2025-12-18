@@ -25,8 +25,12 @@ kuberinfer:
 modelarts-infers-operator-*-aarch64-*.tar
 modelarts-infers-operator-*-*.tgz
 
-Volcano:
+Volcano: 
+vc-webhook-manager-v1.12.2.tar
+vc-scheduler-v1.12.2.tar
+vc-controller-manager-v1.12.2.tar
 
+Device_Plugin:
 
 
 完成了部署主节点单节点集群，如果需要清除相应的安装文件，从安装步骤的倒序依次运行uninstall脚本
