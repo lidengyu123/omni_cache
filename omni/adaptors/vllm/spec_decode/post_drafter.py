@@ -21,7 +21,7 @@
 import torch
 import torch_npu
 import torch.nn as nn
-from typing import Optional, List, Dict, TYPE_CHECKING
+from typing import Optional, List, Dict
 
 from vllm.attention.layer import Attention
 from vllm.config import VllmConfig, get_layers_from_vllm_config

@@ -20,7 +20,7 @@
 
 import torch
 import torch_npu
-from typing import Any, TYPE_CHECKING
+from typing import Any
 
 from vllm.config import VllmConfig
 from vllm.v1.outputs import SamplerOutput
