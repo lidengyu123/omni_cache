@@ -123,21 +123,15 @@ echo "[OK] TLS secret for admission created or updated successfully."
 
 echo "Step 5: Cleaning up init Job & forcing restart of Volcano core Pods..."
 
-# 删掉 admission 的 init Job（已经不再需要自动生成 secret）
+# 删掉 admission 的 init Job
 kubectl delete job volcano-admission-init -n volcano-system
 
 # 确保 init Job 相关 Pod 全部清掉
 kubectl delete pod -n volcano-system -l job-name=volcano-admission-init --force --grace-period=0
 
 # 重建 admission / scheduler / controllers 的 Pod，让它们用本地镜像 + 新 secret
-
-# admission
 kubectl delete pod -n volcano-system -l app=volcano-admission --force --grace-period=0
-
-# controllers
 kubectl delete pod -n volcano-system -l app=volcano-controllers --force --grace-period=0
-
-# scheduler
 kubectl delete pod -n volcano-system -l app=volcano-scheduler --force --grace-period=0
 
 echo "Volcano core Pods restarted successfully."
@@ -148,13 +142,7 @@ echo "Volcano core Pods restarted successfully."
 
 echo "Step 6: Verifying Pods status..."
 
-# 等待 Pod 重启
 sleep 15
 
 kubectl get pods -n volcano-system
-# 目标状态类似：
-# volcano-admission-xxxxxx       1/1   Running
-# volcano-controllers-xxxxxx     1/1   Running
-# volcano-scheduler-xxxxxx       1/1   Running
-
 echo "Deployment complete! Volcano core components should be running."
