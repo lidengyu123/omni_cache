@@ -5,7 +5,7 @@ set -e
 WORK_DIR=$(pwd)
 
 # 定义 Helm 版本和架构
-HELM_VERSION=v3.15.3
+HELM_VERSION=v3.18.5
 ARCH=$(uname -m)
 
 # 判断架构类型
