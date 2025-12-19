@@ -1,15 +1,3 @@
-From 0c3b08ab3d7585440f5b45e5edf95d48fb5d846b Mon Sep 17 00:00:00 2001
-From: huangyufei <16404554+chenyue1122@user.noreply.gitee.com>
-Date: Fri, 19 Dec 2025 23:49:16 +0800
-Subject: [PATCH] Adapt deepseek_v32 tokenizer
-
----
- vllm/config.py                                |  3 ++-
- vllm/entrypoints/openai/serving_engine.py     |  8 ++++++
- vllm/transformers_utils/tokenizer.py          | 25 +++++++++++--------
- .../transformers_utils/tokenizers/__init__.py |  4 +--
- 4 files changed, 27 insertions(+), 13 deletions(-)
-
 diff --git a/vllm/config.py b/vllm/config.py
 index c14e3c0..a6e3720 100644
 --- a/vllm/config.py
@@ -149,5 +137,4 @@ index 7aac29a..6414643 100644
 +    "validate_request_params", "DeepseekV32Tokenizer",
  ]
 -- 
-2.50.1.windows.1
 
