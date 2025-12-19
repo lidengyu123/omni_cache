@@ -100,7 +100,7 @@ index fa7a208..8e085e0 100644
                                                      download_dir=download_dir,
                                                      **kwargs)
 +    elif tokenizer_mode == "deepseek_v32":
-+        tokenizer = DeepseeV32Tokenizer.from_pretrained(str(tokenizer_name),
++        tokenizer = DeepseekV32Tokenizer.from_pretrained(str(tokenizer_name),
 +                                                        *args,
 +                                                        revision=revision,
 +                                                        download_dir=download_dir,
