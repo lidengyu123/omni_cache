@@ -122,9 +122,6 @@
         PREFILL_TENSOR_PARALLEL_SIZE=$(( PREFILL_TENSOR_PARALLEL_SIZE * node_count ))
       fi
 
-      # install omni_placement
-      pip uninstall omni_placement -y
-
       cd /workspace/omniinfer/tools/scripts
       bash /workspace/omniinfer/tools/scripts/pd_run.sh \
         --local-decode-server-ip-list "$SERVER_IP_LIST" \
@@ -175,10 +172,9 @@
           [{{ key }}]={{ value }}{% if not loop.last %} {% endif %}
           {% endfor %}
       )
-      EXTRA_ARGS='--enable-expert-parallel --disable-log-requests --max-num-seqs 32 --no-enable-prefix-caching --distributed-executor-backend mp --dtype bfloat16 --no-enable-chunked-prefill'
+      EXTRA_ARGS='--enable-expert-parallel --disable-log-requests --max-num-seqs 32 --no-enable-prefix-caching --distributed-executor-backend mp --dtype bfloat16 --no-enable-chunked-prefill --compilation-config {"level": 3, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes":[32], "backend":"eager", "compile_sizes":[1,2,8]}'
       GPU_UTIL=0.92
       # ADDITIONAL_CONFIG='{"enable_omni_attn": true, "omni_attn_config": {"sink": 2, "recent": 6, "beta": 0.4}, "graph_model_compile_config": {"level":1, "use_ge_graph_cached":true},"enable_omni_placement":true,"omni_placement_config":{"pattern_path":"../../omni/accelerators/placement/patterns/base_patterns/DSV3_baseline_64_devices_58_MoE_Layers.npy","max_moe_layer_num":58,"enable_dynamic":true,"max_redundant_per_expert":10,"max_redundant_per_rank":1,"enable_rank_round_robin":true,"enable_dump":false,"dump_dir":"/home/profiling/dump_data"}}'
-      ADDITIONAL_CONFIG='{"compilation-config": {"level": 3, "cudagraph_mode": "FULL_DECODE_ONLY", "cudagraph_capture_sizes":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16], "backend":"eager", "compile_sizes":[1,2,8]}}'
       VLLM_ENABLE_MC2=1
       HCCL_OP_EXPANSION_MODE="AIV"
       export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
@@ -190,9 +186,6 @@
         export MOONCAKE_CONFIG_PATH=$MOONCAKE_CONFIG_PATH
         export LMCACHE_CONFIG_FILE=$LMCACHE_MOONCAKE_CONFIG_PATH
       fi
-      
-      # install omni_placement
-      pip uninstall omni_placement -y
       
       # python /workspace/omniinfer/tools/scripts/process_nz_config.py /usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/config/ascend910_93/aic-ascend910_93-ops-info.json
 
@@ -260,7 +253,6 @@
       if [ ${USE_OMNI_PROXY} = "1" ]; then
         # cd /workspace/omniinfer/omni/accelerators/sched/omni_proxy
         # bash build.sh --skip-extras
-        bash /workspace/omniinfer/build/build.sh -m "omni-proxy"
         cd /workspace/omniinfer/components/omni-proxy/omni_proxy/
         bash omni_proxy.sh \
           --listen-port "$PROXY_NODE_PORT" \
@@ -321,6 +313,8 @@
     kill_python_processes_cmd: |
       #!/bin/bash
 
+      ps aux | grep "VLLM" | grep -v "grep" | awk '{print $2}' | xargs kill -9
+      ps aux | grep "vllm" | grep -v "grep" | awk '{print $2}' | xargs kill -9
       ps aux | grep "python" | grep -v "grep" | awk '{print $2}' | xargs kill -9
 
     kill_nginx_processes_cmd: |

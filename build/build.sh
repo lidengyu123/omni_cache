@@ -38,13 +38,14 @@ check_git() {
 # 初始化并更新子模块
 init_submodules() {
     local base_dir="$1"
+    cd $base_dir
     log_info "---Step1：初始化子模块...---"
     for mod in "${MODULES_TO_BUILD[@]}"; do
-        if [ -e "$base_dir/components/$mod" ]; then
-            log_warn "路径 $base_dir/components/$mod 存在"
-            rm -rf $base_dir/components/$mod
+        if [ -e "components/$mod" ]; then
+            log_warn "路径 components/$mod 存在"
+            rm -rf components/$mod
         fi
-        git submodule add --force ${GIT_PATH_OF_MODULE["$mod"]} $base_dir/components/$mod
+        git submodule add --force ${GIT_PATH_OF_MODULE["$mod"]} components/$mod
     done
     git submodule init
     
