@@ -162,7 +162,7 @@ class NPUWorker(WorkerBase):
         from omni.adaptors.vllm.npu_mem_pool import NpuMemAllocator
         allocator = NpuMemAllocator.get_instance()
         allocator.wake_up(tags=tags)
-        if "kv_cache" in tags:
+        if tags is not None and "kv_cache" in tags:
             logger.info(f"re-register kv caches now")
             self.model_runner.reregister_kv_caches()
 
