@@ -56,11 +56,7 @@ from omni.adaptors.sglang.models.longcat.longcat_flash import (
 )
 
 
-
 logger = logging.getLogger(__name__)
-
-
-
 
 
 class LongcatFlashDenseDecoderLayer(nn.Module):
@@ -382,12 +378,10 @@ class LongcatFlashForCausalLMNextN(LongcatFlashForCausalLM):
             self_attn.q_a_layernorm.weight.data *= (
                 self.config.hidden_size / self.config.q_lora_rank
             ) ** 0.5
-            # print(f"self_attn.q_a_layernorm.variance_epsilon:{self_attn.q_a_layernorm.variance_epsilon}", flush=True) # 1e-05
         if self.config.mla_scale_kv_lora: # True
             self_attn.kv_a_layernorm.weight.data *= (
                 self.config.hidden_size / self.config.kv_lora_rank
             ) ** 0.5
-            # print(f"self_attn.kv_a_layernorm.variance_epsilon:{self_attn.kv_a_layernorm.variance_epsilon}", flush=True) # 1e-05
 
 
     def _weight_requant_ue8m0(self):
