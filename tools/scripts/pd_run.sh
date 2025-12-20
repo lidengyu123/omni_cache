@@ -412,15 +412,7 @@ if [[ -z "$VLLM_LOGGING_CONFIG_PATH" ]]; then
 fi
 
 if [[ -n "$PROCESS_INVALID_TOKENS" ]]; then
-    output=$(python get_max_valid_token_id.py "$MODEL_PATH")
-    exit_code=$?
-
-    if [ $exit_code -ne 0 ]; then
-        echo "[WARNING] get_max_valid_token_id.py failed."
-    else
-        eval "$output"
-        echo "MAX_VALID_TOKEN_ID: $MAX_VALID_TOKEN_ID"
-    fi
+    echo "PROCESS_INVALID_TOKENS: $PROCESS_INVALID_TOKENS"
 fi
 
 # Print current configuration
