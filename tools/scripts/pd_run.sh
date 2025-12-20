@@ -411,6 +411,18 @@ if [[ -z "$VLLM_LOGGING_CONFIG_PATH" ]]; then
     export VLLM_LOGGING_CONFIG_PATH=$SCRIPT_DIR"/logging_config_default.json"
 fi
 
+if [[ -n "$PROCESS_INVALID_TOKENS" ]]; then
+    output=$(python get_max_valid_token_id.py "$MODEL_PATH")
+    exit_code=$?
+
+    if [ $exit_code -ne 0 ]; then
+        echo "[WARNING] get_max_valid_token_id.py failed."
+    else
+        eval "$output"
+        echo "MAX_VALID_TOKEN_ID: $MAX_VALID_TOKEN_ID"
+    fi
+fi
+
 # Print current configuration
 echo "==== Current Configuration ===="
 echo "GLOBAL_RANK_TABLE_FILE_PATH: $GLOBAL_RANK_TABLE_FILE_PATH"

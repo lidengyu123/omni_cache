@@ -84,6 +84,8 @@ COUNTER = 0
 PRE_COST = 0
 COST_THRESHOLD: float = float(os.environ.get("NPU_MODEL_RUNNER_COST_THRESHOLD", "0"))
 
+MAX_VALID_TOKEN_ID = int(os.environ.get("MAX_VALID_TOKEN_ID", "0"))
+
 def _get_pad_size(num_seqs):
     tp_size = get_tensor_model_parallel_world_size()
     if model_extra_config.parall_config.attn_sp_size > 1:
@@ -265,6 +267,18 @@ class NPUModelRunner(GPUModelRunner):
         self.finished_sending = set()
         self.finished_recving = set()
         self.loading_kv_failure = set()
+
+        if MAX_VALID_TOKEN_ID:
+            vocab_size = self.model_config.get_vocab_size()
+            invalid_token_num = vocab_size - MAX_VALID_TOKEN_ID - 1
+            if invalid_token_num <= 0:
+                logger.warning(
+                    f"Logits tail masking disabled: invalid_token_start_id ({MAX_VALID_TOKEN_ID + 1}) "
+                    f">= vocab_size ({vocab_size}). No logits will be masked."
+                )
+                self.neg_inf_tail = None
+            else:
+                self.neg_inf_tail = torch.full((invalid_token_num,), float('-inf'), dtype=torch.int64, device=self.device)
 
     def _init_graph_options(self):
         from vllm.utils import supports_dynamo
@@ -1196,6 +1210,9 @@ class NPUModelRunner(GPUModelRunner):
                     logits=logits,
                     sampling_metadata=sampling_metadata,
                     req_ids = self.input_batch.req_ids)
+                
+            if MAX_VALID_TOKEN_ID and self.neg_inf_tail is not None:
+                logits[:, MAX_VALID_TOKEN_ID + 1:] = self.neg_inf_tail
 
             # Sample the next token and get logprobs if needed.
             if not self.use_spec_decode:
