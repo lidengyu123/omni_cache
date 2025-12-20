@@ -270,14 +270,13 @@ class NPUModelRunner(GPUModelRunner):
         
         if PROCESS_INVALID_TOKENS:
             model_path = self.model_config.model
-            vocab_size = self.model_config.get_vocab_size()
             tokenizer_json = os.path.join(model_path, "tokenizer.json")
-
             with open(tokenizer_json, encoding="utf-8") as f:
                 tokenizer_data = json.load(f)
             added_tokens = tokenizer_data["added_tokens"]
             self.max_valid_token_id = max(t["id"] for t in added_tokens if "id" in t)
 
+            vocab_size = self.model_config.get_vocab_size()
             invalid_token_num = vocab_size - self.max_valid_token_id - 1
             if invalid_token_num <= 0:
                 logger.warning(
