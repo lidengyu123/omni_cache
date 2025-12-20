@@ -99,7 +99,7 @@ class DeepseekV32Tokenizer(HfTokenizer):
 
     @property
     def pad_token(self) -> str:
-        return self.tokenizer.pad_token
+        raise NotImplementedError()
 
     @property
     def sep_token(self) -> str:
