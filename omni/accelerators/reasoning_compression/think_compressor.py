@@ -1,17 +1,11 @@
 import os
 import torch
 import torch.nn as nn
-from typing import Optional, Union, List, Dict, Tuple, Set, Iterable
 from vllm.sequence import SequenceData
-from vllm.v1.sample.metadata import SamplingMetadata
 
 from omni.accelerators.reasoning_compression.config import ENV
 from omni.accelerators.reasoning_compression.utils import (
     tokenize_without_special_tokens,
-)
-from omni.accelerators.reasoning_compression.generation_monitor import (
-    create_monitor,
-    get_tokenizer,
 )
 
 import queue
@@ -27,10 +21,6 @@ class ThinkCompressor(nn.Module):
         super().__init__()
 
         self.init_parameters()
-        # Only repetition detection and verifier based think compression rely on the additional monitor
-        if ENV.REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION or ENV.REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION:
-            self.init_monitor()
-
         if ENV.REASONER_EARLY_THINK_STOPPING_ENABLED:
             self.init_stopping_token_ids()
 
@@ -93,24 +83,9 @@ class ThinkCompressor(nn.Module):
 
         self.initialized = True
 
-    def init_monitor(self) -> None:
-        """Initialize the monitor"""
-        self.add_interval = 50
-        self.last_accessed = 0
-        (
-            self.reasoner_monitor,
-            self.input_queue,
-            self.update_msg_queue,
-            self.shared_queue_size,
-        ) = create_monitor(
-            check_interval=0.1,
-            M=2,
-            tokenizer_path=self.tokenizer_path,
-        )
-
     def init_stopping_token_ids(self) -> None:
         """Set end token ids"""
-        self.tokenizer = get_tokenizer(self.tokenizer_path)
+        self.tokenizer = self.get_tokenizer(self.tokenizer_path)
         self.think_end_token_ids_for_repeated_conclusion = tokenize_without_special_tokens(
             self.tokenizer,
             ENV.REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION,
@@ -145,40 +120,6 @@ class ThinkCompressor(nn.Module):
             self.think_end_token_ids_for_repeated_output_in_summary,
             flush=True,
         )
-
-    def get_thinking_status(self, sampling_metadata: SamplingMetadata):
-        """Put data into the input queue and get message from the monitor"""
-        all_seq_data = []
-        ref_table = {}
-
-        # recoding the status for the whole batch
-        flag_need_checking = False
-        for _seq_data in sampling_metadata.seq_data:
-            seq_id = _seq_data.seq_id
-            ref_table[seq_id] = _seq_data
-            all_seq_data.append(_seq_data)
-
-            # request level monitoring for thinking and repetition generation
-            if _seq_data.cur_seq_length - _seq_data.prev_think_checking_pos >= self.add_interval:
-                _seq_data.prev_think_checking_pos = _seq_data.cur_seq_length
-                flag_need_checking = True
-
-        """
-        as long as one request triggers checking,
-        check the whole batch to avoid late checking when speculative decoding is enabled
-        especially for ngram and SAM like many token drafting methods
-        """
-
-        if flag_need_checking:
-            self.input_queue.put(all_seq_data)
-
-        try:
-            # Get message from the message queue
-            while True:
-                msg = self.update_msg_queue.get(block=False)
-                self._process_message(ref_table, msg)
-        except queue.Empty:
-            pass
 
     def get_think_stop_step(self, seq_data: SequenceData):
         # control thinking budget for each request
@@ -310,29 +251,7 @@ class ThinkCompressor(nn.Module):
         else:
             return None
 
-    def _process_message(self, ref_table: Dict, msg: Dict):
-        """process messages from the monitor"""
-        seq_id = msg["seq_id"]
-        stop_length = msg["stop_length"]
-        stop_type = msg.get("stop_type", "exceed_limit")
+    def get_tokenizer(self, tokenizer_path):
+        from transformers import AutoTokenizer
 
-        if seq_id in ref_table:
-            seq = ref_table[seq_id]
-            update = False
-            if seq.stop_length is None:
-                update = True
-            else:
-                if stop_type == "repeated_output" and seq.stop_type != "repeated_output":
-                    update = True
-                if stop_type == "repeated_output_in_summary" and seq.stop_type != "repeated_output_in_summary":
-                    update = True
-
-            if update:
-                if len(seq.output_token_ids) > stop_length:
-                    stop_length = len(seq.output_token_ids)
-                ref_table[seq_id].stop_length = stop_length
-                ref_table[seq_id].stop_type = stop_type
-                print(
-                    f"Main Process: seq {seq_id} stop_length is set to {stop_length}," f" type is {stop_type}",
-                    flush=True,
-                )
+        return AutoTokenizer.from_pretrained(tokenizer_path, trust_remote_code=True)

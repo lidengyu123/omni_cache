@@ -147,7 +147,7 @@ index e97e1235f..b1816d758 100644
 +    
 +    seq_data: list
 diff --git a/vllm/v1/sample/sampler.py b/vllm/v1/sample/sampler.py
-index 16561d30a..a36bb6020 100644
+index 16561d30a..03814003d 100644
 --- a/vllm/v1/sample/sampler.py
 +++ b/vllm/v1/sample/sampler.py
 @@ -10,6 +10,10 @@ from vllm.v1.sample.ops.bad_words import apply_bad_words
@@ -184,7 +184,7 @@ index 16561d30a..a36bb6020 100644
          # These are GPU tensors.
          sampler_output = SamplerOutput(
              # The sampled tokens are expanded to 2D tensor with shape
-@@ -268,3 +281,33 @@ class Sampler(nn.Module):
+@@ -268,3 +281,28 @@ class Sampler(nn.Module):
                  sampling_metadata.output_token_ids,
              )
          return logits
@@ -207,11 +207,6 @@ index 16561d30a..a36bb6020 100644
 +        # If guided decoding for thinking compression is not enabled, skip now
 +        if self.enable_early_stop is False:
 +            return token_ids
-+
-+        # Send the current sequence status to generation monitor
-+        # Only repetition detection and verifier based think compression rely on the additional monitor
-+        if ENV.REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION or ENV.REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION:
-+            self.think_compressor.get_thinking_status(sampling_metadata)
 +
 +        # Update logits for guided decoding as required
 +        if self.enable_early_stop:
