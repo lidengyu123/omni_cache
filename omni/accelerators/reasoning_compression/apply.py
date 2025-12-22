@@ -1,56 +1,25 @@
-import os
+from omni.accelerators.reasoning_compression.config import ThinkCompressDict
 
-def init_think_compressor_env():
-    from omni.accelerators.reasoning_compression.config import ENV
+def init_reasoner_compression_configs(vllm_config):
+    if vllm_config is None or vllm_config.additional_config is None:
+        ThinkCompressDict.reasoner_early_think_stopping_enabled = 0
+        return
+    additional_config = vllm_config.additional_config
+    enable_think_stop = additional_config.get("reasoner_early_think_stopping_enabled", False)
+    if enable_think_stop is False:
+        ThinkCompressDict.reasoner_early_think_stopping_enabled = 0
+        return
 
-    # disable all think compression and overthinking truncation features by default
-    REASONER_EARLY_THINK_STOPPING_ENABLED = int(os.environ.get("REASONER_EARLY_THINK_STOPPING_ENABLED", "0"))
-
-    ENV.REASONER_EARLY_THINK_STOPPING_ENABLED = REASONER_EARLY_THINK_STOPPING_ENABLED
-
-    REASONER_EARLY_THINK_STOPPING_STEP = int(os.environ.get("REASONER_EARLY_THINK_STOPPING_STEP", "9999999"))
-
-    """
-    default content:
-    </think>
-    [524, 27963, 1363]
-    extended content:
-    \n\nI think I already thought for a long time, and I should be able to deduce 
-    the final answer from the content above.</think>\n\n
-    [271, 40, 1781, 358, 2736, 3463, 369, 264, 1317, 892, 11, 323, 358, 1288, 387, 
-    3025, 311, 151923, 279, 1620, 4320, 505, 279, 2262, 3485, 4005, 27963, 1363]
-    """
-    REASONER_EARLY_THINK_STOPPING_STRING = os.environ.get("REASONER_EARLY_THINK_STOPPING_STRING", "[524, 27963, 1363]")
-    REASONER_EARLY_THINK_STOPPING_TAGS = os.environ.get("REASONER_EARLY_THINK_STOPPING_TAGS", "[27963, 1363]")
-    REASONER_EARLY_THINK_STOPPING_THINK_START_STRING = os.environ.get(
-        "REASONER_EARLY_THINK_STOPPING_THINK_START_STRING", ""
-    )
-    ENV.REASONER_EARLY_THINK_STOPPING_STEP = REASONER_EARLY_THINK_STOPPING_STEP
-    ENV.REASONER_EARLY_THINK_STOPPING_STRING = REASONER_EARLY_THINK_STOPPING_STRING
-    ENV.REASONER_EARLY_THINK_STOPPING_TAGS = REASONER_EARLY_THINK_STOPPING_TAGS
-    ENV.REASONER_EARLY_THINK_STOPPING_THINK_START_STRING = REASONER_EARLY_THINK_STOPPING_THINK_START_STRING
-
-    # This enables repeat detection, which stops thinking when repeated content is detected
-    REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION = int(
-        os.environ.get("REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION", "0")
-    )
-    ENV.REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION = REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION
-    REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_OUTPUT = os.environ.get(
-        "REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_OUTPUT", "\n\n</think>\n\n"
-    )
-    ENV.REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_OUTPUT = (
-        REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_OUTPUT
-    )
-
-    # This enables thinking compression algorithm, which leverages an additional model to compress thinking
-    REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION = int(
-        os.environ.get("REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION", "0")
-    )
-    ENV.REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION = REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION
-    REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION = os.environ.get(
-        "REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION",
-        REASONER_EARLY_THINK_STOPPING_STRING,
-    )
-    ENV.REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION = (
-        REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION
-    )
+    think_stop_config = vllm_config.additional_config.get("reasoner_early_think_stopping_config", {})
+    if think_stop_config is None or len(think_stop_config) == 0:
+        raise RuntimeError(
+            "reasoner_early_think_stopping_config is required when enable early think stop.")
+    if "reasoner_early_think_stopping_string" not in think_stop_config or "reasoner_early_think_stopping_tags" not in think_stop_config or "reasoner_early_think_stopping_step" not in think_stop_config:
+        raise RuntimeError(
+            "reasoner_early_think_stopping_string, reasoner_early_think_stopping_tags and reasoner_early_think_stopping_step is required when enable early think stop.")
+    else:
+        ThinkCompressDict.reasoner_early_think_stopping_enabled = 1
+        ThinkCompressDict.reasoner_early_think_stopping_think_start_string = think_stop_config.get("reasoner_early_think_stopping_think_start_string", "")
+        ThinkCompressDict.reasoner_early_think_stopping_step = think_stop_config.get("reasoner_early_think_stopping_step")
+        ThinkCompressDict.reasoner_early_think_stopping_string = think_stop_config.get("reasoner_early_think_stopping_string")
+        ThinkCompressDict.reasoner_early_think_stopping_tags = think_stop_config.get("reasoner_early_think_stopping_tags")

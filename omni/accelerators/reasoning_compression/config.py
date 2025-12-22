@@ -1,9 +1,9 @@
-class EnvDict(dict):
+class ThinkCompressDict(dict):
     def __getattr__(self, name):
         try:
             return self[name]
         except KeyError as e:
-            raise AttributeError(f"No such ENV variable: {name}") from e
+            raise AttributeError(f"No such think compress variable: {name}") from e
 
     def __setattr__(self, name, value):
         self[name] = value
@@ -12,7 +12,7 @@ class EnvDict(dict):
         try:
             del self[name]
         except KeyError as e:
-            raise AttributeError(f"No such ENV variable: {name}") from e
+            raise AttributeError(f"No such think compress variable: {name}") from e
 
 
-ENV = EnvDict()
+ThinkCompressDict = ThinkCompressDict()

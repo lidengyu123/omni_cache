@@ -3,7 +3,7 @@ import torch
 import torch.nn as nn
 from vllm.sequence import SequenceData
 
-from omni.accelerators.reasoning_compression.config import ENV
+from omni.accelerators.reasoning_compression.config import ThinkCompressDict
 from omni.accelerators.reasoning_compression.utils import (
     tokenize_without_special_tokens,
 )
@@ -21,120 +21,82 @@ class ThinkCompressor(nn.Module):
         super().__init__()
 
         self.init_parameters()
-        if ENV.REASONER_EARLY_THINK_STOPPING_ENABLED:
-            self.init_stopping_token_ids()
 
     def init_parameters(self) -> None:
 
-        self.enable_early_stop = ENV.REASONER_EARLY_THINK_STOPPING_ENABLED == 1
-        self.tokenizer_path = ENV.PRECHECKPOINT_PATH
+        self.enable_early_stop = ThinkCompressDict.reasoner_early_think_stopping_enabled == 1
+        self.tokenizer_path = ThinkCompressDict.PRECHECKPOINT_PATH
 
         # Rollback and disable all think compression features due to invalid tokenizer
         if self.tokenizer_path is None or not os.path.exists(self.tokenizer_path):
-            ENV.REASONER_EARLY_THINK_STOPPING_ENABLED = False
-            ENV.REASONER_EARLY_THINK_STOPPING_REPEAT_DETECTION = False
-            ENV.REASONER_EARLY_THINK_STOPPING_ENABLE_COMPRESSION = False
-            ENV.REASONER_EARLY_THINK_STOPPING_COMPRESSION_OVERTHINKING = False
-            ENV.REASONER_EARLY_THINK_STOPPING_COMPRESSION_UNDERTHINKING = False
+            ThinkCompressDict.reasoner_early_think_stopping_enabled = False
             self.enable_early_stop = False
 
-        self.REASONER_EARLY_THINK_STOPPING_STEP = ENV.REASONER_EARLY_THINK_STOPPING_STEP
-        self.REASONER_EARLY_THINK_STOPPING_STRING = ENV.REASONER_EARLY_THINK_STOPPING_STRING
-        self.REASONER_EARLY_THINK_STOPPING_TAGS = ENV.REASONER_EARLY_THINK_STOPPING_TAGS
+        self.reasoner_early_think_stopping_step = ThinkCompressDict.reasoner_early_think_stopping_step
+        self.reasoner_early_think_stopping_string = ThinkCompressDict.reasoner_early_think_stopping_string
+        self.reasoner_early_think_stopping_tags = ThinkCompressDict.reasoner_early_think_stopping_tags
 
         print(
-            "self.REASONER_EARLY_THINK_STOPPING_STEP=",
-            self.REASONER_EARLY_THINK_STOPPING_STEP,
-            flush=True,
-        )
-        print(
-            "self.REASONER_EARLY_THINK_STOPPING_STRING=",
-            self.REASONER_EARLY_THINK_STOPPING_STRING,
-            flush=True,
-        )
-        print(
-            "self.REASONER_EARLY_THINK_STOPPING_TAGS=",
-            self.REASONER_EARLY_THINK_STOPPING_TAGS,
-            flush=True,
-        )
-        print(
-            "ENV.REASONER_EARLY_THINK_STOPPING_THINK_START_STRING",
-            ENV.REASONER_EARLY_THINK_STOPPING_THINK_START_STRING,
+            "self.enable_early_stop=",
+            self.enable_early_stop,
             flush=True,
         )
 
-        if ENV.REASONER_EARLY_THINK_STOPPING_THINK_START_STRING == "":
+        print(
+            "self.reasoner_early_think_stopping_step=",
+            self.reasoner_early_think_stopping_step,
+            flush=True,
+        )
+        print(
+            "self.reasoner_early_think_stopping_string=",
+            self.reasoner_early_think_stopping_string,
+            flush=True,
+        )
+        print(
+            "self.reasoner_early_think_stopping_tags=",
+            self.reasoner_early_think_stopping_tags,
+            flush=True,
+        )
+        print(
+            "ThinkCompressDict.reasoner_early_think_stopping_think_start_string",
+            ThinkCompressDict.reasoner_early_think_stopping_think_start_string,
+            flush=True,
+        )
+
+        if ThinkCompressDict.reasoner_early_think_stopping_think_start_string == "":
             # When this is not set, we always do early stopping
             # This is for backward compatibility
             self.enforce_early_stopping = True
         else:
             # convert to tuple so that it can be directly compared
             self.think_start_token_ids = tuple(
-                tokenize_without_special_tokens(self.tokenizer, ENV.REASONER_EARLY_THINK_STOPPING_THINK_START_STRING)
+                tokenize_without_special_tokens(self.tokenizer, ThinkCompressDict.reasoner_early_think_stopping_think_start_string)
             )
             self.enforce_early_stopping = False
 
-        self.think_end_token_ids = eval(self.REASONER_EARLY_THINK_STOPPING_STRING)
+        self.think_end_token_ids = eval(self.reasoner_early_think_stopping_string)
         print("self.think_end_token_ids", self.think_end_token_ids, flush=True)
 
         # convert to tuple so that it can be directly compared
-        self.think_stop_tag_ids = tuple(eval(self.REASONER_EARLY_THINK_STOPPING_TAGS))
+        self.think_stop_tag_ids = tuple(eval(self.reasoner_early_think_stopping_tags))
         print("self.think_stop_tag_ids", self.think_stop_tag_ids, flush=True)
 
         self.initialized = True
-
-    def init_stopping_token_ids(self) -> None:
-        """Set end token ids"""
-        self.tokenizer = self.get_tokenizer(self.tokenizer_path)
-        self.think_end_token_ids_for_repeated_conclusion = tokenize_without_special_tokens(
-            self.tokenizer,
-            ENV.REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION,
-        )
-        self.think_end_token_ids_for_repeated_output = tokenize_without_special_tokens(
-            self.tokenizer, ENV.REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_OUTPUT
-        )
-
-        self.think_end_token_ids_for_repeated_output_in_summary = [self.tokenizer.eos_token_id]
-        print(
-            ">>>>>>  REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION",
-            ENV.REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_CONCLUSION,
-            flush=True,
-        )
-        print(
-            ">>>>>>  think_end_token_ids_for_repeated_conclusion",
-            self.think_end_token_ids_for_repeated_conclusion,
-            flush=True,
-        )
-        print(
-            ">>>>>>  REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_OUTPUT",
-            ENV.REASONER_EARLY_THINK_STOPPING_STRING_FOR_REPEATED_OUTPUT,
-            flush=True,
-        )
-        print(
-            ">>>>>>  think_end_token_ids_for_repeated_output",
-            self.think_end_token_ids_for_repeated_output,
-            flush=True,
-        )
-        print(
-            ">>>>>>  think_end_token_ids_for_repeated_output_in_summary",
-            self.think_end_token_ids_for_repeated_output_in_summary,
-            flush=True,
-        )
 
     def get_think_stop_step(self, seq_data: SequenceData):
         # control thinking budget for each request
         if hasattr(seq_data, "thinking_budget") and seq_data.thinking_budget is not None:
             default_think_stop_step = seq_data.thinking_budget
         else:
-            default_think_stop_step = self.REASONER_EARLY_THINK_STOPPING_STEP
+            default_think_stop_step = self.reasoner_early_think_stopping_step
 
         if seq_data.stop_length is not None:
             if seq_data.stop_type == "repeated_output_in_summary":
                 # 对summary中的终止需要特殊处理
-                # 无论REASONER_EARLY_THINK_STOPPING_STEP是什么，都应该用seq_data.stop_length
+                # 无论reasoner_early_think_stopping_step是什么，都应该用seq_data.stop_length
                 think_stop_step = seq_data.stop_length
             else:
-                # 如果stop length被设置得比REASONER_EARLY_THINK_STOPPING_STEP更大，
+                # 如果stop length被设置得比reasoner_early_think_stopping_step更大，
                 # 那么它之前就已经开始了硬终止，此处应当保持最小的那个
                 think_stop_step = min(default_think_stop_step, seq_data.stop_length)
         else:
@@ -194,16 +156,7 @@ class ThinkCompressor(nn.Module):
         if seq_data.is_think_finished and seq_data.stop_type != "repeated_output_in_summary":
             return None
 
-        if seq_data.stop_type == "repeated_output" or seq_data.stop_type == "exceed_limit":
-            think_end_token_ids_in_use = self.think_end_token_ids_for_repeated_output
-        elif seq_data.stop_type == "repeated_output_in_summary":
-            think_end_token_ids_in_use = self.think_end_token_ids_for_repeated_output_in_summary
-        elif seq_data.stop_type == "repeated_output_in_no_think_mode":
-            think_end_token_ids_in_use = self.think_end_token_ids_for_repeated_output_in_no_think_mode
-        elif seq_data.stop_type == "repeated_conclusion":
-            think_end_token_ids_in_use = self.think_end_token_ids_for_repeated_conclusion
-        else:
-            think_end_token_ids_in_use = self.think_end_token_ids
+        think_end_token_ids_in_use = self.think_end_token_ids
 
         prompt_token_ids = seq_data.prompt_token_ids
         output_token_ids = seq_data.output_token_ids

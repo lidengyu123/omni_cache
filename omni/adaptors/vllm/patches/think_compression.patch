@@ -115,7 +115,7 @@ index d359f897d..50c6b8da4 100644
      @staticmethod
      def from_prompt_token_counts(
 diff --git a/vllm/transformers_utils/tokenizer_group.py b/vllm/transformers_utils/tokenizer_group.py
-index 8b9e4881e..70f885d73 100644
+index 8b9e4881e..d193c15b6 100644
 --- a/vllm/transformers_utils/tokenizer_group.py
 +++ b/vllm/transformers_utils/tokenizer_group.py
 @@ -9,7 +9,7 @@ from vllm.transformers_utils.tokenizer import (AnyTokenizer, encode_tokens,
@@ -123,7 +123,7 @@ index 8b9e4881e..70f885d73 100644
                                                 get_tokenizer)
  from vllm.utils import LRUCache
 -
-+from omni.accelerators.reasoning_compression.config import ENV
++from omni.accelerators.reasoning_compression.config import ThinkCompressDict
  
  class TokenizerGroup:
      """A group of tokenizers that can be used for LoRA adapters."""
@@ -132,7 +132,7 @@ index 8b9e4881e..70f885d73 100644
                                  scheduler_config: SchedulerConfig,
                                  lora_config: Optional[LoRAConfig]):
 +    # Set the global tokenizer path for think compression and other applications
-+    ENV.PRECHECKPOINT_PATH = model_config.tokenizer
++    ThinkCompressDict.PRECHECKPOINT_PATH = model_config.tokenizer
      return TokenizerGroup(
          tokenizer_id=model_config.tokenizer,
          enable_lora=bool(lora_config),
@@ -147,14 +147,14 @@ index e97e1235f..b1816d758 100644
 +    
 +    seq_data: list
 diff --git a/vllm/v1/sample/sampler.py b/vllm/v1/sample/sampler.py
-index 16561d30a..03814003d 100644
+index 16561d30a..225965b41 100644
 --- a/vllm/v1/sample/sampler.py
 +++ b/vllm/v1/sample/sampler.py
 @@ -10,6 +10,10 @@ from vllm.v1.sample.ops.bad_words import apply_bad_words
  from vllm.v1.sample.ops.penalties import (apply_all_penalties,
                                            apply_min_token_penalties)
  from vllm.v1.sample.ops.topk_topp_sampler import TopKTopPSampler
-+from omni.accelerators.reasoning_compression.config import ENV
++from omni.accelerators.reasoning_compression.config import ThinkCompressDict
 +from omni.accelerators.reasoning_compression.think_compressor import (
 +    ThinkCompressor,
 +)
@@ -169,7 +169,7 @@ index 16561d30a..03814003d 100644
 +        # additional think_compressor instance to not significantly modify sampler
 +        self.think_compressor = None
 +        self.enable_early_stop = False
-+        if ENV.REASONER_EARLY_THINK_STOPPING_ENABLED:
++        if ThinkCompressDict.reasoner_early_think_stopping_enabled:
 +            self.think_compressor = ThinkCompressor()
 +            self.enable_early_stop = self.think_compressor.enable_early_stop
  
@@ -215,14 +215,14 @@ index 16561d30a..03814003d 100644
 +        return token_ids
 \ No newline at end of file
 diff --git a/vllm/v1/worker/gpu_input_batch.py b/vllm/v1/worker/gpu_input_batch.py
-index 7628272ee..745107549 100644
+index 7628272ee..b0534ed73 100644
 --- a/vllm/v1/worker/gpu_input_batch.py
 +++ b/vllm/v1/worker/gpu_input_batch.py
 @@ -15,6 +15,9 @@ from vllm.v1.outputs import LogprobsTensors
  from vllm.v1.sample.metadata import SamplingMetadata
  from vllm.v1.utils import copy_slice
  from vllm.v1.worker.block_table import MultiGroupBlockTable
-+from omni.accelerators.reasoning_compression.config import ENV
++from omni.accelerators.reasoning_compression.config import ThinkCompressDict
 +import array
 +from vllm.sequence import SequenceData
  
@@ -303,7 +303,7 @@ index 7628272ee..745107549 100644
 +        
 +    def _handle_early_think_stopping(self, num_reqs):
 +        all_seq_data = [None] * num_reqs
-+        if ENV.REASONER_EARLY_THINK_STOPPING_ENABLED == 1:
++        if ThinkCompressDict.reasoner_early_think_stopping_enabled == 1:
 +            if num_reqs > 0:
 +                max_prompt_len = self.num_prompt_tokens[: self.num_reqs].max()
 +                prompt_token_ids_list = self.token_ids_cpu[:num_reqs, :max_prompt_len].tolist()
