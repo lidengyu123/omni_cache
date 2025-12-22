@@ -20,6 +20,7 @@ all:
             LOG_PATH: /tmp/omni_logs
             ROLE: proxy
             OMNI_PROXY_SCHEDULE_ALGO: earliest_batch
+            MODEL_PATH: /data/model/pangu
     D:
       hosts:
         d0:
