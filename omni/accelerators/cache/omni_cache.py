@@ -426,7 +426,7 @@ class PrefillOmniCache(BaseOmniCache):
 
         return host_data
 
-    def update_device_cache(self, prefix_meta, global_device_data):
+    def update_device_cache(self, global_device_data):
         for i in range(len(self.device_cache)):
             self.device_cache[i][self.apc_device_index] = global_device_data[i]
     
