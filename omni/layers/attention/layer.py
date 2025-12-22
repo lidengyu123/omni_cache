@@ -16,6 +16,7 @@
 """Attention layer."""
 from typing import Any, Dict, List, Optional
 
+import re
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -29,7 +30,6 @@ from vllm.model_executor.layers.quantization.base_config import (
     QuantizationConfig)
 from vllm.platforms import _Backend, current_platform
 from vllm.attention.layer import Attention
-
 
 def attention_init_c8(
     self,
@@ -79,13 +79,15 @@ def attention_init_c8(
     self.kv_cache_dtype = kv_cache_dtype
     self.calculate_kv_scales = calculate_kv_scales
 
-    # original kv scale
-    self._k_scale = torch.tensor(1.0, dtype=torch.float32)
-    self._v_scale = torch.tensor(1.0, dtype=torch.float32)
+    # default kv scale
+    dtype = get_current_vllm_config().model_config.dtype
+    scale_shape = (1, 1, head_size)
 
-    # true kv scale used by QuantMethod
-    self.k_scale = torch.tensor(1.0, dtype=torch.float32)
-    self.v_scale = torch.tensor(1.0, dtype=torch.float32)
+    self._k_scale = torch.ones(scale_shape, dtype=dtype)
+    self._v_scale = torch.ones(scale_shape, dtype=dtype)
+
+    self.k_scale  = torch.ones(scale_shape, dtype=dtype)
+    self.v_scale  = torch.ones(scale_shape, dtype=dtype)
 
     # FlashAttn doesn't support quantizing the kv-cache only
     # but requires q to be quantized as well.

@@ -22,6 +22,7 @@ from __future__ import annotations
 import torch
 import torch_npu
 import torch.nn as nn
+import contextlib
 from typing import Optional, List, Dict, TYPE_CHECKING
 
 from vllm.attention.layer import Attention
@@ -37,6 +38,42 @@ from omni.layers.attention.backend.attention import AscendAttentionState
 from omni.models.config_loader.loader import model_extra_config
 if TYPE_CHECKING:
     from omni.adaptors.vllm.worker.npu_model_runner import NPUModelRunner
+
+@contextlib.contextmanager
+def set_temporary_value(obj, attr_name, temp_value):
+    is_dict = isinstance(obj, dict)
+
+    # Save the original value and its existence status
+    if is_dict:
+        existed = attr_name in obj
+        original_value = obj[attr_name] if existed else None
+    else:
+        existed = hasattr(obj, attr_name)
+        original_value = getattr(obj, attr_name) if existed else None
+
+    try:
+        # Set the temporary value
+        if is_dict:
+            obj[attr_name] = temp_value
+        else:
+            setattr(obj, attr_name, temp_value)
+        yield
+    finally:
+        # Restore the original state
+        if existed:
+            if is_dict:
+                obj[attr_name] = original_value
+            else:
+                setattr(obj, attr_name, original_value)
+        else:
+            # If the attribute/key didn't exist originally,
+            # remove the temporary addition
+            if is_dict:
+                if attr_name in obj:
+                    del obj[attr_name]
+            else:
+                if hasattr(obj, attr_name):
+                    delattr(obj, attr_name)
 
 def mark_static_for_graph_default(
         input_ids,
@@ -89,14 +126,24 @@ class PostDrafter(EagleProposer):
             self.vllm_config.speculative_config.draft_model_config
         target_attn_layer_names = set(
             get_layers_from_vllm_config(self.vllm_config, Attention).keys())
-
-        self.model = get_model(vllm_config=self.vllm_config, model_config=draft_model_config)
-        self.model.set_share_weight(target_model)
-
+        
+        use_no_quant = self.method in ("eagle", "eagle3")
+        quant_cfg = (
+            set_temporary_value(self.vllm_config, "quant_config", None)
+            if use_no_quant else contextlib.nullcontext()
+        )
+        c8_cfg = (
+            set_temporary_value(model_extra_config.operator_opt_config, "enable_c8", False)
+            if use_no_quant else contextlib.nullcontext()
+        )
+        with quant_cfg, c8_cfg:
+            self.model = get_model(vllm_config=self.vllm_config, model_config=draft_model_config)
+            self.model.set_share_weight(target_model)
+        
         draft_attn_layer_names = (
-            get_layers_from_vllm_config(self.vllm_config, Attention).keys() -
-            target_attn_layer_names)
-
+            get_layers_from_vllm_config(self.vllm_config, Attention).keys()
+                - target_attn_layer_names
+            )
         self.attn_layer_names = list(draft_attn_layer_names)
 
     def verify_and_prepare_inputs(self,

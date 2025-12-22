@@ -71,7 +71,6 @@ from omni.layers.utils import ConditionalTNGScope
 from omni.models.config_loader.loader import model_extra_config
 from omni.adaptors.vllm.utils import get_attr_by_names
 from omni.adaptors.vllm.compilation.compile_config import NPUCompilationConfig
-from omni.layers.attention.layer import attention_init_c8
 
 logger = init_logger(__name__)
 SEQ_SPLIT_LENGTH = 4096
