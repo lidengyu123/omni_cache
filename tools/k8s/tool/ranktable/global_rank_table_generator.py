@@ -33,6 +33,15 @@ def save_rank_table_to(rank_table):
     """
     file_path = os.getenv(TRANS_GLOBAL_RANK_TABLE_FILE_PATH_ENV)
 
+    if not file_path:
+        raise ValueError("Environment variable {} is not set".format(
+            TRANS_GLOBAL_RANK_TABLE_FILE_PATH_ENV))
+
+    # 创建父目录
+    parent_dir = os.path.dirname(file_path)
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+
     # 同时挂载尚未生成的rank table目录可能创建同名空文件夹，检测并移除该目录
     if os.path.exists(file_path) and os.path.isdir(file_path):
         print("dir: {} already exists, remove it first.".format(file_path))
