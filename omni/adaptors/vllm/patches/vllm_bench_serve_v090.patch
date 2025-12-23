@@ -161,7 +161,7 @@ index 32767a896..3c39dcc0c 100644
 +    "openai-chat": async_request_openai_chat_completions,
  }
 diff --git a/vllm/benchmarks/serve.py b/vllm/benchmarks/serve.py
-index dc0ec3219..0b8dca8e9 100644
+index dc0ec3219..0fb1e43f2 100644
 --- a/vllm/benchmarks/serve.py
 +++ b/vllm/benchmarks/serve.py
 @@ -12,7 +12,8 @@ On the client side, run:
@@ -200,7 +200,7 @@ index dc0ec3219..0b8dca8e9 100644
  
  @dataclass
  class BenchmarkMetrics:
-@@ -106,6 +110,43 @@ def sample_random_requests(
+@@ -106,6 +110,47 @@ def sample_random_requests(
      return input_requests
  
  
@@ -231,20 +231,24 @@ index dc0ec3219..0b8dca8e9 100644
 +    sampled_requests = []
 +    # Sample data from self.data with replacement
 +    for _ in range(num_prompts):
-+        item = random.choice(data)
-+        prompt = item["prompt"]
-+        output_len = item.get("output_tokens", item.get("output_len", fixed_output_len))
-+        if output_len is None or output_len == "":
-+            prompt_info = "(id: " + str(item.get("id", None)) + ")" if item.get("id", None) else f"(content: {prompt})"
-+            raise ValueError("A prompt(%s) in the Fixed dataset specified via --dataset-path does not have an output_len field, and you have not specified the output length via --fixed-output-len." % prompt_info)
-+        prompt_len = len(tokenizer(prompt).input_ids)
-+        sampled_requests.append((prompt, prompt_len, output_len, None))
++            item = random.choice(data)
++            prompt = item["prompt"]
++            output_len = item.get("output_tokens", item.get("output_len", fixed_output_len))
++            if output_len is not None:
++                try:
++                    output_len = int(output_len)
++                except:
++                    raise ValueError(f"output_len of prompt: {prompt} must can be transfer to an integer.")
++            else:
++                raise ValueError(f"output_len of prompt: {prompt} is None, add output_len in json file or specify via --fixed-output-len.")
++            prompt_len = len(tokenizer(prompt).input_ids)
++            sampled_requests.append((prompt, prompt_len, output_len, None))
 +    return sampled_requests
 +
  async def get_request(
      input_requests: list[tuple[str, int, int]],
      request_rate: float,
-@@ -270,152 +311,17 @@ def calculate_metrics(
+@@ -270,152 +315,17 @@ def calculate_metrics(
      return metrics, actual_output_lens
  
  
@@ -402,7 +406,7 @@ index dc0ec3219..0b8dca8e9 100644
      metrics, actual_output_lens = calculate_metrics(
          input_requests=input_requests,
          outputs=outputs,
-@@ -427,6 +333,12 @@ async def benchmark(
+@@ -427,6 +337,12 @@ async def benchmark(
  
      print("{s:{c}^{n}}".format(s=' Serving Benchmark Result ', n=50, c='='))
      print("{:<40} {:<10}".format("Successful requests:", metrics.completed))
@@ -415,7 +419,7 @@ index dc0ec3219..0b8dca8e9 100644
      print("{:<40} {:<10.2f}".format("Benchmark duration (s):",
                                      benchmark_duration))
      print("{:<40} {:<10}".format("Total input tokens:", metrics.total_input))
-@@ -448,7 +360,7 @@ async def benchmark(
+@@ -448,7 +364,7 @@ async def benchmark(
          "total_input_tokens": metrics.total_input,
          "total_output_tokens": metrics.total_output,
          "request_throughput": metrics.request_throughput,
@@ -424,7 +428,7 @@ index dc0ec3219..0b8dca8e9 100644
          metrics.request_goodput if goodput_config_dict else None,
          "output_throughput": metrics.output_throughput,
          "total_token_throughput": metrics.total_token_throughput,
-@@ -468,7 +380,7 @@ async def benchmark(
+@@ -468,7 +384,7 @@ async def benchmark(
          # E.g., "Time to First Token"
          metric_header: str,
      ):
@@ -433,7 +437,7 @@ index dc0ec3219..0b8dca8e9 100644
          # metric.
          if metric_attribute_name not in selected_percentile_metrics:
              return
-@@ -499,10 +411,138 @@ async def benchmark(
+@@ -499,10 +415,138 @@ async def benchmark(
      process_one_metric("e2el", "E2EL", "End-to-end Latency")
  
      print("=" * 50)
@@ -573,7 +577,7 @@ index dc0ec3219..0b8dca8e9 100644
  def check_goodput_args(args):
      # Check and parse goodput arguments
      goodput_config_dict = {}
-@@ -596,9 +636,21 @@ def add_cli_args(parser: argparse.ArgumentParser):
+@@ -596,9 +640,21 @@ def add_cli_args(parser: argparse.ArgumentParser):
          "--dataset-name",
          type=str,
          default="random",
@@ -596,7 +600,7 @@ index dc0ec3219..0b8dca8e9 100644
      parser.add_argument(
          "--max-concurrency",
          type=int,
-@@ -802,6 +854,52 @@ def add_cli_args(parser: argparse.ArgumentParser):
+@@ -802,6 +858,52 @@ def add_cli_args(parser: argparse.ArgumentParser):
                          help="A subset of LoRA module names passed in when "
                          "launching the server. For each request, the "
                          "script chooses a LoRA module at random.")
@@ -649,7 +653,7 @@ index dc0ec3219..0b8dca8e9 100644
  
  
  def main(args: argparse.Namespace):
-@@ -841,40 +939,223 @@ def main(args: argparse.Namespace):
+@@ -841,40 +943,223 @@ def main(args: argparse.Namespace):
              range_ratio=args.random_range_ratio,
              tokenizer=tokenizer,
          )
@@ -896,7 +900,7 @@ index dc0ec3219..0b8dca8e9 100644
  
      # Save config and results to json
      if args.save_result:
-@@ -889,6 +1170,8 @@ def main(args: argparse.Namespace):
+@@ -889,6 +1174,8 @@ def main(args: argparse.Namespace):
          result_json["tokenizer_id"] = tokenizer_id
          result_json["best_of"] = args.best_of
          result_json["num_prompts"] = args.num_prompts
