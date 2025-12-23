@@ -1117,7 +1117,7 @@ class NPUModelRunner(GPUModelRunner):
             hidden_states, raw_hidden_states, input_ids, temp_finished_sending, temp_finished_recving = self._execute_model(scheduler_output,
                                                 attn_metadata, graph_pad_size, sample_indices, positions, intermediate_tensors)
             if self.prepare_inputs_event is not None:
-                self.prepare_inputs_event.synschronize()
+                self.prepare_inputs_event.synchronize()
             if temp_finished_sending is not None:
                 self.finished_sending.update(temp_finished_sending)
             if temp_finished_recving is not None:
