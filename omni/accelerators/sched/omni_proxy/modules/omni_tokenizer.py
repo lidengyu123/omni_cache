@@ -736,8 +736,7 @@ def c_batch_chat_encode_bytes(texts_bytes: List[bytes]) -> tuple:
 
 if __name__ == "__main__":    
     try:
-        # model_path = "/root/nginx-1.26.0/omni_proxy/deepseek"
-        model_path = "/data/models/DeepSeek-R1-w8a8-fusion"
+        model_path = "/root/nginx-1.26.0/omni_proxy/deepseek"
         if not os.path.exists(model_path):
              print(f"Model path does not exist: {model_path}")
              print("Skipping __main__ execution.")
@@ -776,7 +775,7 @@ if __name__ == "__main__":
             print(f"  Input IDs ({len(ids)}): {ids[:10]}... (first 10)")
             print(f"  Block Hashes ({len(block_hash)}): {block_hash[:5]}... (first 5)")
             if mm_data:
-                print(f"Multi-modal data items: {mm_data}")
+                print(f"Multi-modal data: {mm_data}")
             print("-" * 40)
                
     except Exception as e:
