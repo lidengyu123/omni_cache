@@ -1,12 +1,3 @@
-From d5f87430985a2b90170e1f446566bc6eec44d670 Mon Sep 17 00:00:00 2001
-From: chenyue1122 <OYOY7102@163.com>
-Date: Tue, 23 Dec 2025 10:16:45 +0800
-Subject: [PATCH] fix deepseekv32 gd
-
----
- vllm/v1/structured_output/backend_xgrammar.py | 20 +++++++++++++++++++
- 1 file changed, 20 insertions(+)
-
 diff --git a/vllm/v1/structured_output/backend_xgrammar.py b/vllm/v1/structured_output/backend_xgrammar.py
 index f257022..25eb0a6 100644
 --- a/vllm/v1/structured_output/backend_xgrammar.py
@@ -46,5 +37,4 @@ index f257022..25eb0a6 100644
              tokenizer_info = xgr.TokenizerInfo.from_huggingface(
                  self.tokenizer,
 -- 
-2.50.1.windows.1
 
