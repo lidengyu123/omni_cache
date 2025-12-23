@@ -54,7 +54,7 @@ if [ ${NODE_IPS} ]; then
     if [[ ${ROLE_POD_SIZE} != "1" ]]; then
         set_env_from_arg_or_default "EXTRA_ARGS" "--extra-args" "--disable-log-requests --enable-expert-parallel --enforce-eager --max-num-batched-tokens 16384 --max-num-seqs 8 --no-enable-prefix-caching --distributed-executor-backend ray ${ADD_ARGS}" "$@"
     else
-        set_env_from_arg_or_default "EXTRA_ARGS" "--extra-args" "--disable-log-requests --enable-expert-parallel --enforce-eager --max-num-batched-tokens 16384 --max-num-seqs 8 --no-enable-prefix-caching --distributed-executor-backend ray ${ADD_ARGS}" "$@"
+        set_env_from_arg_or_default "EXTRA_ARGS" "--extra-args" "--disable-log-requests --enable-expert-parallel --enforce-eager --max-num-batched-tokens 16384 --max-num-seqs 8 --no-enable-prefix-caching ${ADD_ARGS}" "$@"
     fi
     set_env_from_arg_or_default "MODEL_PATH" "--model-path" "/tmp/home/mind/model" "$@"
     set_env_from_arg_or_default "VLLM_ENABLE_MC2" "--vllm-enable-mc2" 0 "$@"

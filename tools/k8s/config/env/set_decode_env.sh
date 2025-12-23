@@ -115,6 +115,6 @@ set_env_from_arg_or_default "HCCL_RDMA_TIMEOUT" "--hccl-rdma-timeout" 20 "$@"
 set_env_from_arg_or_default "PYTORCH_NPU_ALLOC_CONF" "--pytorch-npu-alloc-conf" "expandable_segments:True" "$@"
 
 # ray使用的环境变量
-set_env_from_arg_or_default "GLOO_SOCKET_IFNAME" "--gloo-socket-ifname" "eth0" "$@"
-set_env_from_arg_or_default "HCCL_SOCKET_IFNAME" "--hccl-socket-ifname" "eth0" "$@"
-set_env_from_arg_or_default "TP_SOCKET_IFNAME" "--tp-socket-ifname" "eth0" "$@"
+set_env_from_arg_or_default "GLOO_SOCKET_IFNAME" "--gloo-socket-ifname" "${SOCKET_IFNAME}" "$@"
+set_env_from_arg_or_default "HCCL_SOCKET_IFNAME" "--hccl-socket-ifname" "${SOCKET_IFNAME}" "$@"
+set_env_from_arg_or_default "TP_SOCKET_IFNAME" "--tp-socket-ifname" "${SOCKET_IFNAME}" "$@"

@@ -58,25 +58,20 @@ if [ ${NODE_IPS} ]; then
     set_env "DECODE_SERVER_IP_LIST" "${default_decode_ip_list}" "Pod IPs of all Decode instances"
     set_env_from_arg_or_default "BASE_LOG_DIR" "--base-log-dir" "/tmp/workspace/mis/logs" "$@"
     set_env_from_arg_or_default "GLOBAL_RANK_TABLE_FILE_PATH" "--global-rank-table-file-path" "/tmp/user/global/config/global_rank_table.json" "$@"
-    set_env_from_arg_or_default "PRE_STOP_LOG_PATH" "--pre-stop-log-path" "${BASE_LOG_DIR}/pre_stop.log" "$@"
-    set_env_from_arg_or_default "PROBE_LOG_PATH" "--probe-log-path" "${BASE_LOG_DIR}/probe.log" "$@"
-    set_env_from_arg_or_default "RAY_LOG_CLEANER_LOG_PATH" "--ray-log-cleaner-log-path" "${BASE_LOG_DIR}/ray_log_cleaner.log" "$@"
-    set_env_from_arg_or_default "LOG_PATH" "--log-path" "${BASE_LOG_DIR}" "$@"
-    set_env_from_arg_or_default "LOG_PATH_IN_EXECUTOR" "--log-path-in-executor" "${BASE_LOG_DIR}" "$@"
     set_env_from_arg_or_default "SOCKET_IFNAME" "--socket-ifname" "${SOCKET_IFNAME}" "$@"
 else
     set_env_from_arg_or_default "BASE_LOG_DIR" "--base-log-dir" "/workspace/mis/logs" "$@"
     set_env_from_arg_or_default "GLOBAL_RANK_TABLE_FILE_PATH" "--global-rank-table-file-path" "/user/global/config/global_rank_table.json" "$@"
     set_env_from_arg_or_default "PRE_STOP_LOG_PATH" "--pre-stop-log-path" "${BASE_LOG_DIR}/pre_stop.log" "$@"
     set_env_from_arg_or_default "PROBE_LOG_PATH" "--probe-log-path" "${BASE_LOG_DIR}/probe.log" "$@"
-    set_env_from_arg_or_default "RAY_LOG_CLEANER_LOG_PATH" "--ray-log-cleaner-log-path" "${BASE_LOG_DIR}/ray_log_cleaner.log" "$@"
     default_prefill_instance_size=$(python3 -u "${TOOL_DIR}"/ranktable/get_default_prefill_instance_size.py)
     default_decode_ip_list=$(python3 -u "${TOOL_DIR}"/ranktable/get_default_decode_ip_list.py)
     prefill_head_ip_list=$(python3 -u "${TOOL_DIR}"/ranktable/get_prefill_head_ip_list.py)
-    set_env_from_arg_or_default "LOG_PATH" "--log-path" "${BASE_LOG_DIR}" "$@"
-    set_env_from_arg_or_default "LOG_PATH_IN_EXECUTOR" "--log-path-in-executor" "${BASE_LOG_DIR}" "$@"
     set_env_from_arg_or_default "SOCKET_IFNAME" "--socket-ifname" "eth0" "$@"
 fi
+set_env_from_arg_or_default "RAY_LOG_CLEANER_LOG_PATH" "--ray-log-cleaner-log-path" "${BASE_LOG_DIR}/ray_log_cleaner.log" "$@"
+set_env_from_arg_or_default "LOG_PATH" "--log-path" "${BASE_LOG_DIR}" "$@"
+set_env_from_arg_or_default "LOG_PATH_IN_EXECUTOR" "--log-path-in-executor" "${BASE_LOG_DIR}" "$@"
 set_env_from_arg_or_default "PREFILL_POD_NUM" "--prefill-pod-size" "${default_prefill_instance_size}" "$@"
 
 
