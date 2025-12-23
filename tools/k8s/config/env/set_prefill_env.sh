@@ -51,7 +51,7 @@ if [ ${NODE_IPS} ]; then
     role_node_rank=$((${PREFILL_RANK} % ${NUM_PER_PREFILL_POD}))
     export ADDITIONAL_CONFIG=${PREFILL_ADDITIONAL_CONFIG}
     echo "PREFILL_ADDITIONAL_CONFIG is "${PREFILL_ADDITIONAL_CONFIG}
-    if [[ ${ROLE_POD_SIZE} != "1" ]]; then
+    if [[ ${role_node_size} != "1" ]]; then
         set_env_from_arg_or_default "EXTRA_ARGS" "--extra-args" "--disable-log-requests --enable-expert-parallel --enforce-eager --max-num-batched-tokens 16384 --max-num-seqs 8 --no-enable-prefix-caching --distributed-executor-backend ray ${ADD_ARGS}" "$@"
     else
         set_env_from_arg_or_default "EXTRA_ARGS" "--extra-args" "--disable-log-requests --enable-expert-parallel --enforce-eager --max-num-batched-tokens 16384 --max-num-seqs 8 --no-enable-prefix-caching ${ADD_ARGS}" "$@"
