@@ -400,8 +400,8 @@ class PrefillOmniCache(BaseOmniCache):
             for start_block_id, end_block_id in block_ranges:
                 block_ids.extend(range(start_block_id, end_block_id))
         
-        index = torch.arange(self.node_block_size) + torch.tensor(block_ids)[:, np.newaxis] * self.node_block_size
-        index_this_rank = torch.chunk(index.view(-1), chunks=NUM_DIE_PER_MACH)[self.tp_local_rank]
+        index_this_rank = torch.chunk(torch.arange(self.node_block_size), chunks=NUM_DIE_PER_MACH)[self.tp_local_rank] + torch.tensor(block_ids)[:, np.newaxis] * self.node_block_size
+
         return index_this_rank
     
     def get_apc_device_index(self, prefix_meta):
@@ -419,10 +419,11 @@ class PrefillOmniCache(BaseOmniCache):
     def get_current_rank_host_data(self, layer_idx):
         host_data = []
 
+        last_dim_size = sum([tensor.size(-1) for tensor in self.host_cache.kvi_tensors])
         for tensor in self.host_cache.kvi_tensors:
             host_data.append(tensor.view(self.num_layers, -1, tensor.size(-1))[layer_idx, self.apc_host_index])
 
-        host_data = torch.concat(host_data, dim=-1)
+        host_data = torch.concat(host_data, dim=-1).view(-1, self.rank_block_size, last_dim_size)
 
         return host_data
 
@@ -458,8 +459,8 @@ class PrefillOmniCache(BaseOmniCache):
             # Step1: to_device -> [num_blocks*block_size//nn_nodes//NUM_DIE_PER_MACH * headsize]
             device_data = host_data.to(device=self.device)
 
-            # Step2: All Gather -> [tp_world_size, num_blocks*block_size//nn_nodes//NUM_DIE_PER_MACH * headsize]
-            global_device_data = tensor_model_parallel_all_gather(device_data, dim=0)
+            # Step2: All Gather -> [num_blocks, tp_world_size*block_size//nn_nodes//NUM_DIE_PER_MACH * headsize]
+            global_device_data = tensor_model_parallel_all_gather(device_data, dim=1)
         
         self.h2d_event.set()
         return global_device_data
@@ -470,18 +471,15 @@ class PrefillOmniCache(BaseOmniCache):
             if device_data is None:
                 return
 
-            # Step3: -> [nn_nodes, num_blocks, node_block_size, headsize]
-            global_device_data = device_data.view(self.tp_nnodes, -1, self.node_block_size, self.head_size)
+            # Step3: -> [num_blocks, block_size, 1, headsize]
+            global_device_data = device_data.view(-1, self.block_size, 1, self.head_size)
 
-            # Step4: tranpose -> [num_blocks, nn_nodes, node_block_size, headsize]
-            global_device_data = global_device_data.permute(1, 0, 2, 3) # is_contiguous: False
-
-            # Step5: contiguous() --> [num_blocks*block_size, headsize]
+            # Step5: split
             device_kvi_tensor = []
             start_index = 0
-            for i, tensor in enumerate(self.host_cache.kvi_tensors):
+            for tensor in self.host_cache.kvi_tensors:
                 length = tensor.shape[-1]
-                device_kvi_tensor.append(global_device_data[..., start_index : start_index + length].contiguous().view(-1, self.block_size, 1, length))
+                device_kvi_tensor.append(global_device_data[..., start_index : start_index + length])
                 start_index += length
 
             #  Step6: Device To Device Copy
