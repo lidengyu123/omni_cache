@@ -906,10 +906,6 @@ class DeepseekMLA(nn.Module):
                     epsilon=self.kv_a_layernorm.variance_epsilon,
                     cache_mode="PA_NZ",
                     is_output_kv=True) # adapter NZ
-                
-                if model_extra_config.operator_opt_config.use_omni_cache:
-                    kv_a = kv_a.squeeze(1,2)
-                    k_pe = k_pe.squeeze(2)
 
             if model_extra_config.operator_opt_config.c8_calib_path is not None and get_world_group().rank_in_group == 0:
                 layer_idx = int(self.prefix.split(sep='.')[-2])
