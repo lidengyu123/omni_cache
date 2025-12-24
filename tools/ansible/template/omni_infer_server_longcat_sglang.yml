@@ -266,6 +266,7 @@
       unset http_proxy
       unset https_proxy
 
+
       if [ ${USE_OMNI_PROXY} = "1" ]; then
         cd /workspace/omniinfer/tools/scripts
         bash omni_proxy.sh \
