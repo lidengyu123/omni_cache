@@ -390,7 +390,7 @@ def _get_main_model_info(engine_core_info, line):
 
 
 def _calculate_time_difference(df_time, connector_type):
-    # 计算p2d/d2p的端到端时间流
+    # calculate time stream end to end for p2d/d2p
     try:
         time_record = pd.read_excel(df_time)
         print("time_analysis.xlsx文件读取成功")
@@ -409,7 +409,8 @@ def _calculate_time_difference(df_time, connector_type):
         time_difference[col_name] = time_record.apply(
             lambda row: safe_subtract(row[start_col], row[end_col]), axis=1
         )
-        
+    
+    # calculate the average time of all requests traced for each phase
     averages = {}
     for col in time_difference.columns[1:]:
         column_data = time_difference[col].icol[2:]
@@ -522,7 +523,7 @@ def _get_time_pairs(connector_type):
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        # connector type: 默认使用p2d，d2p代表使用先D后P特性
+        # connector type: "p2d" -- default, "d2p" -- when using feature "First D Then P"
         print("Please input log directory. e.g.: python parse_logs.py path/to/all_pd_logs_direcotry p2d/d2p")
         exit()
     root_dir = sys.argv[1]
