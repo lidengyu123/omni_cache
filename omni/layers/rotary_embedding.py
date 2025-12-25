@@ -881,7 +881,7 @@ class MRotaryEmbeddingInterleaved(GPUMRotaryEmbedding):
             query_rot = torch.cat((query_rot, query_pass), dim=-1)
             key_rot = torch.cat((key_rot, key_pass), dim=-1)
 
-        return query_rot.reshape(num_tokens, -1), key_pass.reshape(num_tokens, -1)
+        return query_rot.reshape(num_tokens, -1), key_rot.reshape(num_tokens, -1)
 
     @staticmethod
     def get_mrope_interleaved_id_list(a: int, b: int, c: int, force_last: bool = False) -> List[int]:
