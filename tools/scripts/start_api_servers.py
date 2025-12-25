@@ -134,6 +134,7 @@ def start_single_node_api_servers(
         env["VLLM_DP_RANK_LOCAL"] = str(rank + server_offset // tp)
         env["VLLM_DP_MASTER_IP"] = master_ip
         env["VLLM_DP_MASTER_PORT"] = str(master_port)
+        env["ASCEND_RT_VISIBLE_DEVICES"] = ",".join(map(str, range(rank*tp, (rank+1)*tp)))
 
         # Find an available port
         try:
@@ -162,7 +163,7 @@ def start_single_node_api_servers(
                 "--data-parallel-rank", str(rank + server_offset // tp),
             ])
         if enable_mtp:
-            cmd.extend(["--speculative_config", '{"method": "deepseek_mtp", "num_speculative_tokens": ' + str(num_speculative_tokens) + '}'])
+            cmd.extend(["--speculative_config", '{"method": "mtp", "num_speculative_tokens": ' + str(num_speculative_tokens) + '}'])
         if kv_transfer_config:
             cmd.extend(["--kv-transfer-config", str(kv_transfer_config)])
         if extra_args:
