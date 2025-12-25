@@ -181,8 +181,8 @@ class NPUWorker(WorkerBase):
             logger.error(info)
             raise RuntimeError(info)
         # Initialize the model best practice configs.
-        self._init_omni_placement_configs()
         self._init_model_best_practice_configs()
+        self._init_omni_placement_configs()
         # Initialize the distributed environment.
         self._init_worker_distributed_environment()
         # Set random seed.
@@ -253,7 +253,13 @@ class NPUWorker(WorkerBase):
             return
         else:            
             from omni.accelerators.placement.omni_placement.utils import apply_omni_placement_attributes
-            apply_omni_placement_attributes(additional_config=self.vllm_config.additional_config)
+            
+            placement_model_params = {}
+            if model_extra_config.task_config.is_pd_disaggregation:
+                placement_model_params["is_pd_prefill"] = model_extra_config.task_config.is_prefill_node
+            placement_model_params["model_name"] = model_extra_config.task_config.model_name
+            
+            apply_omni_placement_attributes(self.vllm_config.additional_config,placement_model_params)
 
     def page_size_bytes(self) -> int:
         # For MLA we only store a single latent vector

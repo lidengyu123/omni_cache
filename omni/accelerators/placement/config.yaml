@@ -36,7 +36,7 @@ max_top_k: 8
 
 # Adaptation for longcat zero expert
 enable_zero_expert: False
-normal_expert_ids: 255
+normal_expert_ids: 511
 
 # Optimizers
 Optimizers:
