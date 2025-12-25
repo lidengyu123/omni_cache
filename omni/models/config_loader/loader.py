@@ -315,18 +315,25 @@ def _get_best_practice_config(task_config):
         best_practice_model_config_path = [best_practice_model_config_path["prefill_config_file"],
                                            best_practice_model_config_path["decode_config_file"]]
     else:
-        # load best_pratice_model_config_path from best_practice_configs.json
-        config_map, node_elasticly_config_map = _load_best_practice_config()
-        if not task_config.enable_pd_elastic_scaling:
+        config_map, node_elasticly_config_map, afd_config_map, low_latency_map = _load_best_practice_config()
+
+        if task_config.enable_attn_ffn_disaggregation:
+            best_practice_model_config_path = afd_config_map.get((task_config.model_name,
+                task_config.hardware_platform, task_config.quant_type, task_config.is_pd_disaggregation,
+                task_config.prefill_node_num,task_config.decode_node_num), None)
+        elif task_config.low_latency:
+            best_practice_model_config_path = low_latency_map.get((task_config.model_name,
+                task_config.hardware_platform, task_config.quant_type, task_config.is_pd_disaggregation,
+                task_config.prefill_node_num,task_config.decode_node_num), None)
+        elif not task_config.enable_pd_elastic_scaling:
             best_practice_model_config_path = config_map.get((task_config.model_name,
                 task_config.hardware_platform, task_config.quant_type, task_config.is_pd_disaggregation,
                 task_config.prefill_node_num,task_config.decode_node_num), None)
         else:
             best_practice_model_config_path = node_elasticly_config_map.get((task_config.model_name,
                 task_config.hardware_platform, task_config.quant_type, task_config.enable_pd_elastic_scaling), None)
-        
-        if best_practice_model_config_path:
-            logger.info(f"Get best_practice_model_config_path from best_practice_configs.json")
+            
+        logger.info(f"Get best_practice_model_config_path from best_practice_configs.json")
     
     task_info = f'{task_config.model_name}_{task_config.quant_type}_{task_config.hardware_platform}'
     if best_practice_model_config_path:
