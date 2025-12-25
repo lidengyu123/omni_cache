@@ -52,7 +52,7 @@ targets:
 
               create_span(start_time_ns=0, end_time=timestamp, action_name="PD api server get request", request_id=request_id, ip_str=ip_str, ctx_flag= True, trace_headers=None,)
           logger.info(f"***** PD api server get request, req_id:{request_id}, trace_headers:{trace_headers}")
-          safe_print(trace_output_directory, f"<<<Action: P api server get request; Timestamp:{time.time()}; RequestID:{request_id}; Role:{os.getenv('ROLE')}_{ip_str}")
+          safe_print(trace_output_directory, f"<<<Action: PD api server get request; Timestamp:{time.time()}; RequestID:{request_id}; Role:{os.getenv('ROLE')}_{ip_str}")
       else:
           trace_headers = {"traceparent": args[1].headers.get("Traceparent")}
           if trace_headers.get('traceparent') is not None:
@@ -62,7 +62,7 @@ targets:
               
               logger.info(f"***** Enter decode to generate, req_id:{request_id}, trace_headers:{trace_headers}, start_time: {start_time}, end_time:{timestamp}, start_time-end_time={start_time-timestamp}")
               create_span(start_time_ns=start_time, end_time=timestamp, action_name="Enter decode to generate", request_id=request_id, ip_str=ip_str, ctx_flag=False, trace_headers=trace_headers,)
-          safe_print(trace_output_directory, f"<<<Action: D api server get request; Timestamp:{time.time()}; RequestID:{request_id}; Role:{os.getenv('ROLE')}_{ip_str}")
+          safe_print(trace_output_directory, f"<<<Action: Enter decode to generate; Timestamp:{time.time()}; RequestID:{request_id}; Role:{os.getenv('ROLE')}_{ip_str}")
 
   - module: "vllm.v1.core.sched.scheduler:Scheduler"
     function_name: add_request
