@@ -10,6 +10,7 @@ import pandas as pd
 import openpyxl
 import traceback
 
+FILL_VALUE = "-"
 
 def parse_trace_logs(root_dir):
     pattern = (
@@ -114,9 +115,9 @@ def _get_final_df(data_by_request, request_role):
             )
             continue
         row = {"RequestID": request_id, "P_NODE": prefill, "D_NODE": decode}
-        # Add timestamps for each action, "-" for missing actions
+        # Add timestamps for each action, FILL_VALUE for missing actions
         for action in action_map.keys():
-            row[action] = actions.get(action, "-")
+            row[action] = actions.get(action, FILL_VALUE)
         data.append(row)
 
     df = pd.DataFrame(data, columns=fieldnames)
@@ -430,7 +431,7 @@ def _calculate_time_difference(df_time, connector_type):
 
         valid_values = []
         for val in column_data:
-            if val != "-":
+            if val != FILL_VALUE:
                 try:
                     valid_values.append(float(val))
                 except:
@@ -440,11 +441,11 @@ def _calculate_time_difference(df_time, connector_type):
             avg_value = sum(valid_values) / len(valid_values)
             averages[col] = round(avg_value, 6)
         else:
-            averages[col] = "-"
+            averages[col] = FILL_VALUE
     
     time_difference.iloc[0, 0] = "average_time_difference(s)"
     for col in time_difference.columns[1:]:
-        time_difference.at[0, col] = averages.get(col, "-")
+        time_difference.at[0, col] = averages.get(col, FILL_VALUE)
 
     with pd.ExcelWriter(df_time, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
         time_difference.to_excel(writer, sheet_name="time_difference", index=False)
@@ -453,12 +454,12 @@ def _calculate_time_difference(df_time, connector_type):
 
 
 def safe_subtract(a, b):
-    if a == "-" or b == "-":
-        return "-"
+    if a == FILL_VALUE or b == FILL_VALUE:
+        return FILL_VALUE
     try:
         return float(b) - float(a)
     except (ValueError, TypeError):
-        return "-"
+        return FILL_VALUE
 
 
 def _get_time_pairs(connector_type):
