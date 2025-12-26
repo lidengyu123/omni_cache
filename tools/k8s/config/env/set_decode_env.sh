@@ -14,7 +14,6 @@ source "${TOOL_DIR}"/env/env_tools.sh
 set_env_from_arg_or_default "CANN_JSON_PATH" "--cann-json-path" "/usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/config/ascend910_93/aic-ascend910_93-ops-info.json" "$@"
 
 set_env "CURRENT_STARTUP_ROLE" "decode"
-set_env_from_arg_or_default "MAX_MODEL_LEN" "--max-model-len" 65536 "$@"
 set_env_from_arg_or_default "MAX_NUM_SEQS" "--max-num-seqs" 8 "$@"
 set_env_from_arg_or_default "NUM_SPECULATIVE_TOKENS" "--num-speculative-tokens" 0 "$@"
 set_env_from_arg_or_default "ADD_ARGS" "--add-args" "" "$@"
