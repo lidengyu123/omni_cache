@@ -14,6 +14,7 @@ source "${TOOL_DIR}"/env/env_tools.sh
 set_env_from_arg_or_default "CANN_JSON_PATH" "--cann-json-path" "/usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/config/ascend910_93/aic-ascend910_93-ops-info.json" "$@"
 
 set_env "CURRENT_STARTUP_ROLE" "decode"
+set_env_from_arg_or_default "MAX_MODEL_LEN" "--max-model-len" 65536 "$@"
 set_env_from_arg_or_default "MAX_NUM_SEQS" "--max-num-seqs" 8 "$@"
 set_env_from_arg_or_default "NUM_SPECULATIVE_TOKENS" "--num-speculative-tokens" 0 "$@"
 set_env_from_arg_or_default "ADD_ARGS" "--add-args" "" "$@"
@@ -97,7 +98,6 @@ set_env_from_arg_or_default "HCCL_BUFFSIZE" "--hccl-buffsize" 400 "$@"
 set_env_from_arg_or_default "HCCL_OP_EXPANSION_MODE" "--hccl-op-expansion-mode" "AIV" "$@"
 set_env_from_arg_or_default "KV_ROLE" "--kv-role" "kv_consumer" "$@"
 set_env_from_arg_or_default "NUM_SERVERS" "--num-servers" "${LOCAL_DEVICE_SIZE}" "$@"
-set_env_from_arg_or_default "MAX_MODEL_LEN" "--max-model-len" 65536 "$@"
 set_env_from_arg_or_default "MODEL_EXTRA_CFG_PATH" "--model-extra-cfg-path" "${CODE_PATH}/tests/test_config/test_config_decode.json"
 
 set_env_from_arg_or_default "SERVER_OFFSET" "--server-offset" "$((role_node_rank * LOCAL_DEVICE_SIZE))" "$@"
