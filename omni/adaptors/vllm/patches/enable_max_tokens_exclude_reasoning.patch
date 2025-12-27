@@ -1,5 +1,5 @@
 diff --git a/vllm/v1/core/sched/utils.py b/vllm/v1/core/sched/utils.py
-index 814c87762..fb163953a 100644
+index 5be2fa803..2f54694ee 100644
 --- a/vllm/v1/core/sched/utils.py
 +++ b/vllm/v1/core/sched/utils.py
 @@ -1,6 +1,6 @@
@@ -10,7 +10,7 @@ index 814c87762..fb163953a 100644
  
  def check_stop(request: Request, max_model_len: int) -> bool:
      if (request.num_tokens >= max_model_len
-@@ -20,8 +20,34 @@ def check_stop(request: Request, max_model_len: int) -> bool:
+@@ -20,12 +20,37 @@ def check_stop(request: Request, max_model_len: int) -> bool:
          request.stop_reason = last_token_id
          return True
      return False
@@ -21,7 +21,6 @@ index 814c87762..fb163953a 100644
 +REASONING_MAX_TOKENS = int(os.environ.get("REASONING_MAX_TOKENS", "32768"))
 +THINK_START_TOKEN_ID: int = int(os.environ.get("THINK_START_TOKEN_ID", "0"))
 +THINK_END_TOKEN_ID: int = int(os.environ.get("THINK_END_TOKEN_ID", "0"))
-+
  
  def add_token_and_check_stop(token_ids: list[int], request: Request, max_model_len: int):
 +    global ENABLE_MAX_TOKENS_EXCLUDE_REASONING, ENABLE_REASONING_MAX_TOKENS, REASONING_MAX_TOKENS, THINK_START_TOKEN_ID, THINK_END_TOKEN_ID
@@ -45,26 +44,31 @@ index 814c87762..fb163953a 100644
      remain_len = min(max_model_len - request.num_tokens, request.max_tokens - request.num_output_tokens)
      if remain_len <= 0:
          request.status = RequestStatus.FINISHED_LENGTH_CAPPED
+-        return True, 0
++        return True, 1
+ 
+     possible_len = min(len(token_ids), remain_len)
+ 
 diff --git a/vllm/v1/request.py b/vllm/v1/request.py
-index eeb928ac3..1f6aa4e25 100755
+index b09eedcb4..0fac84a2e 100755
 --- a/vllm/v1/request.py
 +++ b/vllm/v1/request.py
-@@ -14,6 +14,9 @@ from vllm.v1.utils import ConstantList
+@@ -15,6 +15,9 @@ from vllm.v1.utils import ConstantList
  if TYPE_CHECKING:
      from vllm.lora.request import LoRARequest
  
 +import os
-+THINK_END_TOKEN_ID: int = int(os.environ.get("THINK_END_TOKEN_ID", "0"))
 +
++THINK_END_TOKEN_ID: int = int(os.environ.get("THINK_END_TOKEN_ID", "0"))
  
  class Request:
  
-@@ -85,7 +88,27 @@ class Request:
+@@ -89,6 +92,27 @@ class Request:
          # P/D: Decode will get num_cached_tokens from kv_tranfer_params, passed by Prefill.
          if self.kv_transfer_params is not None:
              self.num_cached_tokens = self.kv_transfer_params.get("num_cached_tokens", -1)
 +        self._cot_end_symbol = False
-+    
++        
 +    def is_cot_end(self):
 +        global THINK_END_TOKEN_ID
 +        SLIDING_WINDOW_SIZE = -16
@@ -82,8 +86,8 @@ index eeb928ac3..1f6aa4e25 100755
 +
 +        if cot_end:
 +            self._cot_end_symbol = True
- 
++
 +        return self._cot_end_symbol
+ 
      @classmethod
      def from_engine_core_request(cls, request: EngineCoreRequest) -> "Request":
-         if request.mm_inputs is not None:
