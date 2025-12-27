@@ -50,7 +50,7 @@ def parse_trace_logs(root_dir, time_pairs, action_maps):
                     ],
                 }
             df_summary = pd.DataFrame(summary_data)
-            df_final = _get_final_df(data_by_request, request_role)
+            df_final = _get_final_df(data_by_request, request_role, action_maps)
             df_diff = _calculate_time_difference(df_final, time_pairs)
 
             with pd.ExcelWriter(time_analysis_path, engine="openpyxl") as writer:
@@ -88,7 +88,8 @@ def _calculate_time_difference(time_record, time_pairs):
     first_col_data = time_record.iloc[:, 0].copy()
     time_difference[first_col_name] = first_col_data
 
-    for start_col, end_col, col_name in time_pairs:
+    for start_col, end_col in time_pairs:
+        col_name = start_col + " -> " + end_col
         time_difference[col_name] = time_record.apply(
             lambda row: safe_subtract(row[start_col], row[end_col]), axis=1
         )
