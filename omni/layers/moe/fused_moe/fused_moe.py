@@ -821,7 +821,7 @@ def shared_expert_quant_forward(layer, sorted_tokens, expert_tokens, act_dtype, 
 
     if model_extra_config.operator_opt_config.enable_gmm_swiglu_quant:
         gate_up_proj, pertoken_scale = torch_npu.npu_grouped_matmul_swiglu_quant_v2(
-            sorted_tokens, [layer.gate_up_proj.weight], [layer.gate_up_proj.weight_scale.unsqueeze(0)], pertoken_scale, expert_tokens)
+            sorted_tokens, [layer.gate_up_proj.weight], [layer.gate_up_proj.weight_scale.unsqueeze(0)], pertoken_scale, expert_tokens, group_list_type=1)
     else:
         gate_up_proj = torch_npu.npu_grouped_matmul([sorted_tokens], [layer.gate_up_proj.weight], bias=None, group_list=expert_tokens,
                                         split_item=3, output_dtype=torch.int32, group_type=0, group_list_type=1)[0]
@@ -852,7 +852,7 @@ def moe_expert_quant_forward(layer, sorted_tokens, expert_tokens, act_dtype, dyn
     if layer.weight_num_bits == 8:
         if model_extra_config.operator_opt_config.enable_gmm_swiglu_quant:
             gate_up_proj, pertoken_scale = torch_npu.npu_grouped_matmul_swiglu_quant_v2(
-                sorted_tokens, [layer.w13_weight], [layer.w13_weight_scale], pertoken_scale, expert_tokens)
+                sorted_tokens, [layer.w13_weight], [layer.w13_weight_scale], pertoken_scale, expert_tokens, group_list_type=1)
         else:
             gate_up_proj = torch_npu.npu_grouped_matmul([sorted_tokens], [layer.w13_weight], bias=None, group_list=expert_tokens,
                                             split_item=3, output_dtype=torch.int32, group_type=0, group_list_type=1)[0]
