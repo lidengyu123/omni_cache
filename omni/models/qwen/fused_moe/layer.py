@@ -673,6 +673,8 @@ class UnquantizedFusedMoEMethod(FusedMoEMethodBase):
             row_idx_type=1
         )
         
+        sorted_tokens = sorted_tokens.nan_to_num(nan=0.0)
+        
         if model_extra_config.task_config.enable_omni_placement:
             layer.planner.record_activation(
                 layer.moe_layer_idx,
@@ -690,7 +692,11 @@ class UnquantizedFusedMoEMethod(FusedMoEMethodBase):
             group_type=0,
             group_list_type=1
         )[0]
+        
+        gate_up_proj = gate_up_proj.nan_to_num(nan=0.0)
+
         x = torch_npu.npu_swiglu(gate_up_proj)
+        x = x.nan_to_num(nan=0.0)
         y = torch_npu.npu_grouped_matmul(
             [x],
             [layer.w2_weight],
@@ -701,6 +707,7 @@ class UnquantizedFusedMoEMethod(FusedMoEMethodBase):
             group_type=0,
             group_list_type=1
         )[0]
+        y = y.nan_to_num(nan=0.0)
 
         # 将不在本rank的专家的topk_weights置为0
         valid_mask = (topk_ids >= expert_range[0]) & (topk_ids < expert_range[1])
@@ -725,6 +732,8 @@ class UnquantizedFusedMoEMethod(FusedMoEMethodBase):
         )
         another_expanded_idx = another_expanded_idx.to(expanded_x_idx.dtype)
 
+        y = y.nan_to_num(nan=0.0)
+
         if is_prefill and model_extra_config.operator_opt_config.prefill_moe_all_to_all:
             y = torch_npu.npu_moe_finalize_routing(
                 y, None, None, None,
@@ -747,6 +756,8 @@ class UnquantizedFusedMoEMethod(FusedMoEMethodBase):
                 topk_ids,
             ).to(x.dtype)
 
+        y = y.nan_to_num(nan=0.0)
+
         if is_prefill:
             assert len(y.shape) == 2
             y_list = list(torch.split(y, n_tokens_list))
@@ -755,6 +766,8 @@ class UnquantizedFusedMoEMethod(FusedMoEMethodBase):
             y = y_output
         else:
             y = get_ep_group().reduce_scatter(y)
+        
+        y = y.nan_to_num(nan=0.0)
 
         return y
 
