@@ -13,15 +13,6 @@ from torch import nn  # noqa: F401
 from torch.nn import Parameter  # noqa: F401
 
 
-# NOTE:
-# - 为了“高度隔离”，这里不会在文件顶层 import 被测模块（避免 import-time side effects 污染别的 UT）。
-# - 每个 test 的 setUp 都会：
-#   1) 用 patch 注入/替换 torch_npu / vllm / omni 依赖为轻量 stub
-#   2) 重新 import + reload 被测模块
-#   3) 创建 AscendSamplerV1 实例
-# - tearDown 会恢复环境变量 / sys.modules / torch 属性，确保不影响其他测试文件。
-
-
 class _DummyDefaultStream:
     def wait_stream(self, _s):
         return None
@@ -84,11 +75,6 @@ class TestSampler(unittest.TestCase):
         vllm_meta_mod = types.ModuleType("vllm.v1.sample.metadata")
 
         class SamplingMetadata:
-            """
-            轻量 stub：
-            - 需要覆盖被测模块会读取的字段（特别是 all_random）
-            - 其它字段给默认值，避免因为 vLLM 新增字段导致 UT 崩
-            """
 
             def __init__(self, **kwargs):
                 # core
@@ -280,14 +266,6 @@ class TestSampler(unittest.TestCase):
         self.sampler = self.SAMPLER.AscendSamplerV1(self.runner)
 
     def tearDown(self):
-        """
-        高隔离 tearDown：
-        1) 先关闭 ExitStack，确保 torch / os.environ / sys.modules 的 stub patch 全部回滚
-        2) 再处理“import 缓存污染”：
-           - 如果本用例是首次 import 目标模块（_prev_target_mod is None），且 sample 包可能处于半初始化状态，
-             则清理整个 omni.adaptors.vllm.sample 子树，避免影响其它 UT（尤其是 validator 的 monkeypatch）
-           - 否则（目标模块本来就已存在），恢复到原模块对象，避免破坏其他用例的 import 预期
-        """
         stack = getattr(self, "_stack", None)
         try:
             if stack is not None:
