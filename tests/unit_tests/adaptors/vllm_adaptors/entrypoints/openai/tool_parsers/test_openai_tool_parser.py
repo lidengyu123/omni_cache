@@ -32,7 +32,6 @@ def setup_module():
     }
 
     # ---- provide minimal stubs only when the module truly does not exist ----
-    # NOTE: 这里只 stub root 包，保持“简单版”。如果你的环境里 vllm/openai 都存在，可以直接删掉这段。
     try:
         import vllm  # noqa: F401
     except ModuleNotFoundError:
