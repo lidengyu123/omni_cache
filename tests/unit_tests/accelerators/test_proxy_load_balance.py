@@ -258,13 +258,13 @@ def test_chat_completions_with_proxy_basic(setup_teardown):
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers = len(data)) as executor: 
         future_to_data = {}
-        for d in data:
+        for post_data in data:
             headers = {
                 "Content-Type": "application/json",
                 "X-Request-Id": f"{''.join(random.choices('123456789', k=5))}",
             }
-            future = executor.submit(fetch_post, url, headers, d)
-            future_to_data[future] = d
+            future = executor.submit(fetch_post, url, headers, post_data)
+            future_to_data[future] = post_data
             time.sleep(0.01) 
 
     for future in concurrent.futures.as_completed(future_to_data):
@@ -278,7 +278,7 @@ def test_chat_completions_with_proxy_basic(setup_teardown):
     end_time = time.time()
     print(f"take: {end_time - start_time:.2f} seconds")
     log_file = f"{CUR_DIR}/nginx_access_balance.log"
-    num_logs = 5
+    num_logs = len(data)
     print("\n=== verifying load balance ===")
     try:
         analyze_balance_basic(log_file, num_logs)
@@ -289,7 +289,7 @@ def test_chat_completions_with_proxy_basic(setup_teardown):
     print("\n=== verifying pass ===")
     teardown_proxy_balance()
 
-def analyze_balance_basic(log_file, num_logs=5):
+def analyze_balance_basic(log_file, num_logs = 5):
     if not os.path.exists(log_file):
         raise FileNotFoundError(f"log {log_file} does not exist")
     
@@ -305,14 +305,14 @@ def analyze_balance_basic(log_file, num_logs=5):
     parsed_logs = []
     for line in logs:
         try:
-            data = parse_log_line(line) 
-            if not data:
+            data_log = parse_log_line(line) 
+            if not data_log:
                 continue
             parsed_logs.append({
-                'prefill_idx': int(data['prefill_idx']),
-                'decode_idx': int(data['decode_idx']),
-                'promt_tks': int(data['promt_tks']),
-                'decoded_tks': int(data['decoded_tks']),         
+                'prefill_idx': int(data_log['prefill_idx']),
+                'decode_idx': int(data_log['decode_idx']),
+                'promt_tks': int(data_log['promt_tks']),
+                'decoded_tks': int(data_log['decoded_tks']),         
             })
         except KeyError as e:
             print(f"lack of description: {e} (origin log: {line[:100]}...)")
@@ -335,7 +335,6 @@ def analyze_balance_basic(log_file, num_logs=5):
     assert decode_counts[prompt_decode_min_idx] == 2 
 
 def test_chat_completions_with_proxy_earliest(setup_teardown):
-
     proxy_port = find_free_port()
     ret = setup_proxy_earliest(proxy_port)
     if not ret == 0:
@@ -394,7 +393,6 @@ def test_chat_completions_with_proxy_earliest(setup_teardown):
             "messages": [{"role": "user", "content": "Last year, I volunteered as a teacher in a primary school on the edge of the Tengger Desert in Ningxia, a place where yellow sand stretches as far as the eye can see, blending seamlessly with the sky at the horizon. The only splashes of green come from the small oases scattered like emeralds across the desert, where poplar trees stand tall and clear springs gurgle gently. The school is a simple one-story building with four classrooms, its walls once painted white but now faded to a pale beige by years of sandstorms, with faint streaks of sand clinging to the edges of the windows. The playground is just a patch of hard earth, compacted by countless small feet, with no swings or slides—only a few rough stone benches where students huddle during breaks, their laughter cutting through the dry desert air. There are fifty students in total, spanning grades one to six, most of whom are children of local farmers and herdsmen. Their faces are tanned a healthy bronze by the scorching desert sun, and their hands are often calloused from helping with farm work, but their eyes shine with an unquenchable curiosity and eagerness to learn. The school has only two local teachers, Mr. Ma and Ms. Zhang, who teach Chinese and math tirelessly. The volunteers and I are in charge of English, art and science—subjects the students have never been exposed to before, and the mere mention of these classes makes their eyes light up. When I first arrived, the dry desert air made my throat sore for days, and I struggled to sleep at night as the wind howled across the sand, carrying fine grains that pattered against the window of my small dormitory. The students were even shyer than I'd imagined, staring at me from behind their chipped wooden desks, their heads bowed slightly, and not daring to speak. Their clothes were often dusted with sand, and some wore worn-out shoes with frayed soles, but they always kept their notebooks neat, their handwriting small and earnest. To break the ice, I brought small stickers of animals and plants from the city, handing them out to anyone who dared to answer a question. It didn't take long for them to open up—one by one, they began to crowd around me during breaks, bringing me dried jujubes and wolfberries from their families' trees, pulling me to the edge of the schoolyard to show me how to distinguish camel tracks from sheep tracks, and telling me stories about the desert: how sandstorms sometimes cover the sky, turning day into night; how the oases are their most precious treasure, where they fetch water and wash clothes; how their fathers ride camels for hours to sell sheep in nearby towns. I taught them English, starting with simple words tied to their daily lives—desert, camel, tree, school, jujube—and using hand-drawn pictures and interactive games to make learning fun. I cut out cardboard shapes of camels and poplars, writing the English words on them, and had the students match the words to the pictures. During one class, I brought a handful of sand into the classroom, and we practiced saying yellow sand as we let the grains slip through our fingers. The students were quick learners, repeating the words loudly and competing eagerly to answer questions, their small voices filling the classroom even when sand blew through the open windows, dusting the blackboard and their notebooks. For art class, I let them paint what they loved most with the watercolor paints I'd brought. Their works were bold and vivid: bright golden yellows for the desert dunes at sunrise, deep sapphire blues for the cloudless sky, and fresh greens for the oases and the poplar trees. One little girl painted her family herding sheep by an oasis, with a rainbow arching over the sand—a scene she said she'd dreamed of, since rain in the desert is rare and precious. For science class, I focused on practical knowledge vital to their lives: how to save water, how to identify desert plants that can survive drought, and how to protect themselves during sandstorms. We collected rainwater in large plastic tanks behind the school, and I taught the students to filter the water with clean cloth before using it to water the small poplar saplings we'd planted in the schoolyard. One of my students, a little boy named A Li, left a deep impression on me. He was in grade five, tall and thin, with a quiet personality—he rarely raised his hand in class, but always sat straight, his eyes fixed on me, absorbing every word. After class, he'd often linger, asking me questions about desert plants and water conservation. I later learned that his family herds sheep in the desert, and he often helps his father herd the sheep after school, walking for hours under the hot sun, his feet sinking into the sand. One afternoon, he showed me a crumpled sketchbook filled with drawings of green deserts—poplar forests, lakes, and sheep grazing on grass. I want to be a scientist when I grow up, he said, his voice soft but firm, so I can find more water for the desert and plant more trees, making my hometown as green as the pictures. I was deeply touched by his dream, and spent extra time helping him with his studies every afternoon, giving him children's science books about deserts and telling him stories about scientists who had worked to green deserts. We even went to the nearby oasis together, observing the poplar trees and the way their roots stretched deep into the ground to find water, and A Li took careful notes in his sketchbook. Life in the desert is tough—water is scarce, and sandstorms hit unexpectedly. One afternoon in late autumn, dark clouds of sand rolled in from the horizon, blocking out the sun. The wind howled violently, carrying sand that stung our faces. We quickly closed the classroom windows, but the sand still seeped in through the gaps, covering the desks, chairs and notebooks. The students didn't panic, though—they followed Mr. Ma's instructions, covering their mouths and noses with their sleeves, and helped each other wipe the sand from their eyes. After the storm passed, the entire school was covered in a thick layer of sand. The students and teachers worked together to clean up: the older students swept the playground with brooms made of poplar branches, the younger ones wiped the desks with wet rags (using as little water as possible), and I helped clear the sand from the roof of the classroom. No one complained; their small faces were covered in dust, but their eyes were bright with determination. A month before I left, with the help of the local government and donations from the volunteer organization, we built a small well near the school. The villagers and students all joined in the effort: the men dug the well with shovels, the women brought water to quench everyone's thirst, and the older students carried small buckets of sand away from the construction site. When the first clear water gushed out of the well, the entire village erupted in cheers. The students jumped up and down, splashing a little water on each other (carefully, not wasting a drop), and the villagers sang folk songs, their voices loud and joyful. A Li filled a small bottle with well water and gave it to me, saying, Teacher, this is our desert spring. Take it with you, so you'll always remember us. On weekends, we volunteers often went to the students' homes, helping their families with farm work—picking jujubes, herding sheep, or mending fences—and learning about their daily lives. The villagers were warm and kind, always inviting us to stay for dinner. They cooked delicious meals: hand-pulled noodles with lamb soup, roasted lamb chops seasoned with local spices, and sweet jujube porridge. Around the fire pit in their earthen houses, they told us stories about the desert's past—how it was once greener, with more oases, and how their ancestors had passed down the tradition of protecting the land. They also talked about their hopes for the future: that their children could get a good education, that the desert would have more green, and that the well would bring them a better life. When my volunteer time ended and I had to leave, the students and villagers came to the school to see me off. The schoolyard was filled with people—students holding their paintings and small gifts, villagers carrying bags of dried fruits and hand-woven camel hair blankets. A Li gave me a small clay camel he'd made himself, its body smooth and warm, with the words Thank you, teacher written on its back in clumsy but earnest Chinese. He also gave me his sketchbook, saying, I'll keep drawing green deserts, and when I become a scientist, I'll send you a photo of the real one. The students lined up to hug me, their small arms tight around my waist, crying softly and begging me to come back. The villagers pressed a piece of camel hair felt into my hands, saying it would keep me warm in the city's winter. As I drove away, I rolled down the window, letting the dry desert wind blow against my face. I looked back at the school, which was getting smaller and smaller in the yellow desert, and at the students who were waving their hands frantically, their figures growing fainter until they could no longer be seen. The small clay camel sat on the passenger seat beside me, a tangible reminder of the time I'd spent in the desert. Please continue the novel based on the above plot with no less than 1200 words."}],
             "stream": True
         }
-          
     ]
     
     start_time = time.time()
@@ -407,7 +405,7 @@ def test_chat_completions_with_proxy_earliest(setup_teardown):
         for d_index in range(POST_DATA_COUNT):
             headers = {
                 "Content-Type": "application/json",
-                "X-Request-Id": f"{''.join(random.choices('123456789', k=5))}",
+                "X-Request-Id": f"{''.join(random.choices('123456789', k = 5))}",
             }
             future = executor.submit(fetch_post, url, headers, data[d_index % len(data)])
             future_to_data[future] = data[d_index % len(data)]
@@ -452,15 +450,15 @@ def analyze_balance_earliest(log_file, num_logs, num_data):
     parsed_logs = []
     for line in logs:
         try:
-            data = parse_log_line(line) 
-            if not data:
+            data_log = parse_log_line(line) 
+            if not data_log:
                 continue
             parsed_logs.append({
-                'prefill_idx': int(data['prefill_idx']),
-                'decode_idx': int(data['decode_idx']),
-                'promt_tks': int(data['promt_tks']),
-                'decoded_tks': int(data['decoded_tks']),
-                'rcved': float(data['rcved'])
+                'prefill_idx': int(data_log['prefill_idx']),
+                'decode_idx': int(data_log['decode_idx']),
+                'promt_tks': int(data_log['promt_tks']),
+                'decoded_tks': int(data_log['decoded_tks']),
+                'rcved': float(data_log['rcved'])
             })
         except KeyError as e:
             print(f"lack of description: {e} (origin log: {line[:100]}...)")
@@ -475,10 +473,12 @@ def analyze_balance_earliest(log_file, num_logs, num_data):
     '''
     [NOTICE] idx depends on PREFILL_NUM
              probably report wrong for network fluctuation or any optimization on processing prompt length in future
+    prefill mapping style --> prompt length as key, idx as value
+    decode counts style --> idx as key, frequency as value
     '''
     prefill_mapping = {167: 0, 273:1, 481: 2, 985: 3, 1076: 0, 1090:1, 1226: 2}
     decode_counts = {0: 0, 1: 0, 2: 0, 3: 0}
-    prompt_decode_min_idx = 3
+    prompt_decode_min_idx = DECODE_NUM - 1
     for req in recent_logs:
         val = prefill_mapping[req['promt_tks']]
         if isinstance(val, int):
@@ -547,7 +547,7 @@ def test_chat_completions_with_proxy_apc(setup_teardown):
     ]
     start_time = time.time()
     results = []
-    POST_DATA_COUNT = 6
+    POST_DATA_COUNT = len(data)
     with concurrent.futures.ThreadPoolExecutor(max_workers = PREFILL_NUM) as executor: 
         future_to_data = {}
         
@@ -563,7 +563,6 @@ def test_chat_completions_with_proxy_apc(setup_teardown):
     for future in concurrent.futures.as_completed(future_to_data):
         result = future.result()
         results.append(result)
-
         print(f"Status: {result['status']}, Preview: {result['text']}")
         try:
             assert result['status'] == 200
@@ -619,12 +618,13 @@ def analyze_balance_apc(log_file, num_logs):
     
     recent_logs = parsed_logs[-num_logs:]
     recent_logs.sort(key=lambda x: x['rcved'])
-
+    # mapping style --> prompt length as key, idx as value
     prefill_mapping = {1135:1, 231: 0}
     decode_mapping = {1135:0, 231:1}
     for req in recent_logs:
         val_p_mmch = req['prefill_max_match']
         val_d_mmch = req['decode_max_match']
+        # match depth
         if val_p_mmch == val_d_mmch == 8 or val_p_mmch == val_d_mmch == 1:
             assert prefill_mapping[req['promt_tks']] == req['prefill_idx']
             assert decode_mapping[req['promt_tks']] == req['decode_idx']
