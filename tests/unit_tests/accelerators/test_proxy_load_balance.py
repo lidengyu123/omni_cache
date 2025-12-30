@@ -1045,7 +1045,6 @@ def test_chat_completions_with_proxy_concurrent(setup_teardown):
                 results.append(result)
                 assert result.get('status') == 200
             except Exception as e:
-                print(f"Error: {e}")
                 teardown_proxy_balance()
 
     end_time = time.time()
