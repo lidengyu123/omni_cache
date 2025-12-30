@@ -175,7 +175,7 @@ def rewrite_upstream_servers_only(conf_path, upstream_name, new_ports):
     with open(conf_path, "w") as f:
         f.writelines(new_lines)
 
-def wait_vllm_ready(processes, logs, timeout=60):
+def wait_vllm_ready(processes, logs, timeout=120):
     start = time.time()
     ready = [False] * len(processes)
 

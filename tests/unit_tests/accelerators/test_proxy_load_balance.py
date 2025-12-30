@@ -2,16 +2,15 @@ import pytest
 import os
 import subprocess
 import time
-from pathlib import Path
-from run_proxy import setup_proxy, teardown_proxy, generate_proxy_endpoints
-from run_vllm_mock import strart_vllm_mock, cleanup_subprocess
-from port_manager import find_free_port,load_ports
-
-from collections import defaultdict
 import port_manager
 import requests
 import concurrent.futures
 import random
+from pathlib import Path
+from run_proxy import setup_proxy, teardown_proxy, generate_proxy_endpoints
+from run_vllm_mock import strart_vllm_mock, cleanup_subprocess
+from port_manager import find_free_port,load_ports
+from collections import defaultdict
 
 # Configuration
 PREFILL_NUM = 4
@@ -211,7 +210,6 @@ def teardown_proxy_balance():
         print(error_msg)
 
 def test_chat_completions_with_proxy_basic(setup_teardown):
-
     proxy_port = find_free_port()
     ret = setup_proxy_basic(proxy_port)
     if not ret == 0:
@@ -260,20 +258,18 @@ def test_chat_completions_with_proxy_basic(setup_teardown):
     results = []
     with concurrent.futures.ThreadPoolExecutor(max_workers = len(data)) as executor: 
         future_to_data = {}
-        
         for d in data:
             headers = {
                 "Content-Type": "application/json",
                 "X-Request-Id": f"{''.join(random.choices('123456789', k=5))}",
             }
             future = executor.submit(fetch_post, url, headers, d)
-            
             future_to_data[future] = d
             time.sleep(0.01) 
+
     for future in concurrent.futures.as_completed(future_to_data):
         result = future.result()
         results.append(result)
-
         print(f"Status: {result['status']}, Preview: {result['text']}")
         try:
             assert result['status'] == 200
@@ -286,7 +282,6 @@ def test_chat_completions_with_proxy_basic(setup_teardown):
     print("\n=== verifying load balance ===")
     try:
         analyze_balance_basic(log_file, num_logs)
-    
     except Exception as e:
         teardown_proxy_balance()
         print(f"\n=== verifying fail: {e} ===")
@@ -306,6 +301,7 @@ def analyze_balance_basic(log_file, num_logs=5):
     
     if not logs:
         raise ValueError("empty log")
+    
     parsed_logs = []
     for line in logs:
         try:
@@ -405,7 +401,7 @@ def test_chat_completions_with_proxy_earliest(setup_teardown):
     results = []
     POST_DATA_COUNT = 25
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers = 4) as executor: 
+    with concurrent.futures.ThreadPoolExecutor(max_workers = PREFILL_NUM) as executor: 
         future_to_data = {}
         
         for d_index in range(POST_DATA_COUNT):
@@ -479,7 +475,6 @@ def analyze_balance_earliest(log_file, num_logs, num_data):
     '''
     [NOTICE] idx depends on PREFILL_NUM
              probably report wrong for network fluctuation or any optimization on processing prompt length in future
-
     '''
     prefill_mapping = {167: 0, 273:1, 481: 2, 985: 3, 1076: 0, 1090:1, 1226: 2}
     decode_counts = {0: 0, 1: 0, 2: 0, 3: 0}
@@ -553,7 +548,7 @@ def test_chat_completions_with_proxy_apc(setup_teardown):
     start_time = time.time()
     results = []
     POST_DATA_COUNT = 6
-    with concurrent.futures.ThreadPoolExecutor(max_workers = 4) as executor: 
+    with concurrent.futures.ThreadPoolExecutor(max_workers = PREFILL_NUM) as executor: 
         future_to_data = {}
         
         for d_index in range(POST_DATA_COUNT):
