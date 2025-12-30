@@ -1066,35 +1066,62 @@ class DeepseekMLA(nn.Module):
         cos, sin = attn_metadata.decode.cos, attn_metadata.decode.sin
         q_norm = None
         dequant_scale_q_norm = None
+        if model_extra_config.operator_opt_config.enable_dsa:
+            cache_mode = "PA_BSND"
+            q_nope, q_pe, dequant_scale_q_nope, q_norm, dequant_scale_q_norm = torch.ops.custom.npu_mla_prolog_v3(
+                token_x=hidden_states_mla_prolog.view(bsz, 1, -1),
+                weight_dq=self.q_a_proj.weight,
+                weight_uq_qr=self.q_b_proj.weight,
+                weight_uk=self.W_UK,
+                weight_dkv_kr=self.kv_a_proj_with_mqa.weight,
+                rmsnorm_gamma_cq=self.q_a_layernorm.weight,
+                rmsnorm_gamma_ckv=self.kv_a_layernorm.weight,
+                rope_sin=sin.squeeze(1),
+                rope_cos=cos.squeeze(1),
+                kv_cache=nope_cache,
+                kr_cache=rope_cache,
+                cache_index=attn_metadata.slot_mapping.view(bsz, -1),
+                dequant_scale_x=None,
+                dequant_scale_w_dq=None,
+                dequant_scale_w_uq_qr=self.q_b_proj.weight_scale.view(1, -1) if self.quant_symbol else None,
+                dequant_scale_w_dkv_kr=None,
+                rmsnorm_epsilon_cq=self.q_a_layernorm.variance_epsilon,
+                rmsnorm_epsilon_ckv=self.kv_a_layernorm.variance_epsilon,
+                cache_mode=cache_mode,
+                query_norm_flag=True,
+                weight_quant_mode=1 if self.quant_symbol else 0)
+        else:
+            cache_mode = "PA_NZ"
+            q_nope, q_pe, k_nope, k_rope, dequant_scale_q_nope = torch.ops.npu.npu_mla_prolog_v2(
+                token_x=hidden_states_mla_prolog.view(bsz, 1, -1),
+                weight_dq=self.q_a_proj.weight,
+                weight_uq_qr=self.q_b_proj.weight,
+                weight_uk=self.W_UK,
+                weight_dkv_kr=self.kv_a_proj_with_mqa.weight,
+                rmsnorm_gamma_cq=self.q_a_layernorm.weight,
+                rmsnorm_gamma_ckv=self.kv_a_layernorm.weight,
+                rope_sin=sin.squeeze(1),
+                rope_cos=cos.squeeze(1),
+                cache_index=attn_metadata.slot_mapping.view(bsz, -1),
+                kv_cache=nope_cache.view(-1, 128, 1, 512),
+                kr_cache=rope_cache.view(-1, 128, 1, 64),
+                dequant_scale_x=pertoken_scale.view(-1, 1) if self.quant_symbol else None, # pertoken quant
+                dequant_scale_w_dq=self.q_a_proj.weight_scale.view(1, -1) if self.quant_symbol else None,
+                dequant_scale_w_uq_qr=self.q_b_proj.weight_scale.view(1, -1) if self.quant_symbol else None,
+                dequant_scale_w_dkv_kr=self.kv_a_proj_with_mqa.weight_scale.view(1, -1) if self.quant_symbol else None,
+                quant_scale_ckv=self.kv_scale_reci_tile,
+                quant_scale_ckr=None,
+                smooth_scales_cq=None,
+                rmsnorm_epsilon_cq=self.q_a_layernorm.variance_epsilon,
+                rmsnorm_epsilon_ckv=self.kv_a_layernorm.variance_epsilon,
+                cache_mode=cache_mode)
 
-        cache_mode = "PA_NZ"
-        q_nope, q_pe, k_nope, k_rope, dequant_scale_q_nope = torch.ops.npu.npu_mla_prolog_v2(
-            token_x=hidden_states_mla_prolog.view(bsz, 1, -1),
-            weight_dq=self.q_a_proj.weight,
-            weight_uq_qr=self.q_b_proj.weight,
-            weight_uk=self.W_UK,
-            weight_dkv_kr=self.kv_a_proj_with_mqa.weight,
-            rmsnorm_gamma_cq=self.q_a_layernorm.weight,
-            rmsnorm_gamma_ckv=self.kv_a_layernorm.weight,
-            rope_sin=sin.squeeze(1),
-            rope_cos=cos.squeeze(1),
-            cache_index=attn_metadata.slot_mapping.view(bsz, -1),
-            kv_cache=nope_cache.view(-1, 128, 1, 512),
-            kr_cache=rope_cache.view(-1, 128, 1, 64),
-            dequant_scale_x=pertoken_scale.view(-1, 1) if self.quant_symbol else None, # pertoken quant
-            dequant_scale_w_dq=self.q_a_proj.weight_scale.view(1, -1) if self.quant_symbol else None,
-            dequant_scale_w_uq_qr=self.q_b_proj.weight_scale.view(1, -1) if self.quant_symbol else None,
-            dequant_scale_w_dkv_kr=self.kv_a_proj_with_mqa.weight_scale.view(1, -1) if self.quant_symbol else None,
-            quant_scale_ckv=self.kv_scale_reci_tile,
-            quant_scale_ckr=None,
-            smooth_scales_cq=None,
-            rmsnorm_epsilon_cq=self.q_a_layernorm.variance_epsilon,
-            rmsnorm_epsilon_ckv=self.kv_a_layernorm.variance_epsilon,
-            cache_mode=cache_mode)
-
-        k_nope = k_nope.view(block_num, 1, self.kv_lora_rank // nz_block_size, block_size, nz_block_size)
-        k_rope = k_rope.view(block_num, 1, self.qk_rope_head_dim // KVCACHE_NZ_DIM, block_size, KVCACHE_NZ_DIM)
-
+        if cache_mode == "PA_NZ":
+            k_nope = k_nope.view(block_num, 1, self.kv_lora_rank // nz_block_size, block_size, nz_block_size)
+            k_rope = k_rope.view(block_num, 1, self.qk_rope_head_dim // KVCACHE_NZ_DIM, block_size, KVCACHE_NZ_DIM)
+        else:
+            k_nope = nope_cache
+            k_rope = rope_cache
         q_nope = q_nope.view(bsz, self.num_local_heads, self.kv_lora_rank)
         q_pe = q_pe.view(bsz, self.num_local_heads, -1)
         return q_nope, q_pe, q_norm, k_nope, k_rope, dequant_scale_q_nope, dequant_scale_q_norm
