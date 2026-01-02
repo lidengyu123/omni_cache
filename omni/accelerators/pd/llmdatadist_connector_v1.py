@@ -126,6 +126,8 @@ class LLMDataDistConnector(KVConnectorBase_V1):
         if FLAG_ENABLE_DYNAMIC_LLMDATADIST:
             local_host_ip = get_local_ip()
             local_host_port = LLMDATADIST_BASE_PORT
+            if vllm_config.parallel_config.data_parallel_size > 1:
+                local_host_port += vllm_config.parallel_config.data_parallel_rank * vllm_config.parallel_config.tensor_parallel_size
             self.datadist_config = LLMDataDistConfig(vllm_config, local_host_ip, local_host_port, ignore_load_rank=True)
             self.host_cluster_id = self.datadist_config.host_cluster_id
             self.host_ip = local_host_ip
@@ -323,7 +325,10 @@ class PrefillConnectorWorker:
                 manager_cls = OmniBiGroupDataDistManager
                 logger.warning(f"PrefillingConnector is using Omni datadist manager for KV transfer.")
         if FLAG_ENABLE_DYNAMIC_LLMDATADIST:
-            self.datadist_manager = manager_cls(vllm_config, self.host_ip, LLMDATADIST_BASE_PORT)
+            local_host_port = LLMDATADIST_BASE_PORT
+            if vllm_config.parallel_config.data_parallel_size > 1:
+                local_host_port += vllm_config.parallel_config.data_parallel_rank * vllm_config.parallel_config.tensor_parallel_size
+            self.datadist_manager = manager_cls(vllm_config, self.host_ip, local_host_port)
         else:
             self.datadist_manager = manager_cls(vllm_config)
 
