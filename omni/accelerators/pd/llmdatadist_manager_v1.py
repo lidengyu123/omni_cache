@@ -55,6 +55,7 @@ KV_CACHE_RETRY_TIMES = 1
 KV_CACHE_RETRY_WAIT_SECOND = 1
 SYNC_KV_TIMEOUT = 5000 # ms
 LINK_TIMEOUT = 5000 # ms
+MAX_RETRIES_LINK = 3
 
 RETRYABLE_CODES = [
     LLMStatusCode.LLM_REPEAT_REQUEST,
@@ -295,8 +296,11 @@ class LLMDataDistManager:
             cluster.append_local_ip_info(self._get_local_ip(), 0)
             cluster.append_remote_ip_info(remote_host_ip, int(port))
             clusters.append(cluster)
-        ret, _ = self.data_dist_engine.link_clusters(clusters, timeout=LINK_TIMEOUT)
-        if ret != LLMStatusCode.LLM_SUCCESS:
+        for attempt in range(MAX_RETRIES_LINK):  # retry if the first link fails
+            ret, _ = self.data_dist_engine.link_clusters(clusters, timeout=LINK_TIMEOUT)
+            if ret == LLMStatusCode.LLM_SUCCESS:
+                break
+        else:  # all attempts failed
             raise Exception("link failed")
         # add the cluster_id to the dict
         if not self.data_dist_config.is_prefill:
@@ -318,8 +322,11 @@ class LLMDataDistManager:
             cluster.append_local_ip_info(self._get_local_ip(), 0)
             cluster.append_remote_ip_info(remote_host_ip, int(port))
             clusters.append(cluster)
-        ret, _ = self.data_dist_engine.unlink_clusters(clusters, timeout=LINK_TIMEOUT, force=True)
-        if ret != LLMStatusCode.LLM_SUCCESS:
+        for attempt in range(MAX_RETRIES_LINK):  # retry if the first unlink fails
+            ret, _ = self.data_dist_engine.unlink_clusters(clusters, timeout=LINK_TIMEOUT, force=True)
+            if ret == LLMStatusCode.LLM_SUCCESS:
+                break
+        else:  # all attempts failed
             raise Exception("unlink failed")
         # remove the cluster_id from the dict
         if not self.data_dist_config.is_prefill:
