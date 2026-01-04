@@ -117,4 +117,4 @@ In addition to the above steps, you can also convert logs to JSON that can be ac
 ```bashs
 python log_to_jaeger.py your_log_directory trace.json
 ```
-See more details in file ../trace/README.
+See more details in file `../trace/README.md`.
