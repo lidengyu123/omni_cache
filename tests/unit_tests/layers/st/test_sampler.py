@@ -337,8 +337,6 @@ def test_ascend_topk_topp_sampler_v1_python_fallback_matches_reference(npu_devic
 
 
 def test_ascend_sampler_v1_apply_penalties_passthrough(npu_device):
-    from omni.accelerators.reasoning_compression.config import ThinkCompressDict
-    ThinkCompressDict.reasoner_early_think_stopping_enabled = 0
     sampler = AscendSamplerV1()
     sampler.penalty_cache = None
     logits = torch.randn(2, 4, device=npu_device, dtype=torch.float32)
