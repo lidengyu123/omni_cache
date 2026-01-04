@@ -20,7 +20,6 @@
         "expert_gate_up_prefetch": 16,
         "expert_down_prefetch": 16,
         "attn_prefetch": 96,
-        "enable_scale_parallel": false,
-        "use_tnd_pa": true
+        "enable_scale_parallel": false
     }
 }
