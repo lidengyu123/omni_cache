@@ -62,7 +62,7 @@ all:
             API_PORT: 9100
             ASCEND_GLOBAL_LOG_LEVEL: 3
             HCCL_OP_EXPANSION_MODE: "AIV"
-            ASCEND_PLATFORM=A2
+            ASCEND_PLATFORM: 'A2'
             ASCEND_AICPU_PATH: /usr/local/Ascend/latest
             ASCEND_HOME_PATH: /usr/local/Ascend/latest
             ASCEND_LAUNCH_BLOCKING: 0
@@ -154,7 +154,7 @@ all:
             API_PORT: 9116
             ASCEND_GLOBAL_LOG_LEVEL: 3
             HCCL_OP_EXPANSION_MODE: "AIV"
-            ASCEND_PLATFORM=A2
+            ASCEND_PLATFORM: 'A2'
             ASCEND_AICPU_PATH: /usr/local/Ascend/latest
             ASCEND_HOME_PATH: /usr/local/Ascend/latest
             ASCEND_LAUNCH_BLOCKING: 0
@@ -220,7 +220,7 @@ all:
             extra-args:
               disable-log-requests: ''
               enable-expert-parallel: ''
-              max-num-seqs: 32
+              max-num-seqs: 8
               no-enable-prefix-caching: ''
             gpu-util: '0.92'
             kv-transfer-config:
@@ -246,7 +246,7 @@ all:
             API_PORT: 9132
             ASCEND_GLOBAL_LOG_LEVEL: 3
             HCCL_OP_EXPANSION_MODE: "AIV"
-            ASCEND_PLATFORM=A2
+            ASCEND_PLATFORM: 'A2'
             ASCEND_AICPU_PATH: /usr/local/Ascend/latest
             ASCEND_HOME_PATH: /usr/local/Ascend/latest
             ASCEND_LAUNCH_BLOCKING: 0
@@ -338,7 +338,7 @@ all:
             API_PORT: 9148
             ASCEND_GLOBAL_LOG_LEVEL: 3
             HCCL_OP_EXPANSION_MODE: "AIV"
-            ASCEND_PLATFORM=A2
+            ASCEND_PLATFORM: 'A2'
             ASCEND_AICPU_PATH: /usr/local/Ascend/latest
             ASCEND_HOME_PATH: /usr/local/Ascend/latest
             ASCEND_LAUNCH_BLOCKING: 0
@@ -431,7 +431,7 @@ all:
             API_PORT: 9000
             ASCEND_GLOBAL_LOG_LEVEL: 3
             HCCL_OP_EXPANSION_MODE: "AIV"
-            ASCEND_PLATFORM=A2
+            ASCEND_PLATFORM: 'A2'
             ASCEND_AICPU_PATH: /usr/local/Ascend/latest
             ASCEND_HOME_PATH: /usr/local/Ascend/latest
             ASCEND_LAUNCH_BLOCKING: 0
@@ -524,7 +524,7 @@ all:
             API_PORT: 9016
             ASCEND_GLOBAL_LOG_LEVEL: 3
             HCCL_OP_EXPANSION_MODE: "AIV"
-            ASCEND_PLATFORM=A2
+            ASCEND_PLATFORM: 'A2'
             ASCEND_AICPU_PATH: /usr/local/Ascend/latest
             ASCEND_HOME_PATH: /usr/local/Ascend/latest
             ASCEND_LAUNCH_BLOCKING: 0
@@ -617,7 +617,7 @@ all:
             API_PORT: 9032
             ASCEND_GLOBAL_LOG_LEVEL: 3
             HCCL_OP_EXPANSION_MODE: "AIV"
-            ASCEND_PLATFORM=A2
+            ASCEND_PLATFORM: 'A2'
             ASCEND_AICPU_PATH: /usr/local/Ascend/latest
             ASCEND_HOME_PATH: /usr/local/Ascend/latest
             ASCEND_LAUNCH_BLOCKING: 0
@@ -710,7 +710,7 @@ all:
             API_PORT: 9048
             ASCEND_GLOBAL_LOG_LEVEL: 3
             HCCL_OP_EXPANSION_MODE: "AIV"
-            ASCEND_PLATFORM=A2
+            ASCEND_PLATFORM: 'A2'
             ASCEND_AICPU_PATH: /usr/local/Ascend/latest
             ASCEND_HOME_PATH: /usr/local/Ascend/latest
             ASCEND_LAUNCH_BLOCKING: 0
