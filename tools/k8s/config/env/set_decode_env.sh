@@ -12,7 +12,7 @@ source "${TOOL_DIR}"/env/env_tools.sh
 
 # 启动脚本使用的环境变量
 set_env_from_arg_or_default "CANN_JSON_PATH" "--cann-json-path" "/usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/config/ascend910_93/aic-ascend910_93-ops-info.json" "$@"
-
+set_env_from_arg_or_default "HCCL_BUFFSIZE" "--hccl-buffsize" 400 "$@"
 set_env "CURRENT_STARTUP_ROLE" "decode"
 set_env_from_arg_or_default "MAX_MODEL_LEN" "--max-model-len" 65536 "$@"
 set_env_from_arg_or_default "MAX_NUM_SEQS" "--max-num-seqs" 8 "$@"
@@ -54,6 +54,9 @@ if [ ${NODE_IPS} ]; then
     role_node_size=$(echo "$DECODE_SERVER_IP_LIST" | tr ',' '\n' | grep -c '^')
     export ADDITIONAL_CONFIG=${DECODE_ADDITIONAL_CONFIG}
     echo "DECODE_ADDITIONAL_CONFIG is "${DECODE_ADDITIONAL_CONFIG}
+    if [ ${DECODE_HCCL_BUFFSIZE} ]; then
+        export HCCL_BUFFSIZE=${DECODE_HCCL_BUFFSIZE}
+    fi
     set_env_from_arg_or_default "EXTRA_ARGS" "--extra-args" "--disable-log-requests --enable-expert-parallel --max-num-seqs 60 --no-enable-prefix-caching --preemption-mode swap ${ADD_ARGS}" "$@"
     set_env_from_arg_or_default "MODEL_PATH" "--model-path" "/tmp/home/mind/model" "$@"
     set_env_from_arg_or_default "VLLM_ENABLE_MC2" "--vllm-enable-mc2" 0 "$@"
@@ -105,7 +108,6 @@ set_env_from_arg_or_default "TRANSFER_TORCHAIR_CACHE" "--transfer-torchair-cache
 
 set_env_from_arg_or_default "dp" "--num-dp" "${role_device_size}" "$@"
 set_env_from_arg_or_default "GPU_UTIL" "--gpu-util" 0.8 "$@"
-set_env_from_arg_or_default "HCCL_BUFFSIZE" "--hccl-buffsize" 400 "$@"
 set_env_from_arg_or_default "HCCL_OP_EXPANSION_MODE" "--hccl-op-expansion-mode" "AIV" "$@"
 set_env_from_arg_or_default "KV_ROLE" "--kv-role" "kv_consumer" "$@"
 set_env_from_arg_or_default "NUM_SERVERS" "--num-servers" "${LOCAL_DEVICE_SIZE}" "$@"
