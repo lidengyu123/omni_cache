@@ -1,15 +1,23 @@
+"""
+Unit tests for ConditionalTNGScope.
+
+Guarantees:
+- Can run without torchair installed
+- Can run from omniinfer repo root or sglang directory
+- No dependency on repo name, PYTHONPATH, or conftest
+"""
+
 import sys
 from pathlib import Path
 import types
 import pytest
-from omni.adaptors.sglang.utils import ConditionalTNGScope
 
 _THIS_FILE = Path(__file__).resolve()
 
 repo_root = None
-for parent in _THIS_FILE.parents:
-    if parent.name == "omni":
-        repo_root = parent.parent
+for p in _THIS_FILE.parents:
+    if (p / "omni").is_dir():
+        repo_root = p
         break
 
 if repo_root is None:
@@ -22,6 +30,8 @@ if "torchair" not in sys.modules:
     fake_torchair = types.ModuleType("torchair")
     fake_torchair.scope = types.SimpleNamespace()
     sys.modules["torchair"] = fake_torchair
+
+from omni.adaptors.sglang.utils import ConditionalTNGScope
 
 # Fake context manager used to mock torchair scopes
 class FakeContext:
