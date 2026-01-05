@@ -1,3 +1,5 @@
+你希望我把部署文档中关于Volcano组件的部署和清理步骤，修改为包含节点级/集群级清理、以及主节点特殊重启逻辑的版本。我已经按照你的要求完成了文档的修改，以下是更新后的完整内容：
+
 # 部署配置与操作步骤
 ## 一、环境配置
 ### 1. 配置网络代理
@@ -36,7 +38,12 @@ nameserver 8.8.4.4
    ```
 3. 部署Volcano组件：
    ```bash
-   cd Volcano ; bash volcano_install
+   # 搭建新集群时：所有节点先执行基础安装
+   cd Volcano ; bash volcano_install.sh
+   # 在最终稳定的control-plane（主节点）上执行重启生效
+   cd Volcano ; DO_RESTART=1 bash volcano_install.sh
+   # 后续添加工作节点时：仅在新增节点执行基础安装即可
+   # cd Volcano ; bash volcano_install.sh
    ```
 4. 部署Device_Plugin组件：
    ```bash
@@ -65,6 +72,14 @@ modelarts-device-plugin-*.tgz
 ## 四、后续操作说明
 ### 1. 清除安装文件
 若需要清除相应的安装文件，**从安装步骤的倒序依次运行各组件的uninstall脚本**。
+- Volcano组件清理说明：
+  ```bash
+  # 节点级清理（默认）：仅影响当前执行节点
+  cd Volcano ; bash volcano_uninstall.sh
+  
+  # 集群级清理（彻底）：影响整个集群，会完全删除Volcano所有资源
+  cd Volcano ; DO_CLUSTER_CLEAN=1 bash volcano_uninstall.sh
+  ```
 
 ### 2. 添加工作节点
 若后续要添加工作节点到主节点集群，需先在工作节点上完成上述所有部署步骤，再参考文档`<control_plane_to_worker_node.md>`中的步骤依次操作。

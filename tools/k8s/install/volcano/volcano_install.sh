@@ -5,77 +5,86 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR"
 
 ############################################
-# 1. 准备目录 & 命名空间 & 安装 YAML
+# 0. 说明
+# - 本脚本需要在每个节点各执行一次
+# - 每个节点：修 containerd + 导入本地镜像
+# - 只有最后一台节点（DO_RESTART=1）执行 Pod 重建
 ############################################
 
-echo "Step 1: Preparing directory & namespace & installing YAML..."
+DO_RESTART=${DO_RESTART:-0}   # 0: 不重建 Pod（默认）  1: 重建 Pod
 
-# 创建 Volcano 命名空间
+############################################
+# 1. 准备命名空间 & 安装 YAML（幂等）
+############################################
+
+echo "Step 1: Preparing namespace & installing Volcano YAML..."
+
 kubectl get namespace volcano-system &>/dev/null || kubectl create namespace volcano-system
 
-# 下载适配 k8s v1.31 + arm64 的 v1.12 安装 YAML
-curl -kLO https://raw.githubusercontent.com/volcano-sh/volcano/release-1.12/installer/volcano-development.yaml
+if [ ! -f volcano-development.yaml ]; then
+  curl -kLO https://raw.githubusercontent.com/volcano-sh/volcano/release-1.12/installer/volcano-development.yaml
+  sed -i 's/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/g' volcano-development.yaml
+fi
 
-# 部署 Volcano（CRD + controller + scheduler + admission 等）
-sed -i 's/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/g' volcano-development.yaml
 kubectl apply -f volcano-development.yaml
 
-echo "Volcano installation applied successfully."
+echo "Volcano YAML applied."
 
 ############################################
-# 2. 修 containerd：给 docker.io 配 TLS 跳过校验
+# 2. 修 containerd：docker.io TLS skip verify
 ############################################
 
-echo "Step 2: Ensuring unique TLS skip verify for docker.io in containerd..."
+echo "Step 2: Configuring containerd..."
 
 CONFIG_FILE="/etc/containerd/config.toml"
+UNIT_DIR="/etc/systemd/system/containerd.service.d"
+UNIT_FILE="$UNIT_DIR/10-config.conf"
 
-# 1. 删除所有旧的 docker.io TLS 配置块（防止历史重复）
+if [ ! -f "$CONFIG_FILE" ]; then
+  mkdir -p /etc/containerd
+  containerd config default > "$CONFIG_FILE"
+fi
+
+if ! systemctl cat containerd | grep -q -- '--config'; then
+  mkdir -p "$UNIT_DIR"
+  cat >"$UNIT_FILE" <<EOF
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/containerd --config $CONFIG_FILE
+EOF
+  systemctl daemon-reexec
+  systemctl daemon-reload
+fi
+
 sed -i '/registry\.configs\."docker\.io"\.tls\]/,+3d' "$CONFIG_FILE"
 
-# 2. 追加唯一正确的一份
-cat <<'EOF' >> "$CONFIG_FILE"
+cat >>"$CONFIG_FILE" <<'EOF'
 
 [plugins."io.containerd.grpc.v1.cri".registry.configs."docker.io".tls]
   insecure_skip_verify = true
 EOF
 
-# 3. 重启 containerd 并做存活校验
-systemctl daemon-reload
 systemctl restart containerd
 sleep 2
 
-if ! systemctl is-active --quiet containerd; then
-  echo "[FATAL] containerd failed to start after applying docker.io TLS skip verify!"
-  journalctl -u containerd -n 50 --no-pager
+systemctl is-active --quiet containerd || {
+  journalctl -u containerd -n 80 --no-pager
   exit 1
-else
-  echo "[OK] docker.io TLS skip verify applied successfully (unique)"
-fi
+}
 
-# 4. 强制唯一性校验（保险丝）
-CNT=$(grep -c 'registry.configs."docker.io".tls' "$CONFIG_FILE")
-if [ "$CNT" -ne 1 ]; then
-  echo "[FATAL] docker.io TLS block count is $CNT (expected: 1)"
-  exit 1
-fi
+echo "containerd configured."
 
 ############################################
-# 3 使用本地 Volcano 镜像（假设镜像已下载至本地路径） 
+# 3. 导入本地 Volcano 镜像（仅影响本节点）
 ############################################
 
 echo "Step 3: Importing local Volcano images..."
 
-# admission / init Job 用的 webhook 镜像
 ctr -n=k8s.io images import "$SCRIPT_DIR/vc-webhook-manager-v1.12.2.tar"
-
-# scheduler 镜像
 ctr -n=k8s.io images import "$SCRIPT_DIR/vc-scheduler-v1.12.2.tar"
-
-# controller-manager 镜像
 ctr -n=k8s.io images import "$SCRIPT_DIR/vc-controller-manager-v1.12.2.tar"
 
-echo "Local Volcano images imported successfully."
+echo "Local images imported."
 
 ############################################
 # 3.1 直接拉取 Volcano 相关镜像
@@ -89,60 +98,78 @@ echo "Local Volcano images imported successfully."
 # controller-manager 镜像
 #ctr -n=k8s.io images pull docker.io/volcanosh/vc-controller-manager:v1.12.2
 
-
 ############################################
-# 4. 手工创建 admission 所需的 TLS Secret
-############################################
-
-echo "Step 4: Creating TLS secret for admission..."
-
-# 生成自签私钥 & 证书（10 年）
-openssl genrsa -out volcano-tls.key 2048
-openssl req -x509 -new -nodes \
-  -key volcano-tls.key \
-  -sha256 -days 3650 \
-  -out volcano-tls.crt \
-  -subj "/CN=volcano-admission-service.volcano-system.svc"
-
-# 使用 dry-run + apply 
-kubectl create secret generic volcano-admission-secret \
-  --from-file=tls.crt=volcano-tls.crt \
-  --from-file=tls.key=volcano-tls.key \
-  --from-file=ca.crt=volcano-tls.crt \
-  -n volcano-system \
-  --dry-run=client -o yaml | kubectl apply -f -
-
-# 确认 Secret 状态
-kubectl get secret volcano-admission-secret -n volcano-system
-
-echo "[OK] TLS secret for admission created or updated successfully."
-
-############################################
-# 5. 清理 init Job & 强制重建 Volcano 核心 Pod
+# 4. admission TLS Secret（只在不存在时创建）
 ############################################
 
-echo "Step 5: Cleaning up init Job & forcing restart of Volcano core Pods..."
+echo "Step 4: Ensuring admission TLS secret..."
 
-# 删掉 admission 的 init Job
-kubectl delete job volcano-admission-init -n volcano-system
+if kubectl get secret volcano-admission-secret -n volcano-system &>/dev/null; then
+  echo "admission TLS secret already exists, skip creation."
+else
+  cat > volcano-openssl.cnf <<'EOF'
+[ req ]
+default_bits       = 2048
+prompt             = no
+default_md         = sha256
+req_extensions     = req_ext
+distinguished_name = dn
 
-# 确保 init Job 相关 Pod 全部清掉
-kubectl delete pod -n volcano-system -l job-name=volcano-admission-init --force --grace-period=0
+[ dn ]
+CN = volcano-admission-service.volcano-system.svc
 
-# 重建 admission / scheduler / controllers 的 Pod，让它们用本地镜像 + 新 secret
-kubectl delete pod -n volcano-system -l app=volcano-admission --force --grace-period=0
-kubectl delete pod -n volcano-system -l app=volcano-controllers --force --grace-period=0
-kubectl delete pod -n volcano-system -l app=volcano-scheduler --force --grace-period=0
+[ req_ext ]
+subjectAltName = @alt_names
 
-echo "Volcano core Pods restarted successfully."
+[ alt_names ]
+DNS.1 = volcano-admission-service
+DNS.2 = volcano-admission-service.volcano-system
+DNS.3 = volcano-admission-service.volcano-system.svc
+EOF
+
+  openssl genrsa -out volcano-tls.key 2048
+  openssl req -x509 -new -nodes \
+    -key volcano-tls.key \
+    -days 3650 \
+    -out volcano-tls.crt \
+    -config volcano-openssl.cnf
+
+  kubectl create secret generic volcano-admission-secret \
+    --from-file=tls.crt=volcano-tls.crt \
+    --from-file=tls.key=volcano-tls.key \
+    --from-file=ca.crt=volcano-tls.crt \
+    -n volcano-system
+fi
 
 ############################################
-# 6. 最终验证
+# 5. 仅在 DO_RESTART=1 时执行核心 Pod 重建
 ############################################
 
-echo "Step 6: Verifying Pods status..."
+if [ "$DO_RESTART" != "1" ]; then
+  echo "Step 5: Skip Pod restart (DO_RESTART=0)."
+else
+  echo "Step 5: Restarting Volcano core components..."
 
-sleep 15
+  kubectl delete job volcano-admission-init -n volcano-system --ignore-not-found
 
+  kubectl delete pod -n volcano-system -l app=volcano-admission --force --grace-period=0
+  kubectl delete pod -n volcano-system -l app=volcano-controllers --force --grace-period=0
+
+  echo "Waiting for volcano-admission to be Ready..."
+  kubectl wait --for=condition=Available deployment/volcano-admission \
+    -n volcano-system \
+    --timeout=180s
+
+  kubectl delete pod -n volcano-system -l app=volcano-scheduler --force --grace-period=0
+
+  echo "Volcano core Pods restarted."
+fi
+
+############################################
+# 6. 最终状态检查
+############################################
+
+echo "Step 6: Final status check..."
 kubectl get pods -n volcano-system
-echo "Deployment complete! Volcano core components should be running."
+
+echo "Done."
