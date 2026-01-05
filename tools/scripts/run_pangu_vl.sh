@@ -9,7 +9,7 @@ export USING_LCCL_COM=0
 export OMNI_USE_PANGU=1
 export FORCE_ENABLE_CHUNK_PREFILL=1
 export HCCL_OP_EXPANSION_MODE="AIV"
-export VLL_ALLOW_LONG_MAX_MODEL_LEN=1
+export VLLM_ALLOW_LONG_MAX_MODEL_LEN=1
 export PYTORCH_NPU_ALLOC_CONF=expandable_segments:True
 
 export HCCL_RDMA_TIMEOUT=5
@@ -21,6 +21,7 @@ export OMNI_REUSE_PREFILLED_TOKENS=1
 export OMNI_SKIP_DECODE_TOKENIZE=1
 export HCCL_BUFFSIZE=1000
 export HCCL_CONNECT_TIMEOUT=1800
+export HCCL_EXEC_TIMEOUT=1800
 export HCCL_INTRA_ROCE_ENABLE=1
 export HCCL_INTRA_PCIE_ENABLE=0
 
@@ -30,6 +31,8 @@ python start_api_servers.py \
     --num-servers 1 \
     --model-path /data/weights/7BV5_VL \
     --master-ip 127.0.0.1 \
+    --base-api-port 8088 \
+    --master-port 62345 \
     --tp 1 \
     --max-model-len 32768 \
     --served-model-name openpangu_vl \
