@@ -461,7 +461,7 @@ class LLMDataDistManager:
         
         p_rank_start = get_p_start_rank(prefill_tp_size, 1, decode_tp_size, self.dp_size,
                                         decode_num, decode_id, d_rank)
-        p_rank_list = [p_rank_start + dp_idx * prefill_tp_size for dp_idx in range(self.prefill_dp_size)]
+        p_rank_list = [p_rank_start + prefill_dp_rank * prefill_tp_size]
         cluster_id_list = []
         for p_rank in p_rank_list:
             ip_port = ip_ports[p_rank // NUM_DIE_PER_MACH]
