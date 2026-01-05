@@ -40,11 +40,13 @@ CONFIG_FILE="/etc/containerd/config.toml"
 UNIT_DIR="/etc/systemd/system/containerd.service.d"
 UNIT_FILE="$UNIT_DIR/10-config.conf"
 
+# 2.0 确保 config.toml 存在
 if [ ! -f "$CONFIG_FILE" ]; then
   mkdir -p /etc/containerd
   containerd config default > "$CONFIG_FILE"
 fi
 
+# 2.1 确保 containerd 使用 --config 启动
 if ! systemctl cat containerd | grep -q -- '--config'; then
   mkdir -p "$UNIT_DIR"
   cat >"$UNIT_FILE" <<EOF
@@ -56,14 +58,30 @@ EOF
   systemctl daemon-reload
 fi
 
-sed -i '/registry\.configs\."docker\.io"\.tls\]/,+3d' "$CONFIG_FILE"
+# 2.2 幂等处理 docker.io TLS 配置（关键修复点）
+TLS_BLOCK='[plugins."io.containerd.grpc.v1.cri".registry.configs."docker.io".tls]'
+TLS_COUNT=$(grep -cF "$TLS_BLOCK" "$CONFIG_FILE" || true)
 
-cat >>"$CONFIG_FILE" <<'EOF'
+if [ "$TLS_COUNT" -eq 0 ]; then
+  echo "Adding docker.io TLS skip verify config"
+  cat >>"$CONFIG_FILE" <<'EOF'
 
 [plugins."io.containerd.grpc.v1.cri".registry.configs."docker.io".tls]
   insecure_skip_verify = true
 EOF
+elif [ "$TLS_COUNT" -eq 1 ]; then
+  echo "docker.io TLS config already present, skip"
+else
+  echo "Multiple docker.io TLS configs found ($TLS_COUNT), cleaning up"
+  sed -i '/registry\.configs\."docker\.io"\.tls\]/,/^\s*$/d' "$CONFIG_FILE"
+  cat >>"$CONFIG_FILE" <<'EOF'
 
+[plugins."io.containerd.grpc.v1.cri".registry.configs."docker.io".tls]
+  insecure_skip_verify = true
+EOF
+fi
+
+# 2.3 重启 containerd 并校验
 systemctl restart containerd
 sleep 2
 
@@ -89,13 +107,8 @@ echo "Local images imported."
 ############################################
 # 3.1 直接拉取 Volcano 相关镜像
 ############################################
-# admission / init Job 用的 webhook 镜像
 #ctr -n=k8s.io images pull docker.io/volcanosh/vc-webhook-manager:v1.12.2
-
-# scheduler 镜像
 #ctr -n=k8s.io images pull docker.io/volcanosh/vc-scheduler:v1.12.2
-
-# controller-manager 镜像
 #ctr -n=k8s.io images pull docker.io/volcanosh/vc-controller-manager:v1.12.2
 
 ############################################
@@ -107,38 +120,43 @@ echo "Step 4: Ensuring admission TLS secret..."
 if kubectl get secret volcano-admission-secret -n volcano-system &>/dev/null; then
   echo "admission TLS secret already exists, skip creation."
 else
-  cat > volcano-openssl.cnf <<'EOF'
-[ req ]
-default_bits       = 2048
-prompt             = no
-default_md         = sha256
-req_extensions     = req_ext
-distinguished_name = dn
+  echo "Generating admission TLS cert with SAN..."
 
-[ dn ]
+  openssl genrsa -out volcano-tls.key 2048
+
+  cat > openssl-volcano.cnf <<'EOF'
+[req]
+prompt = no
+distinguished_name = dn
+x509_extensions = v3_req
+
+[dn]
 CN = volcano-admission-service.volcano-system.svc
 
-[ req_ext ]
-subjectAltName = @alt_names
+[v3_req]
+subjectAltName = @alt
 
-[ alt_names ]
+[alt]
 DNS.1 = volcano-admission-service
 DNS.2 = volcano-admission-service.volcano-system
 DNS.3 = volcano-admission-service.volcano-system.svc
+DNS.4 = volcano-admission-service.volcano-system.svc.cluster.local
 EOF
 
-  openssl genrsa -out volcano-tls.key 2048
   openssl req -x509 -new -nodes \
     -key volcano-tls.key \
+    -sha256 \
     -days 3650 \
     -out volcano-tls.crt \
-    -config volcano-openssl.cnf
+    -config openssl-volcano.cnf \
+    -extensions v3_req
 
   kubectl create secret generic volcano-admission-secret \
     --from-file=tls.crt=volcano-tls.crt \
     --from-file=tls.key=volcano-tls.key \
     --from-file=ca.crt=volcano-tls.crt \
-    -n volcano-system
+    -n volcano-system \
+    --dry-run=client -o yaml | kubectl apply -f -
 fi
 
 ############################################

@@ -167,7 +167,7 @@ echo ">>> Step 9: Removing local TLS cert files..."
 rm -f "$SCRIPT_DIR/volcano-tls.key" "$SCRIPT_DIR/volcano-tls.crt" 2>/dev/null || true
 
 ############################################
-# 10 本地安装目录处理
+# 10 本地安装目录处理（保留）
 ############################################
 
 echo ">>> Step 10: Keeping local Volcano files (offline assets preserved)"

@@ -45,7 +45,10 @@ nameserver 8.8.4.4
    ```
 4. 部署Device_Plugin组件：
    ```bash
-   cd Device_Plugin ; bash dp_install
+   # 第一次安装/升级版本时（所有节点）
+   cd Device_Plugin ; DO_RESTART=1 bash dp_install.sh
+   # 后续新增worker节点时（仅新增节点执行）
+   # cd Device_Plugin ; bash dp_install.sh
    ```
 
 ## 三、部署组件所需依赖包
@@ -78,6 +81,14 @@ modelarts-device-plugin-*.tgz
   # 集群级清理（彻底）：影响整个集群，会完全删除Volcano所有资源
   cd Volcano ; DO_CLUSTER_CLEAN=1 bash volcano_uninstall.sh
   ```
+- Device_Plugin组件清理说明：
+  ```bash
+  # 节点级清理（默认）：仅清理当前节点（适用于调试/修复containerd/重新安装DP）
+  cd Device_Plugin ; bash dp_uninstall.sh
+  
+  # 集群级清理（彻底）：从整个集群中卸载Device Plugin
+  cd Device_Plugin ; DO_CLUSTER_CLEAN=1 bash dp_uninstall.sh
+  ```
 
 ### 2. 添加工作节点
-若后续要添加工作节点到主节点集群，需先在工作节点上完成上述所有部署步骤，再参考文档`<control_plane_to_worker_node.md>`中的步骤依次操作。
+若后续要添加工作节点到主节点集群，需先在工作节点上完成上述所有部署步骤（其中Volcano和Device_Plugin组件仅需执行基础安装脚本：`bash volcano_install.sh` 和 `bash dp_install.sh`），再参考文档`<control_plane_to_worker_node.md>`中的步骤依次操作。

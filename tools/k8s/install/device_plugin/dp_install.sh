@@ -2,120 +2,146 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-cd "$SCRIPT_DIR"
 
 ############################################
-# 1. 准备 Device Plugin 包和工作目录
+# 0. 说明
+# - 默认：仅节点级准备（安全）
+# - DO_RESTART=1：允许集群级 reconcile（慎用）
 ############################################
-echo "Step 1: Preparing Device Plugin package and working directory..."
 
-# 对NPU节点增加标注的标签
-echo "Adding label to NPU node..."
-kubectl label nodes $(hostname) accelerator/huawei-npu="" --overwrite
+DO_RESTART=${DO_RESTART:-0}   # 0: 节点级（默认） 1: 集群级
 
-# 解压 Helm chart
-echo "Extracting Device Plugin Helm chart..."
-TAR_FILE=modelarts-device-plugin-*.tgz
+############################################
+# 1. 基础检查
+############################################
 
-if ! ls $TAR_FILE >/dev/null 2>&1; then
-  echo "[FATAL] ERROR: No tar file found in current directory: $TAR_FILE"
+if [[ $EUID -ne 0 ]]; then
+  echo "[FATAL] 请使用 root 执行"
   exit 1
 fi
 
-tar -zxf $TAR_FILE
-
-
-# 确保已经进入到正确的目录
-cd modelarts-device-plugin || { echo "Failed to navigate to modelarts-device-plugin directory."; exit 1; }
-
-echo "Helm chart extracted successfully."
-
-############################################
-# 2. 修改 values.yaml：指定镜像 & 社区版 K8s
-############################################
-
-echo "Step 2: Modifying values.yaml to specify image and community K8s..."
-
-# 检查 values.yaml 是否已经包含修改的镜像和 isCommunityK8s 配置
-if ! grep -q "image: registry-cbu.huawei.com/modelarts-rse/modelarts-device-plugin:7.3.0-20250926111134.aarch64" values.yaml; then
-    # 修改镜像
-    sed -i '/image:/c\  image: registry-cbu.huawei.com/modelarts-rse/modelarts-device-plugin:7.3.0-20250926111134.aarch64' values.yaml
-    echo "Image updated successfully."
-else
-    echo "Image is already set to the required value."
+if ! command -v kubectl &>/dev/null; then
+  echo "[FATAL] kubectl 不存在"
+  exit 1
 fi
 
-# 修改 isCommunityK8s 为 true
-if ! grep -q "isCommunityK8s: true" values.yaml; then
-    # 更新 isCommunityK8s 配置
-    sed -i '/isCommunityK8s:/c\  isCommunityK8s: true' values.yaml
-    echo "isCommunityK8s set to true."
-else
-    echo "isCommunityK8s is already set to true."
+echo "[OK] basic check passed"
+
+############################################
+# 2. 给当前节点打 NPU 标签（幂等）
+############################################
+
+echo "Step 2: Labeling node..."
+
+NODE_NAME=$(kubectl get nodes --no-headers | awk '{print $1}' | grep "$(hostname -s)" || true)
+
+if [ -z "$NODE_NAME" ]; then
+  echo "[FATAL] 无法识别当前节点名"
+  exit 1
 fi
 
-echo "values.yaml updated successfully."
+kubectl label node "$NODE_NAME" accelerator/huawei-npu=true --overwrite
 
 ############################################
-# 3. 调整 containerd：关闭 registry-cbu TLS 校验
+# 3. containerd：确保真正加载 config.toml（关键）
 ############################################
 
-echo "Step 3: Adjusting containerd to skip TLS verification for registry-cbu..."
-
-# 检查并修改 /etc/containerd/config.toml 配置文件
-echo ">>> Ensuring unique TLS skip verify for registry-cbu (idempotent)..."
+echo "Step 3: Ensuring containerd uses config.toml..."
 
 CONFIG_FILE="/etc/containerd/config.toml"
+UNIT_DIR="/etc/systemd/system/containerd.service.d"
+UNIT_FILE="$UNIT_DIR/10-config.conf"
 
-# 1. 先删除所有旧的 registry-cbu tls 配置块（防止历史重复）
-sed -i '/registry-cbu\.huawei\.com"\.tls\]/,+3d' "$CONFIG_FILE"
+if [ ! -f "$CONFIG_FILE" ]; then
+  mkdir -p /etc/containerd
+  containerd config default > "$CONFIG_FILE"
+fi
 
-# 2. 追加唯一正确的一份
-cat <<'EOF' >> "$CONFIG_FILE"
+if ! systemctl cat containerd | grep -q -- '--config'; then
+  mkdir -p "$UNIT_DIR"
+  cat >"$UNIT_FILE" <<EOF
+[Service]
+ExecStart=
+ExecStart=/usr/local/bin/containerd --config $CONFIG_FILE
+EOF
+  systemctl daemon-reexec
+  systemctl daemon-reload
+fi
+
+############################################
+# 4. containerd：registry-cbu TLS skip verify（幂等 & 唯一）
+############################################
+
+echo "Step 4: Configuring registry-cbu TLS skip verify..."
+
+# 清理历史残留（只删目标 registry）
+sed -i '/registry\.configs\."registry-cbu\.huawei\.com"\.tls\]/,+3d' "$CONFIG_FILE"
+
+# 仅在不存在时追加
+if ! grep -q 'registry-cbu\.huawei\.com".tls' "$CONFIG_FILE"; then
+  cat >>"$CONFIG_FILE" <<'EOF'
 
 [plugins."io.containerd.grpc.v1.cri".registry.configs."registry-cbu.huawei.com".tls]
   insecure_skip_verify = true
 EOF
-
-# 3. 重启 containerd 并做存活校验
-systemctl daemon-reload
-systemctl restart containerd
-sleep 2
-
-if ! systemctl is-active --quiet containerd; then
-  echo "[FATAL] containerd failed to start after updating TLS skip verify!"
-  journalctl -u containerd -n 50 --no-pager
-  exit 1
+  NEED_RESTART=1
 else
-  echo "[OK] TLS skip verify for registry-cbu applied successfully (unique)"
+  NEED_RESTART=0
 fi
 
 ############################################
-# 4. 安装 Device Plugin Helm Chart
+# 5. 重启 containerd（仅必要时）
 ############################################
 
-echo "Step 4: Installing Device Plugin Helm chart..."
-
-# 如果已安装过，则先卸载
-helm uninstall madp -n kube-system 2>/dev/null || true
-
-# 执行 Helm 安装
-helm install madp "$SCRIPT_DIR/modelarts-device-plugin" \
-  -f "$SCRIPT_DIR/modelarts-device-plugin/values.yaml" \
-  -n kube-system
-
-echo "Device Plugin Helm chart installed successfully."
+if [ "$NEED_RESTART" = "1" ]; then
+  echo "Restarting containerd..."
+  systemctl restart containerd
+  sleep 2
+  systemctl is-active --quiet containerd || {
+    journalctl -u containerd -n 80 --no-pager
+    exit 1
+  }
+else
+  echo "containerd already configured, skip restart."
+fi
 
 ############################################
-# 5. 检查 Pod 状态
+# 6. 集群级：Device Plugin（仅 DO_RESTART=1）
 ############################################
 
-echo "Step 5: Verifying Pod status..."
+if [ "$DO_RESTART" != "1" ]; then
+  echo "Step 6: Skip cluster-level install (DO_RESTART=0)"
+else
+  echo "Step 6: Applying Device Plugin (cluster-level)..."
 
-# 等待几秒钟，确保 Pod 启动
-sleep 6
+  TAR_FILE="$SCRIPT_DIR"/modelarts-device-plugin-*.tgz
+  if ! ls $TAR_FILE >/dev/null 2>&1; then
+    echo "[FATAL] Device Plugin Helm 包不存在"
+    exit 1
+  fi
 
-# 检查 Device Plugin Pod 状态
-kubectl get pods -n kube-system | grep -i device-plugin
+  rm -rf "$SCRIPT_DIR/modelarts-device-plugin"
+  tar -zxf $TAR_FILE -C "$SCRIPT_DIR"
 
-echo "Deployment complete! Device Plugin Pod should be running."
+  cd "$SCRIPT_DIR/modelarts-device-plugin"
+
+  IMAGE="registry-cbu.huawei.com/modelarts-rse/modelarts-device-plugin:7.3.0-20250926111134.aarch64"
+
+  sed -i "s|image:.*|image: $IMAGE|" values.yaml
+  sed -i "s|isCommunityK8s:.*|isCommunityK8s: true|" values.yaml
+
+  helm upgrade --install madp \
+    "$SCRIPT_DIR/modelarts-device-plugin" \
+    -n kube-system
+fi
+
+############################################
+# 7. 状态检查
+############################################
+
+echo "Step 7: Verification..."
+
+kubectl get nodes "$NODE_NAME" -o json | grep huawei.com/ascend || true
+kubectl get pods -n kube-system | grep -i device-plugin || true
+
+echo "Done."

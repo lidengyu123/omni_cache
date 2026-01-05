@@ -65,9 +65,9 @@ kubectl get nodes
 kubectl get pods -n kube-system
 ```
 
-你应该看到所有节点都处于 `Ready` 状态，且集群中没有异常。
+你应该看到所有节点都处于 `Ready` 状态，且集群中没有异常，继续进行后续操作。
 
-## 补充：配置工作节点Device Plugin（DP）
+## 配置工作节点Device Plugin（DP）
 ### 步骤1：为工作节点添加标签
 在控制平面节点上为工作节点添加标签（注：`hostname` 填写你插入的相应工作节点的节点名字）：
 
