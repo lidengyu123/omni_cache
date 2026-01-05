@@ -21,7 +21,6 @@
 import torch
 import torch_npu
 import torch.nn as nn
-import contextlib
 from typing import Optional, List, Dict
 
 from vllm.attention.layer import Attention
@@ -35,44 +34,6 @@ from omni.adaptors.vllm.forward_context import set_forward_context
 from omni.layers.sampler import random_choice
 from omni.layers.attention.backend.attention import AscendAttentionState
 from omni.models.config_loader.loader import model_extra_config
-
-@contextlib.contextmanager
-def _set_temporary_value_dict(obj, attr_name, temp_value):
-    """Temporarily set a dict key and restore it afterwards."""
-    existed = attr_name in obj
-    original_value = obj[attr_name] if existed else None
-    try:
-        obj[attr_name] = temp_value
-        yield
-    finally:
-        if existed:
-            obj[attr_name] = original_value
-        else:
-            obj.pop(attr_name, None)
-
-@contextlib.contextmanager
-def _set_temporary_value_non_dict(obj, attr_name, temp_value):
-    """Temporarily set an attribute and restore it afterwards."""
-    existed = hasattr(obj, attr_name)
-    original_value = getattr(obj, attr_name) if existed else None
-    try:
-        setattr(obj, attr_name, temp_value)
-        yield
-    finally:
-        if existed:
-            setattr(obj, attr_name, original_value)
-        else:
-            if hasattr(obj, attr_name):
-                delattr(obj, attr_name)
-
-@contextlib.contextmanager
-def set_temporary_value(obj, attr_name, temp_value):
-    if isinstance(obj, dict):
-        with _set_temporary_value_dict(obj, attr_name, temp_value):
-            yield
-    else:
-        with _set_temporary_value_non_dict(obj, attr_name, temp_value):
-            yield
 
 def mark_static_for_graph_default(
         input_ids,
@@ -127,11 +88,8 @@ class PostDrafter(EagleProposer):
             self.vllm_config.speculative_config.draft_model_config
         target_attn_layer_names = set(
             get_layers_from_vllm_config(self.vllm_config, Attention).keys())
-        
-        with set_temporary_value(self.vllm_config, 
-                "quant_config", 
-                VllmConfig._get_quantization_config(draft_model_config, self.vllm_config.load_config)):
-            self.model = get_model(vllm_config=self.vllm_config, model_config=draft_model_config)
+
+        self.model = get_model(vllm_config=self.vllm_config, model_config=draft_model_config)
         self.model.set_share_weight(target_model)
 
         draft_attn_layer_names = (

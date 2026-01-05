@@ -80,7 +80,7 @@ class Eagle3Qwen2DecoderLayer(Qwen2DecoderLayer):
             prefix=f"{prefix}.self_attn.qkv_proj",
         )
 
-        if model_extra_config.operator_opt_config.enable_c8:            
+        if model_extra_config.operator_opt_config.enable_c8:
             head_dim = self.self_attn.head_dim
             dtype = get_current_vllm_config().model_config.dtype
             self.self_attn.attn.k_scale = torch.ones(
@@ -91,7 +91,7 @@ class Eagle3Qwen2DecoderLayer(Qwen2DecoderLayer):
                 (1, 1, head_dim),
                 dtype=dtype
             )
-
+        
         self.hidden_norm = RMSNormFlashComm(config.hidden_size, eps=config.rms_norm_eps)
 
         if getattr(config, "norm_before_residual", False):
@@ -230,10 +230,15 @@ class Eagle3Qwen2ForCausalLM(Qwen2ForCausalLM, GraphCompileConfiguration):
         target_layer_num = vllm_config.model_config.get_num_layers(
             vllm_config.parallel_config)
         self.target_layer_num = target_layer_num
+
+        draft_model_config = vllm_config. \
+            speculative_config.draft_model_config
+        quant_config = VllmConfig._get_quantization_config(draft_model_config, vllm_config.load_config)
+
         self.model = Eagle3Qwen2Model(
             config=self.config,
             cache_config=vllm_config.cache_config,
-            quant_config=vllm_config.quant_config,
+            quant_config=quant_config,
                                 prefix="model",
                                 start_layer_id=target_layer_num)
 
