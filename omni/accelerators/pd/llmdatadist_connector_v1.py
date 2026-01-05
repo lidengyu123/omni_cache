@@ -561,8 +561,6 @@ class DecodeConnectorWorker:
                 logger.warning(f"DecodeConnector is using Omni datadist manager for KV transfer.")
         if FLAG_ENABLE_DYNAMIC_LLMDATADIST:
             local_host_port = LLMDATADIST_BASE_PORT
-            if vllm_config.parallel_config.data_parallel_size > 1:
-                local_host_port += vllm_config.parallel_config.data_parallel_rank * vllm_config.parallel_config.tensor_parallel_size
             self.datadist_manager = manager_cls(vllm_config, host_ip, local_host_port)
         else:
             self.datadist_manager = manager_cls(vllm_config)
