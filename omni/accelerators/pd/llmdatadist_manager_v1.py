@@ -69,6 +69,9 @@ RETRYABLE_CODES = [
 
 NUM_DIE_PER_MACH = int(os.getenv("NUM_DIE_PER_MACH", "16"))
 
+P_NODE_LIST_RAW = os.getenv("P_NODE_LIST", "")
+P_NODE_LIST = [node.strip() for node in P_NODE_LIST_RAW.split(",") if node.strip()] if P_NODE_LIST_RAW else []
+
 def get_kv_producer_pp_partitions(num_hidden_layers: int, pp_size: int, num_mtp_layers: int = 0, kv_producer_pp_partitions_str: Optional[str] = None) -> list[int]:
     if kv_producer_pp_partitions_str is not None and kv_producer_pp_partitions_str != "null":
         try:
@@ -131,7 +134,11 @@ class LLMDataDistConfig:
                                                                        num_mtp_layers,
                                                                        self.kv_transfer_config.kv_connector_extra_config.get("kv_producer_pp_partitions", None))
 
-        host_ip_list = self._get_worker_ips()
+        if P_NODE_LIST and self.kv_role_tmp == "kv_producer":
+            # override the host_ip_list when P_NODE_LIST is set
+            host_ip_list = P_NODE_LIST
+        else:
+            host_ip_list = self._get_worker_ips()
         self.host_ip_list = host_ip_list
 
         timestamp_ms = round(time.monotonic() * 1_000)
