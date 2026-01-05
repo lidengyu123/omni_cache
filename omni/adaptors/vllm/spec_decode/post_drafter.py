@@ -36,12 +36,9 @@ from omni.layers.sampler import random_choice
 from omni.layers.attention.backend.attention import AscendAttentionState
 from omni.models.config_loader.loader import model_extra_config
 
-
 @contextlib.contextmanager
 def _set_temporary_value_dict(obj, attr_name, temp_value):
-    """
-    Temporarily set a value for a dict key and restore it afterwards.
-    """
+    """Temporarily set a dict key and restore it afterwards."""
     existed = attr_name in obj
     original_value = obj[attr_name] if existed else None
     try:
@@ -55,9 +52,7 @@ def _set_temporary_value_dict(obj, attr_name, temp_value):
 
 @contextlib.contextmanager
 def _set_temporary_value_non_dict(obj, attr_name, temp_value):
-    """
-    Temporarily set an attribute for a non-dict object and restore it afterwards.
-    """
+    """Temporarily set an attribute and restore it afterwards."""
     existed = hasattr(obj, attr_name)
     original_value = getattr(obj, attr_name) if existed else None
     try:
@@ -72,19 +67,12 @@ def _set_temporary_value_non_dict(obj, attr_name, temp_value):
 
 @contextlib.contextmanager
 def set_temporary_value(obj, attr_name, temp_value):
-    """
-    Dispatch temporary value setting based on object type.
-
-    - For dict objects, delegate to _set_temporary_value_dict
-    - For non-dict objects, delegate to _set_temporary_value_non_dict
-
-    The behavior is equivalent to the original implementation, while
-    avoiding repeated isinstance(obj, dict) checks and improving readability.
-    """
     if isinstance(obj, dict):
-        yield from _set_temporary_value_dict(obj, attr_name, temp_value)
+        with _set_temporary_value_dict(obj, attr_name, temp_value):
+            yield
     else:
-        yield from _set_temporary_value_non_dict(obj, attr_name, temp_value)
+        with _set_temporary_value_non_dict(obj, attr_name, temp_value):
+            yield
 
 def mark_static_for_graph_default(
         input_ids,
