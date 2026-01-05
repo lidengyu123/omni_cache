@@ -40,6 +40,6 @@ python start_api_servers.py \
     --gpu-util 0.9 \
     --extra-args "--max-num-batched-tokens 32768 --max-num-seqs 144" \
     --no-enable-prefix-caching \
-    --additional-config '{"graph_model_compile_config":{"level":1, "use_ge_graph_cached":false, "block_num_floating_range":50, "decode_gear_list":[64]}, "enable_htbrid_mode": true}'
+    --additional-config '{"graph_model_compile_config":{"level":1, "use_ge_graph_cached":false, "block_num_floating_range":50, "decode_gear_list":[64]}, "enable_hybrid_graph_mode": true}' \
 
 
