@@ -54,7 +54,6 @@ if [ ${NODE_IPS} ]; then
     role_node_size=$(echo "$DECODE_SERVER_IP_LIST" | tr ',' '\n' | grep -c '^')
     export ADDITIONAL_CONFIG=${DECODE_ADDITIONAL_CONFIG}
     echo "DECODE_ADDITIONAL_CONFIG is "${DECODE_ADDITIONAL_CONFIG}
-    export HCCL_BUFFSIZE=${DECODE_HCCL_BUFFSIZE}
     set_env_from_arg_or_default "EXTRA_ARGS" "--extra-args" "--disable-log-requests --enable-expert-parallel --max-num-seqs 60 --no-enable-prefix-caching --preemption-mode swap ${ADD_ARGS}" "$@"
     set_env_from_arg_or_default "MODEL_PATH" "--model-path" "/tmp/home/mind/model" "$@"
     set_env_from_arg_or_default "VLLM_ENABLE_MC2" "--vllm-enable-mc2" 0 "$@"
