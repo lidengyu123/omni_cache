@@ -58,6 +58,8 @@ from omni.adaptors.vllm.platform import NPUPlatform
 from omni.adaptors.vllm.spec_decode.post_drafter import PostDrafter
 from omni.adaptors.vllm.worker.cache_engine import CacheEngine
 from omni.adaptors.vllm.utils import get_attr_by_names
+from omni.accelerators.reasoning_compression.apply import init_reasoner_compression_configs
+from omni.accelerators.reasoning_compression.config import ThinkCompressDict
 
 import json
 profiling_is_set = os.getenv("PROFILING_NAMELIST", None) is not None
@@ -128,6 +130,7 @@ def mark_static_for_graph_default(
 
 class NPUModelRunner(GPUModelRunner):
     def __init__(self, vllm_config: VllmConfig, device: torch.device):
+        init_reasoner_compression_configs(vllm_config)
         super().__init__(vllm_config, device)
         self.cache_engine = None
         self.head_size = self.model_config.get_head_size()
@@ -151,6 +154,10 @@ class NPUModelRunner(GPUModelRunner):
             self.combine_block = 1
             self.use_process_before_sample = False
         self.curr_step = 0
+        if self.total_step > 1:
+            self.prepare_inputs_event = torch.Event()
+        else:
+            self.prepare_inputs_event = None
         num_tokens_per_reqs_decode = 1 if not self.use_spec_decode else (1 + self.speculative_config.num_speculative_tokens)
         self.num_tokens_per_reqs_decode = num_tokens_per_reqs_decode
         self.decode_max_num_tokens = self.max_num_reqs * self.num_tokens_per_reqs_decode
@@ -1090,10 +1097,11 @@ class NPUModelRunner(GPUModelRunner):
         cost_drafter = 0
         cost_device_output = 0
 
+        self.enable_sleep_mode = bool(int(os.getenv("VLLM_ENABLE_SLEEP_MODE", '0')))
         for self.curr_step in range(self.total_step):
             start_1 = time.time()
             if not scheduler_output.total_num_scheduled_tokens:
-                if get_dp_group().world_size > 1:
+                if get_dp_group().world_size > 1 and (not self.enable_sleep_mode):
                    self._dummy_run(1)
                 else:
                     time.sleep(0.001) # release GIL
@@ -1114,6 +1122,8 @@ class NPUModelRunner(GPUModelRunner):
                     logger.warning("==== omni_cache is None, cannot sync ascend_cl_stream ====")
             hidden_states, raw_hidden_states, input_ids, temp_finished_sending, temp_finished_recving = self._execute_model(scheduler_output,
                                                 attn_metadata, graph_pad_size, sample_indices, positions, intermediate_tensors)
+            if self.prepare_inputs_event is not None:
+                self.prepare_inputs_event.synchronize()
             if temp_finished_sending is not None:
                 self.finished_sending.update(temp_finished_sending)
             if temp_finished_recving is not None:
@@ -1232,8 +1242,12 @@ class NPUModelRunner(GPUModelRunner):
 
             # Get the valid generated tokens.
             sampled_token_ids = sampler_output.sampled_token_ids
+            if self.use_spec_decode:
+                sampled_token_ids = self.sampler.update_sampled_token_ids(sampled_token_ids, sampling_metadata)
             sampled_token_ids_list.append(sampled_token_ids)
             sampled_tokens = sampled_token_ids
+            if self.prepare_inputs_event is not None:
+                self.prepare_inputs_event.record()
 
             # Clear KVConnector state after all KVs are generated.
             if has_kv_transfer_group():
@@ -1249,6 +1263,8 @@ class NPUModelRunner(GPUModelRunner):
             cost_device_output += start_8 - start_7
 
         start_9 = time.time()
+        if self.prepare_inputs_event is not None:
+            self.prepare_inputs_event.wait()
 
         spec_token_ids = None if spec_tokens_tensor is None else self.rejection_sampler.parse_output(
             spec_tokens_tensor,
@@ -1299,6 +1315,13 @@ class NPUModelRunner(GPUModelRunner):
                     logprobs=hidden_states.cpu(),
                     selected_token_ranks=positions[:hidden_states.shape[0]].cpu()
                 )
+    
+        # Support thinking compression by updating the current sampled token ids and length status
+        if ThinkCompressDict.reasoner_early_think_stopping_enabled == 1:
+            for index, cur_sampled_token_ids in enumerate(cached_sampled_token_ids):
+                sampling_metadata.seq_data[index]._output_token_ids.extend(cur_sampled_token_ids)
+                sampling_metadata.seq_data[index].cur_seq_length += len(cur_sampled_token_ids)
+                
 
         output = ModelRunnerOutput(
             req_ids=self.input_batch.req_ids,
@@ -1327,6 +1350,22 @@ class NPUModelRunner(GPUModelRunner):
         return output
 
     def recompute_fallback(self, scheduler_output: "SchedulerOutput"):
+        for req_data in scheduler_output.scheduled_cached_reqs:
+            req_id = req_data.req_id
+            req_state = self.requests[req_id]
+
+            if not req_data.resumed_from_preemption:
+                for i in range(len(self.kv_cache_config.kv_cache_groups)):
+                    if i < len(req_state.block_ids):
+                        for _ in range(len(req_data.new_block_ids[i])):
+                            req_state.block_ids[i].pop()
+            req_index = self.input_batch.req_id_to_index.get(req_id)
+            if req_index is None:
+                continue
+            for i, block_table in enumerate(self.input_batch.block_table.block_tables):
+                num_blocks = len(req_data.new_block_ids[i])
+                block_table.num_blocks_per_row[req_index] -= num_blocks
+
         remove_req_indices = []
         for new_req in scheduler_output.scheduled_new_reqs:
             req_index = self.input_batch.remove_request(new_req.req_id)
@@ -1601,6 +1640,7 @@ class NPUModelRunner(GPUModelRunner):
                 self.kv_caches)
 
         if has_kv_transfer_group():
+            self.kv_caches_dict = kv_caches
             get_kv_transfer_group().register_kv_caches(kv_caches)
 
     def initialize_omni_kv_cache(self, kv_cache_config: KVCacheConfig) -> None:
@@ -1643,6 +1683,18 @@ class NPUModelRunner(GPUModelRunner):
         )
 
         self.omni_cache = omni_cache
+
+    def unregister_kv_caches(self):
+        if self.vllm_config.kv_transfer_config is not None and self.vllm_config.kv_transfer_config.kv_connector == "AscendHcclConnectorV1":
+            if has_kv_transfer_group():
+                logger.info(f"unregister_kv_caches")
+                get_kv_transfer_group().unregister_kv_caches()
+
+    def reregister_kv_caches(self):
+        if self.vllm_config.kv_transfer_config is not None and self.vllm_config.kv_transfer_config.kv_connector == "AscendHcclConnectorV1":
+            if has_kv_transfer_group():
+                logger.info(f"reregister_kv_caches")
+                get_kv_transfer_group().register_kv_caches(self.kv_caches_dict)
 
     def capture_model(self) -> None:
         if self.enable_torchair_graph_mode:

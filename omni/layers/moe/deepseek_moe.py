@@ -257,12 +257,19 @@ class DeepseekMoE(nn.Module):
                                      quant_config=None,
                                      params_dtype=params_dtype,
                                      prefix=f"{prefix}.gate")
+        
+        self.e_score_correction_bias = None
         if getattr(config, "moe_router_enable_expert_bias", False):
             self.gate.e_score_correction_bias = None
             self.gate.expert_bias = nn.Parameter(
                 torch.empty(self.n_routed_experts, dtype=torch.float), requires_grad=False)
-        elif getattr(config, "topk_method", "topk") == "noaux_tc":
+        elif getattr(config, "topk_method", "topk") == "noaux_tc" or model_extra_config.operator_opt_config.enable_e_score_correction_bias:
             self.gate.e_score_correction_bias = nn.Parameter(
+                torch.empty(self.n_routed_experts, dtype=torch.float), requires_grad=False)
+        # Adapt for Pangu72B
+        elif getattr(config, "router_enable_expert_bias", False):
+            self.gate.e_score_correction_bias = None
+            self.e_score_correction_bias = nn.Parameter(
                 torch.empty(self.n_routed_experts, dtype=torch.float), requires_grad=False)
         else:
             self.gate.e_score_correction_bias = None
@@ -332,6 +339,14 @@ class DeepseekMoE(nn.Module):
                                             num_redundancy_shared_expert_rank=self.redundancy_shared_expert_num)
                     self.moe_layer_idx = OmniPlanner.get_deepseek_v3_moe_layer_idx(moe_prefix, first_k_dense_replace=self.first_k_dense_replace)
                     self.expert_mapping = self.planner.expert_mapping_on_current_layer(self.moe_layer_idx)
+
+                if self.gate.e_score_correction_bias is not None:
+                    e_score_correction_bias = self.gate.e_score_correction_bias
+                elif self.e_score_correction_bias is not None:
+                    e_score_correction_bias = self.e_score_correction_bias
+                else:
+                    e_score_correction_bias = self.gate.expert_bias
+                
                 self.experts = FusedMoE(
                     num_experts=self.n_routed_experts,
                     top_k=self.top_k,
@@ -345,7 +360,7 @@ class DeepseekMoE(nn.Module):
                     topk_group=self.topk_group,
                     prefix=moe_prefix,
                     scoring_func=self.scoring_func,
-                    e_score_correction_bias=self.gate.e_score_correction_bias if self.gate.e_score_correction_bias is not None else self.gate.expert_bias,
+                    e_score_correction_bias=e_score_correction_bias,
                     planner=self.planner,
                     moe_layer_idx=self.moe_layer_idx,
                     expert_mapping=self.expert_mapping,
@@ -404,13 +419,18 @@ class DeepseekMoE(nn.Module):
                     if self.ep_size > 64:
                         self.w2_prefetch_size = model_extra_config.operator_opt_config.expert_down_prefetch * 1024 * 1024
 
-        self.tuning_config = None
+        self.tuning_config_13 = None
+        self.tuning_config_2 = None
         if not model_extra_config.operator_opt_config.gmm_nz:
-            self.tuning_config = model_extra_config.task_config.decode_gear_list[:1]
+            self.tuning_config_13 = model_extra_config.task_config.decode_gear_list[:1]
+            self.tuning_config_2 = model_extra_config.task_config.decode_gear_list[:1]
         elif model_extra_config.operator_opt_config.new_w4_op:
-            self.tuning_config = [model_extra_config.task_config.decode_gear_list[0], 1]
+            self.tuning_config_13 = [1, 1]
+            if model_extra_config.task_config.decode_gear_list[0] >= 32:
+                self.tuning_config_2 = [256]
         elif model_extra_config.task_config.decode_gear_list[0] >= 32:
-            self.tuning_config = [256]
+            self.tuning_config_13 = [256]
+            self.tuning_config_2 = [256]
         
         self.experts_pruning = (model_extra_config.operator_opt_config.experts_pruning and 
                                 model_extra_config.operator_opt_config.prefill_moe_all_to_all)
@@ -457,12 +477,21 @@ class DeepseekMoE(nn.Module):
             global_pertoken_scale = None
 
         router_logits, _ = self.gate.forward(hidden_states.float())
-        topk_weights, topk_ids, _ = FusedMoE.select_experts(hidden_states, router_logits,
-                                                                    self.experts.top_k, self.experts.use_grouped_topk, self.experts.renormalize,
-                                                                    self.experts.topk_group, self.experts.num_expert_group, self.experts.custom_routing_function,
-                                                                    self.experts.scoring_func, self.experts.e_score_correction_bias, self.routed_scaling_factor,
-                                                                    layer=self.experts  # ENABLE_OMNI_PLANNER
-                                                                    )
+
+        topk_weights, topk_ids, _ = FusedMoE.select_experts(
+            hidden_states, 
+            router_logits,
+            self.experts.top_k, 
+            self.experts.use_grouped_topk, 
+            self.experts.renormalize,
+            self.experts.topk_group, 
+            self.experts.num_expert_group, 
+            self.experts.custom_routing_function,
+            self.experts.scoring_func,
+            self.experts.e_score_correction_bias, 
+            self.routed_scaling_factor,
+            layer=self.experts  # ENABLE_OMNI_PLANNER
+            )
         topk_ids = self.experts.apply_expert_load_balance(topk_ids=topk_ids)
 
         if self.experts_pruning:
@@ -540,16 +569,21 @@ class DeepseekMoE(nn.Module):
         # Here, we do a 2d-3d conversion and then convert back to 2d to trigger the fusion rule, fusing add rms and cast into AddRmsNormCast.
         hidden_states_3d = hidden_states.unsqueeze(1)
         hidden_states = hidden_states_3d.squeeze(1)
-        topk_weights, topk_ids, _ = FusedMoE.select_experts(hidden_states, router_logits,
-                                                            self.experts.top_k, self.experts.use_grouped_topk,
-                                                            self.experts.renormalize,
-                                                            self.experts.topk_group, self.experts.num_expert_group,
-                                                            self.experts.custom_routing_function,
-                                                            self.experts.scoring_func,
-                                                            self.experts.e_score_correction_bias,
-                                                            self.routed_scaling_factor,
-                                                            layer=self.experts  # ENABLE_OMNI_PLANNER
-                                                            )
+
+        topk_weights, topk_ids, _ = FusedMoE.select_experts(
+            hidden_states, 
+            router_logits,
+            self.experts.top_k, 
+            self.experts.use_grouped_topk,
+            self.experts.renormalize,
+            self.experts.topk_group, 
+            self.experts.num_expert_group,
+            self.experts.custom_routing_function,
+            self.experts.scoring_func,
+            self.experts.e_score_correction_bias,
+            self.routed_scaling_factor,
+            layer=self.experts  # ENABLE_OMNI_PLANNER
+            )
         best_topk = attn_metadata.decode.best_topk if attn_metadata is not None and hasattr(attn_metadata, "decode") else None
         topk_ids = self.experts.apply_expert_load_balance(topk_ids=topk_ids, best_topk_ids=best_topk)
         if not model_extra_config.operator_opt_config.decode_moe_dispatch_combine:
@@ -744,7 +778,7 @@ class DeepseekMoE(nn.Module):
                                                  activation_input=None, activation_quant_scale=None,
                                                  activation_quant_offset=None, split_item=3, group_type=0,
                                                  group_list_type=1, act_type=0,
-                                                 tuning_config=self.tuning_config, output_dtype=torch.bfloat16)[0]
+                                                 tuning_config=self.tuning_config_13, output_dtype=torch.bfloat16)[0]
 
                 fake_scale = torch.ones(weight_bias1_3.shape, dtype=torch.float32, device="npu").view(-1,weight_bias1_3.shape[1])
                 pertoken_scale = torch.ones(pertoken_scale.shape, dtype=torch.float32, device="npu")
@@ -764,7 +798,7 @@ class DeepseekMoE(nn.Module):
                                                                      output_dtype=act_dtype,
                                                                      group_type=0,
                                                                      group_list_type=1,
-                                                                     tuning_config=self.tuning_config)[0]
+                                                                     tuning_config=self.tuning_config_2)[0]
             else:
                 raise NotImplementedError(f"Unsupported compress tensor type. num bits: {self.experts.weight_num_bits}")
         else:
