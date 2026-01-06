@@ -45,9 +45,9 @@ nameserver 8.8.4.4
    ```
 4. 部署Device_Plugin组件：
    ```bash
-   # 第一次安装/升级版本时（所有节点）
+   # 部署device_plugin/升级版本时（所有节点）
    cd Device_Plugin ; DO_RESTART=1 bash dp_install.sh
-   # 后续新增worker节点时（仅新增节点执行）
+   # 修复dp,不想影响原有工作集群或者现有modelarts-device-plugin-xxxxx的running_pod时
    # cd Device_Plugin ; bash dp_install.sh
    ```
 

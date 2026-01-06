@@ -43,50 +43,47 @@ fi
 kubectl label node "$NODE_NAME" accelerator/huawei-npu=true --overwrite
 
 ############################################
-# 3. containerd：确保真正加载 config.toml（关键）
+# 3. containerd：确认正在使用 config.toml（只校验，不改 ExecStart）
 ############################################
 
-echo "Step 3: Ensuring containerd uses config.toml..."
+echo "Step 3: Checking containerd config path..."
 
 CONFIG_FILE="/etc/containerd/config.toml"
-UNIT_DIR="/etc/systemd/system/containerd.service.d"
-UNIT_FILE="$UNIT_DIR/10-config.conf"
 
 if [ ! -f "$CONFIG_FILE" ]; then
   mkdir -p /etc/containerd
   containerd config default > "$CONFIG_FILE"
 fi
 
-if ! systemctl cat containerd | grep -q -- '--config'; then
-  mkdir -p "$UNIT_DIR"
-  cat >"$UNIT_FILE" <<EOF
-[Service]
-ExecStart=
-ExecStart=/usr/local/bin/containerd --config $CONFIG_FILE
-EOF
-  systemctl daemon-reexec
-  systemctl daemon-reload
+CTRD_PS="$(ps -ef | grep '[c]ontainerd')"
+echo "[INFO] containerd process: $CTRD_PS"
+
+if echo "$CTRD_PS" | grep -q -- '--config'; then
+  RUNTIME_CFG=$(echo "$CTRD_PS" | sed -n 's/.*--config[[:space:]]\+\([^[:space:]]\+\).*/\1/p')
+  if [ "$RUNTIME_CFG" != "$CONFIG_FILE" ]; then
+    echo "[FATAL] containerd 使用的 config 不是 $CONFIG_FILE，而是 $RUNTIME_CFG"
+    exit 1
+  fi
 fi
 
 ############################################
-# 4. containerd：registry-cbu TLS skip verify（幂等 & 唯一）
+# 4. containerd：registry-cbu TLS skip verify（安全幂等）
 ############################################
 
 echo "Step 4: Configuring registry-cbu TLS skip verify..."
 
-# 清理历史残留（只删目标 registry）
-sed -i '/registry\.configs\."registry-cbu\.huawei\.com"\.tls\]/,+3d' "$CONFIG_FILE"
+NEED_RESTART=0
+TLS_HEADER='[plugins."io.containerd.grpc.v1.cri".registry.configs."registry-cbu.huawei.com".tls]'
 
-# 仅在不存在时追加
-if ! grep -q 'registry-cbu\.huawei\.com".tls' "$CONFIG_FILE"; then
+if grep -qF "$TLS_HEADER" "$CONFIG_FILE"; then
+  echo "[OK] registry-cbu TLS 已存在，跳过修改"
+else
   cat >>"$CONFIG_FILE" <<'EOF'
 
 [plugins."io.containerd.grpc.v1.cri".registry.configs."registry-cbu.huawei.com".tls]
   insecure_skip_verify = true
 EOF
   NEED_RESTART=1
-else
-  NEED_RESTART=0
 fi
 
 ############################################
