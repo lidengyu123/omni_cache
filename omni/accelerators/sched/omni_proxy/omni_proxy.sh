@@ -24,11 +24,12 @@ prefill_pod_size="1"
 decode_pod_size="1"
 stream_ops="off"
 omni_proxy_max_tokens_weight=""
-
+no_reuseport=false
 dry_run=false
 stop=false
 reload=false
 rollback=false
+keepalive_nginx=false
 
 print_help() {
     echo "Usage:"
@@ -59,6 +60,7 @@ print_help() {
     echo "  --stop                          Stop nginx"
     echo "  --reload                        Reload nginx config without restarting"
     echo "  --rollback                      Rollback nginx config if backup exists (must be used with --stop)"
+    echo "  --keepalive-nginx               Start new nginx without killing existing nginx"
     echo "  --help                          Show this help message"
     echo ""
     echo "EXAMPLE:"
@@ -172,6 +174,10 @@ while [[ $# -gt 0 ]]; do
             omni_proxy_schedule_algo="$2"
             shift 2
             ;;
+        --no-reuseport)
+            no_reuseport=true
+            shift 1
+            ;;
         --dry-run)
             dry_run=true
             shift 1
@@ -186,6 +192,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --rollback)
             rollback=true
+            shift 1
+            ;;
+        --keepalive-nginx)
+            keepalive_nginx=true
             shift 1
             ;;
         --help|-h)
@@ -389,7 +399,18 @@ $(gen_upstream_block "prefill_endpoints" "$prefill_endpoints")
 $(gen_upstream_block "decode_endpoints" "$decode_endpoints")
 
     server {
+EOF
+    if [ "$no_reuseport" = true ]; then
+        cat >> "$nginx_conf_file" <<EOF
+        listen $listen_port;
+EOF
+    else
+        cat >> "$nginx_conf_file" <<EOF
         listen $listen_port reuseport;
+EOF
+    fi
+
+    cat >> "$nginx_conf_file" <<EOF
         server_name localhost;
 
         location /v1 {
@@ -461,7 +482,9 @@ function do_start() {
         exit 0
     fi
 
-    stop_nginx
+    if [ "$keepalive_nginx" = false ]; then
+        stop_nginx
+    fi
     start_nginx "$nginx_conf_file"
 }
 

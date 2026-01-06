@@ -25,7 +25,11 @@ from vllm import utils
 from vllm.utils import FlexibleArgumentParser, supports_dynamo, vllm_lib
 from typing import Callable, List, Optional, Tuple
 
-from omni.adaptors.vllm.utils import SUPPORTED_QUANTIZATION_METHODS
+# from omni.adaptors.vllm.utils import SUPPORTED_QUANTIZATION_METHODS
+ASCEND_COMPRESSED_TENSORS = "ascend_compressed_tensors"
+NPU_W8A8_DYNAMIC = 'npu_w8a8_dynamic'
+NPU_W8A8_STATIC = 'npu_w8a8_static'
+SUPPORTED_QUANTIZATION_METHODS = [ASCEND_COMPRESSED_TENSORS, NPU_W8A8_DYNAMIC, NPU_W8A8_STATIC]
 
 CUSTOM_OP_ENABLED = False  # Custom operations not enabled for Omni inference
 
@@ -254,7 +258,10 @@ class ConfigUpdater:
     def _update_parallel_config(vllm_config: 'VllmConfig') -> None:
         """Update parallel configuration for NPU worker compatibility."""
         parallel_config = vllm_config.parallel_config
-        if parallel_config and parallel_config.worker_cls == "auto":
+        rl_service_mode = os.getenv("RL_SERVICE_MODE", "0") == "1"
+        if rl_service_mode:
+            parallel_config.worker_cls = "omni.adaptors.vllm.worker.npu_worker.RLNPUWorker"
+        elif parallel_config and parallel_config.worker_cls == "auto":
             parallel_config.worker_cls = "omni.adaptors.vllm.worker.npu_worker.NPUWorker"
 
     @staticmethod
@@ -345,15 +352,14 @@ class NPUPlatform(Platform):
 
     @staticmethod
     def _check_required_env_vars():
-        """Check if THINK_START_TOKEN_ID,THINK_END_TOKEN_ID,AFTER_THINK_TOKEN_IDS are set."""
+        """Check if THINK_START_TOKEN_ID,THINK_END_TOKEN_ID are set."""
         ENABLE_MAX_TOKENS_EXCLUDE_REASONING = (os.environ.get("ENABLE_MAX_TOKENS_EXCLUDE_REASONING","0") == "1")
         ENABLE_REASONING_MAX_TOKENS = (os.environ.get("ENABLE_REASONING_MAX_TOKENS","0") == "1")
         THINK_START_TOKEN_ID: int = int(os.environ.get("THINK_START_TOKEN_ID","0"))
         THINK_END_TOKEN_ID: int = int(os.environ.get("THINK_END_TOKEN_ID","0"))
-        AFTER_THINK_TOKEN_IDS: list[int] = list(map(int,os.environ.get("AFTER_THINK_TOKEN_IDS","0").split(",")))
         
-        if (ENABLE_MAX_TOKENS_EXCLUDE_REASONING or ENABLE_REASONING_MAX_TOKENS) and not (THINK_START_TOKEN_ID and THINK_END_TOKEN_ID and AFTER_THINK_TOKEN_IDS):
-            raise ValueError("Environment variable THINK_START_TOKEN_ID,THINK_END_TOKEN_ID,AFTER_THINK_TOKEN_IDS not set")
+        if (ENABLE_MAX_TOKENS_EXCLUDE_REASONING or ENABLE_REASONING_MAX_TOKENS) and not (THINK_START_TOKEN_ID and THINK_END_TOKEN_ID):
+            raise ValueError("Environment variable THINK_START_TOKEN_ID,THINK_END_TOKEN_ID not set")
 
     @classmethod
     def is_sleep_mode_available(cls) -> bool:

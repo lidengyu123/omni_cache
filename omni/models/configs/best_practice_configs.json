@@ -75,7 +75,7 @@
    {
       "model": "deepseek_v3",
       "hardware": "A3",
-      "precision": "w4a8",
+      "precision": "w4a8_fa_c8",
       "prefill_node_num": 4,
       "decode_node_num": 1,
       "pd_disaggregation": true,
@@ -309,8 +309,18 @@
       "prefill_node_num": 1,
       "decode_node_num": 1,
       "pd_disaggregation": false,
-      "prefill_config_file": "pangu_a3_hybrid.json",
-      "decode_config_file": "pangu_a3_hybrid.json"
+      "prefill_config_file": "pangu_hybrid.json",
+      "decode_config_file": "pangu_hybrid.json"
+   },
+   {
+      "model": "pangu-38B",
+      "hardware": "A2",
+      "precision": "w8a8c8",
+      "prefill_node_num": 1,
+      "decode_node_num": 1,
+      "pd_disaggregation": false,
+      "prefill_config_file": "pangu_w8a8c8_hybrid.json",
+      "decode_config_file": "pangu_w8a8c8_hybrid.json"
    },
    {
       "model": "pangu-7B",
@@ -319,8 +329,8 @@
       "prefill_node_num": 1,
       "decode_node_num": 1,
       "pd_disaggregation": false,
-      "prefill_config_file": "pangu_a3_hybrid.json",
-      "decode_config_file": "pangu_a3_hybrid.json"
+      "prefill_config_file": "pangu_hybrid.json",
+      "decode_config_file": "pangu_hybrid.json"
    },
    {
       "model": "pangu_ultra_moe",
@@ -425,6 +435,16 @@
    {
       "model": "qwen3-235B",
       "hardware": "A3",
+      "precision": "w8a8c8",
+      "prefill_node_num": 2,
+      "decode_node_num": 1,        
+      "pd_disaggregation": true,
+      "prefill_config_file": "qwen3_235b_w8a8c8_a3_2p1d_p.json",
+      "decode_config_file": "qwen3_235b_w8a8c8_a3_2p1d_d.json"
+   },
+   {
+      "model": "qwen3-235B",
+      "hardware": "A3",
       "precision": "w8a8",
       "prefill_node_num": 2,
       "decode_node_num": 1,        
@@ -485,7 +505,7 @@
    {
       "model": "qwen3_30b_a3b",
       "hardware": "A3",
-      "precision": "w8a8",
+      "precision": "w8a8c8",
       "prefill_node_num": 1,
       "decode_node_num": 1,
       "pd_disaggregation": true,
@@ -527,6 +547,16 @@
       "hardware": "A3",
       "precision": "w8a8",
       "prefill_node_num": 2,
+      "decode_node_num": 1,
+      "pd_disaggregation": true,
+      "prefill_config_file": "longcat_prefill_w8a8_2p1d.json",
+      "decode_config_file": "longcat_decode_w8a8_2p1d.json"
+   },
+   {
+      "model": "longcat-flash",
+      "hardware": "A3",
+      "precision": "w8a8",
+      "prefill_node_num": 4,
       "decode_node_num": 1,
       "pd_disaggregation": true,
       "prefill_config_file": "longcat_prefill_w8a8_2p1d.json",
@@ -639,8 +669,8 @@
       "prefill_node_num": 1,
       "decode_node_num": 1,        
       "pd_disaggregation": false,
-      "prefill_config_file": "gpt-oss_hybrid_bf16.json",
-      "decode_config_file": "gpt-oss_hybrid_bf16.json"
+      "prefill_config_file": "gpt-oss_hybrid_normal.json",
+      "decode_config_file": "gpt-oss_hybrid_normal.json"
    },
    {
       "model": "gpt-oss",
@@ -649,8 +679,8 @@
       "prefill_node_num": 1,
       "decode_node_num": 1,        
       "pd_disaggregation": false,
-      "prefill_config_file": "gpt-oss_hybrid_bf16.json",
-      "decode_config_file": "gpt-oss_hybrid_bf16.json"
+      "prefill_config_file": "gpt-oss_hybrid_normal.json",
+      "decode_config_file": "gpt-oss_hybrid_normal.json"
    },
    {
       "model": "gpt-oss",
@@ -659,8 +689,8 @@
       "prefill_node_num": 1,
       "decode_node_num": 1,        
       "pd_disaggregation": false,
-      "prefill_config_file": "gpt-oss_hybrid_bf16.json",
-      "decode_config_file": "gpt-oss_hybrid_bf16.json"
+      "prefill_config_file": "gpt-oss_w8a8c16_a2_hybrid.json",
+      "decode_config_file": "gpt-oss_w8a8c16_a2_hybrid.json"
    },
    {
       "model": "gpt-oss",
@@ -669,38 +699,8 @@
       "prefill_node_num": 1,
       "decode_node_num": 1,        
       "pd_disaggregation": false,
-      "prefill_config_file": "gpt-oss_hybrid_bf16.json",
-      "decode_config_file": "gpt-oss_hybrid_bf16.json"
-   },
-   {
-      "model": "pangu_pro_moe_v2",
-      "hardware": "A3",
-      "precision": "bf16",
-      "prefill_node_num": 1,
-      "decode_node_num": 1,        
-      "pd_disaggregation": true,
-      "prefill_config_file": "pangu_pro_moe_v2_bf16_a3_1p1d_p.json",
-      "decode_config_file": "pangu_pro_moe_v2_bf16_a3_1p1d_d.json"
-   },
-   {
-      "model": "pangu_pro_moe_v2",
-      "hardware": "A3",
-      "precision": "w8a8",
-      "prefill_node_num": 1,
-      "decode_node_num": 1,        
-      "pd_disaggregation": true,
-      "prefill_config_file": "pangu_pro_moe_v2_bf16_a3_1p1d_p.json",
-      "decode_config_file": "pangu_pro_moe_v2_bf16_a3_1p1d_d.json"
-   },
-   {
-      "model": "pangu_pro_moe_v2",
-      "hardware": "A3",
-      "precision": "w8a8",
-      "prefill_node_num": 2,
-      "decode_node_num": 1,        
-      "pd_disaggregation": true,
-      "prefill_config_file": "pangu_pro_moe_v2_bf16_a3_1p1d_p.json",
-      "decode_config_file": "pangu_pro_moe_v2_bf16_a3_1p1d_d.json"
+      "prefill_config_file": "gpt-oss_hybrid_normal.json",
+      "decode_config_file": "gpt-oss_hybrid_normal.json"
    },
    {
       "model": "pangu_pro_moe_v2",
@@ -709,7 +709,117 @@
       "prefill_node_num": 1,
       "decode_node_num": 1,        
       "pd_disaggregation": false,
-      "prefill_config_file": "pangu_pro_moe_v2_bf16_a3_hybrid.json",
-      "decode_config_file": "pangu_pro_moe_v2_bf16_a3_hybrid.json"
+      "prefill_config_file": "pangu_pro_moe_v2_a3_hybrid.json",
+      "decode_config_file": "pangu_pro_moe_v2_a3_hybrid.json"
+   },
+   {
+      "model": "pangu_pro_moe_v2",
+      "hardware": "A3",
+      "precision": "bf16",
+      "prefill_node_num": 1,
+      "decode_node_num": 1,        
+      "pd_disaggregation": true,
+      "prefill_config_file": "pangu_pro_moe_v2_a3_2p1d_p.json",
+      "decode_config_file": "pangu_pro_moe_v2_a3_2p1d_d.json"
+   },
+   {
+      "model": "pangu_pro_moe_v2",
+      "hardware": "A3",
+      "precision": "bf16",
+      "prefill_node_num": 2,
+      "decode_node_num": 1,        
+      "pd_disaggregation": true,
+      "prefill_config_file": "pangu_pro_moe_v2_a3_2p1d_p.json",
+      "decode_config_file": "pangu_pro_moe_v2_a3_2p1d_d.json"
+   },
+   {
+      "model": "pangu_pro_moe_v2",
+      "hardware": "A3",
+      "precision": "bf16",
+      "prefill_node_num": 1,
+      "decode_node_num": 1,        
+      "pd_disaggregation": false,
+      "prefill_config_file": "pangu_pro_moe_v2_a3_hybrid.json",
+      "decode_config_file": "pangu_pro_moe_v2_a3_hybrid.json"
+   },
+   {
+      "model": "pangu_pro_moe_v2",
+      "hardware": "A3",
+      "precision": "w8a8",
+      "prefill_node_num": 1,
+      "decode_node_num": 1,        
+      "pd_disaggregation": true,
+      "prefill_config_file": "pangu_pro_moe_v2_a3_2p1d_p.json",
+      "decode_config_file": "pangu_pro_moe_v2_a3_2p1d_d.json"
+   },
+   {
+      "model": "pangu_pro_moe_v2",
+      "hardware": "A3",
+      "precision": "w8a8",
+      "prefill_node_num": 2,
+      "decode_node_num": 1,        
+      "pd_disaggregation": true,
+      "prefill_config_file": "pangu_pro_moe_v2_a3_2p1d_p.json",
+      "decode_config_file": "pangu_pro_moe_v2_a3_2p1d_d.json"
+   },
+   {
+      "model": "qwen3",
+      "hardware": "A3",
+      "precision": "w8a8",
+      "prefill_node_num": 1,
+      "decode_node_num": 1,        
+      "pd_disaggregation": true,
+      "prefill_config_file": "qwen3_32b_bf16_a3_hybrid.json",
+      "decode_config_file": "qwen3_32b_bf16_a3_hybrid.json"
+   },
+   {
+      "model": "glm4",
+      "hardware": "A3",
+      "precision": "bf16",
+      "prefill_node_num": 1,
+      "decode_node_num": 1,        
+      "pd_disaggregation": true,
+      "prefill_config_file": "glm4_bf16_a3_1p1d_p.json",
+      "decode_config_file": "glm4_bf16_a3_1p1d_d.json"
+   },
+   {
+      "model": "glm4",
+      "hardware": "A3",
+      "precision": "bf16",
+      "prefill_node_num": 1,
+      "decode_node_num": 2,        
+      "pd_disaggregation": true,
+      "prefill_config_file": "glm4_bf16_a3_1p1d_p.json",
+      "decode_config_file": "glm4_bf16_a3_1p1d_d.json"
+   },
+   {
+      "model": "glm4",
+      "hardware": "A3",
+      "precision": "w8a8",
+      "prefill_node_num": 1,
+      "decode_node_num": 1,        
+      "pd_disaggregation": true,
+      "prefill_config_file": "glm4_bf16_a3_1p1d_p.json",
+      "decode_config_file": "glm4_bf16_a3_1p1d_d.json"
+   },
+   {
+      "model": "glm4",
+      "hardware": "A3",
+      "precision": "w8a8",
+      "prefill_node_num": 1,
+      "decode_node_num": 2,        
+      "pd_disaggregation": true,
+      "prefill_config_file": "glm4_bf16_a3_1p1d_p.json",
+      "decode_config_file": "glm4_bf16_a3_1p1d_d.json"
+   },
+   {
+      "model": "glm4",
+      "hardware": "A3",
+      "precision": "w8a8",
+      "prefill_node_num": 4,
+      "decode_node_num": 1,        
+      "pd_disaggregation": true,
+      "prefill_config_file": "glm4_bf16_a3_1p1d_p.json",
+      "decode_config_file": "glm4_bf16_a3_1p1d_d.json"
    }
 ]

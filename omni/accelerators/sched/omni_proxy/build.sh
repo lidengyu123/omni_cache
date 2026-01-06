@@ -7,17 +7,23 @@ usage() {
 Usage: $0 [--skip-extras] [-h|--help]
 
   --skip-extras   Skip downloading and building msgpack-c and Python
+  -c, --coverage  Compile with flags to generate coverage for DT
   -h, --help      Show this help message and exit
 EOF
   exit 1
 }
 
 SKIP_EXTRAS=false
+COVERAGE_FLAGS=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-extras)
       SKIP_EXTRAS=true
+      shift
+      ;;
+    -c|--coverage)
+      COVERAGE_FLAGS="-fprofile-arcs -ftest-coverage"
       shift
       ;;
     -h|--help)
@@ -47,9 +53,6 @@ echo "PYTHON_VERSION is $PYTHON_VERSION"
 NGINX_SBIN_PATH="${NGINX_SBIN_PATH:-/usr/sbin}"
 echo "NGINX_SBIN_PATH is $NGINX_SBIN_PATH"
 
-
-yum install -y pcre gcc gcc-c++ make zlib zlib-devel pcre pcre-devel openssl-devel zeromq zeromq-devel boost-devel
-
 [ -d "msgpack-c-${MSGPACK_VERSION}" ] && rm -rf "msgpack-c-${MSGPACK_VERSION}"
 [ -d "Python-${PYTHON_VERSION}" ] && rm -rf "Python-${PYTHON_VERSION}"
 
@@ -60,7 +63,8 @@ fi
 
 if [ "$SKIP_EXTRAS" = false ]; then
     echo ">>> Building msgpack-c and Python (default)"
-
+    
+    yum install -y pcre gcc gcc-c++ make zlib zlib-devel pcre pcre-devel openssl-devel zeromq zeromq-devel boost-devel
     [ ! -f msgpack-c-${MSGPACK_VERSION}.tar.gz ] && wget --no-check-certificate https://github.com/msgpack/msgpack-c/releases/download/c-${MSGPACK_VERSION}/msgpack-c-${MSGPACK_VERSION}.tar.gz
     if [ ! -d msgpack-c-${MSGPACK_VERSION} ]; then
         tar -zxf msgpack-c-${MSGPACK_VERSION}.tar.gz
@@ -99,10 +103,11 @@ else
 fi
 
 cd nginx-${NGINX_VERSION}
-CFLAGS="-O0 -g" ./configure --sbin-path=${NGINX_SBIN_PATH} \
+CFLAGS="-O0 -g $COVERAGE_FLAGS" ./configure --sbin-path=${NGINX_SBIN_PATH} \
     --add-dynamic-module=$WORKDIR/omni_proxy/modules \
     --add-dynamic-module=$WORKDIR/global_proxy/modules/ngx_http_set_request_id_module \
-    --without-http_gzip_module
+    --without-http_gzip_module \
+    --with-ld-opt="$COVERAGE_FLAGS"
 make -j16
 make install
 

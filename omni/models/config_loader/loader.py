@@ -132,6 +132,8 @@ class ModelOperatorOptConfig:
     enable_c8: bool = False # GQA使能C8
     
     enable_scmoe_multi_stream: bool = False # 龙猫ScMoe架构多流开启
+    load_rms_bias: bool = False # RMSNorm是否启用bias
+    enable_e_score_correction_bias: bool = False # moe部分是否启用e_score_correction_bias
     def __post_init__(self):
 
         # Check the dependencies of use_prefetch and prefetch_Mb
@@ -243,6 +245,9 @@ def parse_hf_config(hf_config):
         quant_type = f"w{weights_type}a{input_activations_type}"
         if kv_cache_scheme_type == "Opti-C8":
             quant_type = quant_type+"_fa_c8"
+        elif isinstance(kv_cache_scheme_type, dict):
+            num_bits_values = kv_cache_scheme_type["num_bits"]
+            quant_type = f"{quant_type}c{num_bits_values}"
     else:
         quant_type = "bf16"
 

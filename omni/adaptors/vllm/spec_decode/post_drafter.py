@@ -53,8 +53,8 @@ class PostDrafter(EagleProposer):
         self,
         vllm_config: VllmConfig,
         device: torch.device,
-        runner=None,
-    ):
+        runner,
+    ) -> None:
         super().__init__(vllm_config, device, runner)
         self.drafter_list = []
         self.method = self.vllm_config.speculative_config.method
@@ -62,7 +62,6 @@ class PostDrafter(EagleProposer):
         self.mark_static = False
         self.rejection_sampler = runner.rejection_sampler
         self.use_rejection_sampler = runner.use_rejection_sampler
-        self.topk = runner.topk
 
         # eagle proposer set dtype as int32, while we need int64
         self.input_ids = torch.zeros(self.max_num_tokens,
@@ -71,11 +70,12 @@ class PostDrafter(EagleProposer):
         self.positions = None
         self.hidden_states = None
         self.arange = torch.arange(runner.decode_max_num_tokens, device=device)
+        self.main_sampler = runner.sampler
         self.dsa_stream = torch_npu.npu.Stream()
-        self.main_sampler = runner.rejection_sampler.main_sampler
+
         # TODO check model type
-        if self.method not in ('deepseek_mtp', 'eagle', 'eagle3', 'pangu_ultra_moe_mtp', 'qwen3_mtp', 'pangu_moe_v2_mtp'):
-            raise ValueError(f"Speculative method should be one of ('deepseek_mtp', 'eagle', 'eagle3', 'pangu_ultra_moe_mtp', 'qwen3_mtp', 'pangu_moe_v2_mtp'), while get {self.method}.")
+        if self.method not in ('deepseek_mtp', 'eagle', 'eagle3', 'pangu_ultra_moe_mtp', 'qwen3_mtp', 'pangu_moe_v2_mtp', 'glm4_moe_mtp'):
+            raise ValueError(f"Speculative method should be one of ('deepseek_mtp', 'eagle', 'eagle3', 'pangu_ultra_moe_mtp', 'qwen3_mtp', 'pangu_moe_v2_mtp', 'glm4_moe_mtp'), while get {self.method}.")
 
         self.n_predictor = self.vllm_config.model_config.hf_config.num_nextn_predict_layers if self.method == 'deepseek_mtp' else 1
         self.is_autogressive = self.speculative_config.num_speculative_tokens > self.n_predictor
@@ -230,21 +230,14 @@ class PostDrafter(EagleProposer):
                             output = self.main_sampler.apply_sampling_params(
                                 drafter_logits[last_accepted_index], sampling_metadata, None, input_ids[last_accepted_index])
                             if isinstance(output, tuple):
-                                mtp_probs, mtp_ids = output
+                                mtp_probs, _ = output
                             else:
                                 all_sampled_tokens = output.argmax(dim=-1)
                                 mtp_probs = torch.zeros_like(output)
                                 mtp_probs[self.arange[:batch_size], all_sampled_tokens] = 1
 
-                            if self.topk > 0:
-                                mtp_topk_token_probs = mtp_probs[:, -self.topk:]
-                                mtp_topk_token_ids = mtp_ids[:, -self.topk:]
-                                mtp_selected_indices = random_choice(mtp_topk_token_probs, {}, self.dsa_stream)
-                                self.rejection_sampler.main_sampler.prob_cache.update_sparse_rejection_sampler(mtp_topk_token_ids, mtp_topk_token_probs, mtp_selected_indices, i)
-                                draft_forward_tokens = mtp_topk_token_ids[self.arange[:batch_size], mtp_selected_indices].view(-1)
-                            else:
-                                draft_forward_tokens = random_choice(mtp_probs, {}, self.dsa_stream)
-                                self.rejection_sampler.main_sampler.prob_cache.update_sparse_rejection_sampler(None, mtp_probs, None, i)
+                            draft_forward_tokens = random_choice(mtp_probs, {}, self.main_sampler.sampler_preparing_stream)
+                            self.rejection_sampler.main_sampler.prob_cache.update_cached_probs(i, mtp_probs)
                             draft_forward_tokens_list.append(draft_forward_tokens)
                         else:
                             draft_forward_tokens = drafter_logits[last_accepted_index].argmax(dim=-1)

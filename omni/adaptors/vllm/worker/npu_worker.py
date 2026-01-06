@@ -43,6 +43,7 @@ from vllm.v1.worker.worker_base import WorkerBase
 from vllm.platforms import current_platform
 from vllm.sequence import IntermediateTensors
 from vllm.lora.request import LoRARequest
+from vllm.attention import AttentionType
 
 from omni.adaptors.vllm.platform import NPUPlatform
 from omni.adaptors.vllm.worker.npu_model_runner import NPUModelRunner
@@ -130,10 +131,19 @@ class NPUWorker(WorkerBase):
             logger.error("Sleep mode is only supported on v0")
             return
 
+        logger.info(f"{level=}")
         from omni.adaptors.vllm.npu_mem_pool import NpuMemAllocator
         free_bytes_before_sleep = NPUPlatform.mem_get_info()[0]
+        if level == 2:
+            self.model_runner.unregister_kv_caches()
+
         allocator = NpuMemAllocator.get_instance()
-        allocator.sleep(offload_tags=("weights",) if level == 1 else tuple())
+        tags = (
+            ("weights",) if level == 1 else
+            ("weights", "kv_cache",) if level == 2 else
+            tuple()
+        )
+        allocator.sleep(offload_tags= tags)
         free_bytes_after_sleep, total = NPUPlatform.mem_get_info()
         freed_bytes = free_bytes_after_sleep - free_bytes_before_sleep
         used_bytes = total - free_bytes_after_sleep
@@ -148,9 +158,13 @@ class NPUWorker(WorkerBase):
             logger.error("Sleep mode is only supported on v0")
             return
 
+        logger.info(f"{tags=}")
         from omni.adaptors.vllm.npu_mem_pool import NpuMemAllocator
         allocator = NpuMemAllocator.get_instance()
         allocator.wake_up(tags=tags)
+        if tags is not None and "kv_cache" in tags:
+            logger.info(f"re-register kv caches now")
+            self.model_runner.reregister_kv_caches()
 
 
     def init_device(self):
@@ -238,8 +252,12 @@ class NPUWorker(WorkerBase):
         if not self.vllm_config.additional_config.get("enable_omni_placement", False):
             return
         else:            
-            from omni.accelerators.placement.omni_placement.utils import apply_omni_placement_attributes
-            apply_omni_placement_attributes(additional_config=self.vllm_config.additional_config)
+            if self.local_rank == 0:
+                logger.info("Enable omni placement for vLLM NPUWorker in local rank 0")
+                from omni.accelerators.placement.omni_placement.utils import apply_omni_placement_attributes
+                apply_omni_placement_attributes(additional_config=self.vllm_config.additional_config)
+            else:
+                return
 
     def page_size_bytes(self) -> int:
         # For MLA we only store a single latent vector
@@ -537,3 +555,77 @@ class NPUWorker(WorkerBase):
     def reinit_process_group(self):
         reinit_process_group(self)
         self.model_runner.omni_placement_resume()
+
+class RLNPUWorker(NPUWorker):
+
+    def sleep(self, level: int = 1) -> None:
+        free_bytes_before_sleep = NPUPlatform.mem_get_info()[0]
+        self.model_runner.model = self.model_runner.model.to("cpu")
+        if hasattr(self.model_runner, "drafter") and self.model_runner.drafter:
+            self.model_runner.drafter.model = self.model_runner.drafter.model.to("cpu")
+
+        self.kv_nbytes:List[List[int]] = [
+            [t.untyped_storage().nbytes() for t in row]
+            for row in self.model_runner.kv_caches
+        ]
+        
+        for _, kv_caches_i in enumerate(self.model_runner.kv_caches):
+            for _, kv_caches_i_j in enumerate(kv_caches_i):
+                kv_caches_i_j.untyped_storage().resize_(0)
+        
+        gc.collect()
+        torch.npu.empty_cache()
+     
+        from vllm.distributed.parallel_state import get_tp_group
+        get_tp_group().all_reduce(torch.ones(1).npu())
+        torch.npu.synchronize()
+
+        free_bytes_after_sleep, total = NPUPlatform.mem_get_info()
+        freed_bytes = free_bytes_after_sleep - free_bytes_before_sleep
+        used_bytes = total - free_bytes_after_sleep
+        assert freed_bytes >= 0, "Memory usage increased after sleeping."
+        logger.info(
+            "Sleep mode freed %.2f GiB memory, "
+            "%.2f GiB memory is still in use.", freed_bytes / GiB_bytes,
+                                                used_bytes / GiB_bytes)
+
+    def wake_up(self, tags: Optional[list[str]] = None) -> None:
+
+        if (tags == ["weights"]):
+            self.model_runner.model = self.model_runner.model.to("npu")
+            if hasattr(self.model_runner, "drafter") and self.model_runner.drafter:
+                self.model_runner.drafter.model = self.model_runner.drafter.model.to("npu")
+        if (tags == ["kv_cache"]):
+            for i, kv_caches_i in enumerate(self.model_runner.kv_caches):
+                for j, kv_caches_i_j in enumerate(kv_caches_i):
+                    kv_caches_i_j.untyped_storage().resize_(self.kv_nbytes[i][j])
+            from vllm.distributed.parallel_state import get_tp_group, get_dp_group
+            get_tp_group().all_reduce(torch.ones(1).npu())
+            if get_dp_group().world_size > 1:
+                get_dp_group().all_reduce(torch.ones(1).npu())
+            torch.npu.synchronize()
+
+
+    def load_model(self) -> None:
+        from contextlib import nullcontext
+        context = nullcontext()
+        logger.info("load_model nullcontext kv_cache")
+        with context:
+            self.model_runner.load_model()
+
+        # Start token recover component: ha_worker_server
+        if self.enable_token_recover:
+            from omni.adaptors.vllm.token_recovery.ha_worker_server import start_server
+            start_server(self)
+
+    def initialize_from_config(self, kv_cache_config: KVCacheConfig) -> None:
+        """Allocate NPU KV cache with the specified kv_cache_config."""
+        from contextlib import nullcontext
+        context = nullcontext()
+        logger.info("initialize_from_config nullcontext kv_cache")
+        self.kv_cache_config = kv_cache_config
+        with context:
+            if model_extra_config.operator_opt_config.use_omni_cache:
+                self.model_runner.initialize_omni_kv_cache(kv_cache_config)
+            else:
+                self.model_runner.initialize_kv_cache(kv_cache_config)

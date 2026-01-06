@@ -30,7 +30,8 @@ from .qwen3_moe import Qwen3MoeDecoderLayer
 from omni.layers.layernorm import RMSNorm  # zxp: not use
 from omni.layers.vocab_parallel_embedding import ParallelLMHead, VocabParallelEmbedding
 from omni.layers.moe.fused_moe.layer import FusedMoE
-
+from omni.adaptors.vllm.distributed import get_eh_proj_tp_group
+from omni.layers.linear import ColumnParallelFlashCommLinear
 
 def get_spec_layer_idx_from_weight_name(
     config: PretrainedConfig, weight_name: str
@@ -77,10 +78,12 @@ class Qwen3MultiTokenPredictorLayer(Qwen3MoeDecoderLayer):
         *,
         vllm_config,
         prefix: str,
+        kv_ind: int,
     ):
         self.config = vllm_config.model_config.hf_config
         self.cache_config = vllm_config.cache_config
         self.quant_config = vllm_config.quant_config
+        self.kv_ind = kv_ind
         super().__init__(
             config=self.config,
             cache_config=self.cache_config,
@@ -103,8 +106,16 @@ class Qwen3MultiTokenPredictorLayer(Qwen3MoeDecoderLayer):
         )
         self.enorm = RMSNorm(self.config.hidden_size, eps=self.config.rms_norm_eps)
         self.hnorm = RMSNorm(self.config.hidden_size, eps=self.config.rms_norm_eps)
-        self.eh_proj = nn.Linear(
-            2 * self.config.hidden_size, self.config.hidden_size, bias=False
+        self.eh_tp_size=get_eh_proj_tp_group().world_size
+        self.eh_tp_rank=get_eh_proj_tp_group().rank_in_group
+        self.eh_proj= ColumnParallelFlashCommLinear(
+            input_size=2 * self.config.hidden_size,
+            output_size=self.config.hidden_size,
+            bias=False,
+            tp_size=self.eh_tp_size,
+            tp_rank=self.eh_tp_rank,
+            quant_config=self.quant_config,
+            prefix=f"{prefix}.eh_proj",
         )
         self.logits_processor = LogitsProcessor(
             self.config.vocab_size, logits_as_input=True
@@ -135,12 +146,16 @@ class Qwen3MultiTokenPredictorLayer(Qwen3MoeDecoderLayer):
 
         previous = self.hnorm(previous_hidden_states)
         cat_hidden_states = torch.cat([tok_embeds, previous], dim=-1)
-        hidden_states = self.eh_proj.forward(cat_hidden_states)
+        if self.eh_tp_size >1:
+            cat_hidden_states = get_eh_proj_tp_group().all_gather(cat_hidden_states, dim=0)
+        hidden_states,_= self.eh_proj.forward(cat_hidden_states)
+        if self.eh_tp_size >1:
+            hidden_states = get_eh_proj_tp_group().all_to_all(hidden_states)
 
         encoded_states, residual = Qwen3MoeDecoderLayer.forward(
             self,
             positions=positions,
-            kv_cache=kv_caches[self.layer_idx] if kv_caches is not None else None,
+            kv_cache=kv_caches[self.kv_ind] if kv_caches is not None else None,
             hidden_states=hidden_states,
             attn_metadata=attn_metadata,
             residual=None
@@ -207,13 +222,14 @@ class Qwen3MultiTokenPredictor(nn.Module):
         self.cache_config = vllm_config.cache_config
         self.quant_config = vllm_config.quant_config
         self.mtp_start_layer_idx = self.config.num_hidden_layers
+        self.num_mtp_layers = self.config.num_nextn_predict_layers
+        self.ignore_share_weight = True
+        real_num_mtp = min(self.num_mtp_layers, vllm_config.speculative_config.num_speculative_tokens)
         if not hasattr(self.config, "num_nextn_predict_layers") or self.config.num_nextn_predict_layers is None:
             raise ValueError(
                 "if open mtp ,num_nextn_predict_layers should be getted from model config." \
                 "or you can just close mtp."
             )
-        self.num_mtp_layers = self.config.num_nextn_predict_layers
-        self.ignore_share_weight = True
 
         if self.num_mtp_layers > 3:
             raise ValueError(
@@ -225,13 +241,9 @@ class Qwen3MultiTokenPredictor(nn.Module):
                 str(i + self.mtp_start_layer_idx): mtp_class_list[i](
                     vllm_config=vllm_config,
                     prefix=f"{prefix}.layers.{i+self.mtp_start_layer_idx}",
+                    kv_ind=i - real_num_mtp,
                 )
-                for i in range(
-                    min(
-                        self.num_mtp_layers,
-                        vllm_config.speculative_config.num_speculative_tokens,
-                    )
-                )
+                for i in range(real_num_mtp)
             }
         )
         self.logits_processor = LogitsProcessor(
@@ -253,7 +265,7 @@ class Qwen3MultiTokenPredictor(nn.Module):
         attn_metadata: AttentionMetadata,
         previous_hidden_states: torch.Tensor,
         selected_indices: Optional[torch.Tensor] = None,
-        mtp_layer_idx=0,
+        mtp_layer_idx: int = 0,
     ) -> torch.Tensor:
         return self.layers[str(self.mtp_start_layer_idx + mtp_layer_idx)](
             input_ids=input_ids,
@@ -273,6 +285,7 @@ class Qwen3MTP(nn.Module):
         self.cache_config = vllm_config.cache_config
         self.quant_config = vllm_config.quant_config
         self.model = Qwen3MultiTokenPredictor(vllm_config=vllm_config, prefix=f"model")
+        self.n_predictor = self.config.num_nextn_predict_layers
 
     def set_share_weight(self, target_model):
         self.model.set_share_weight(target_model)
@@ -285,7 +298,7 @@ class Qwen3MTP(nn.Module):
         attn_metadata: AttentionMetadata,
         previous_hidden_states: torch.Tensor,
         selected_indices: Optional[torch.Tensor] = None,
-        mtp_layer_idx=0,
+        mtp_layer_idx: int = 0,
         **kwargs,
     ):
         return self.model(
@@ -295,7 +308,7 @@ class Qwen3MTP(nn.Module):
             attn_metadata=attn_metadata,
             previous_hidden_states=previous_hidden_states,
             selected_indices=selected_indices,
-            mtp_layer_idx=mtp_layer_idx,
+            mtp_layer_idx=min(self.n_predictor - 1, mtp_layer_idx),
         )
 
     def load_weights(self, weights: Iterable[Tuple[str, torch.Tensor]]) -> Set[str]:
@@ -328,6 +341,23 @@ class Qwen3MTP(nn.Module):
 
             spec_layer = get_spec_layer_idx_from_weight_name(self.config, name)
             if spec_layer is None:
+                continue
+            
+            # The weight_scale often has shape (n,1)
+            if 'weight_scale' in name:
+                loaded_weight = loaded_weight.view(-1)
+                
+            if (self.quant_config is not None and 
+                (scale_name := self.quant_config.get_cache_scale(name))):
+                # Loading kv cache quantization scales
+                if scale_name not in params_dict:
+                    continue
+                param = params_dict[scale_name]
+                weight_loader = getattr(param, "weight_loader",
+                                        default_weight_loader)
+                loaded_weight = loaded_weight.view(-1)
+                weight_loader(param, loaded_weight)
+                loaded_params.add(scale_name)
                 continue
 
             for param_name, weight_name, shard_id in stacked_params_mapping:

@@ -15,40 +15,41 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from functools import partial
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 import torch
-import torchair as tng
-import torch.distributed as dist
 import torch.nn.functional as F
+import torchair as tng
 import torch_npu
 from torch import nn
-from torch.nn import Parameter
 from transformers import PretrainedConfig
 
 from vllm.attention import Attention, AttentionMetadata
 from vllm.compilation.decorators import support_torch_compile
-from vllm.config import CacheConfig, VllmConfig, CompilationLevel
+from vllm.config import CacheConfig, CompilationLevel, VllmConfig
 from vllm.distributed import (
     divide,
+    get_dp_group,
+    get_ep_group,
     get_pp_group,
+    get_tp_group,
     get_tensor_model_parallel_rank,
     get_tensor_model_parallel_world_size,
     tensor_model_parallel_all_gather,
     tensor_model_parallel_all_reduce,
 )
-from vllm.distributed.parallel_state import get_dp_group, get_tp_group, get_world_group
-from vllm.forward_context import get_forward_context
+from vllm.forward_context import ForwardContext, get_forward_context
 from vllm.logger import init_logger
 from vllm.model_executor.layers.logits_processor import LogitsProcessor
 from vllm.model_executor.layers.quantization import QuantizationConfig
 from vllm.model_executor.layers.sampler import Sampler, SamplerOutput
-from vllm.model_executor.model_loader.weight_utils import default_weight_loader, sharded_weight_loader
+from vllm.model_executor.model_loader.weight_utils import (
+    default_weight_loader,
+    sharded_weight_loader,
+)
 from vllm.model_executor.models.interfaces import SupportsPP
 from vllm.model_executor.models.utils import (
     PPMissingLayer,
-    extract_layer_index,
     is_pp_missing_parameter,
     make_empty_intermediate_tensors_factory,
     make_layers,
@@ -58,6 +59,7 @@ from vllm.model_executor.sampling_metadata import SamplingMetadata
 from vllm.model_executor.utils import set_weight_attrs
 from vllm.sequence import IntermediateTensors
 from vllm.utils import supports_dynamo
+
 from omni.layers.activation import SiluAndMul
 from omni.layers.attention.backend.attention import AscendAttentionState
 from omni.layers.layernorm import RMSNorm
@@ -70,15 +72,15 @@ from omni.layers.linear import (
 from omni.layers.moe.deepseek_moe import DeepseekMoE
 from omni.layers.moe.fused_moe.layer import FusedMoE
 from omni.layers.rotary_embedding import get_rope
-from omni.layers.vocab_parallel_embedding import ParallelLMHead, VocabParallelEmbedding
-
-from omni.models.config_loader.loader import model_extra_config
 from omni.layers.utils import ConditionalTNGScope
+from omni.layers.vocab_parallel_embedding import ParallelLMHead, VocabParallelEmbedding
+from omni.models.config_loader.loader import model_extra_config
 
 logger = init_logger(__name__)
 
 _ROUTER_SCALE = None
 MAX_PREFETCH_SIZE = 56
+STREAM_SHARED_EXPERT = 'stream_shared_expert'
 
 class CustomQKVRearrangeColumnParallelLinear(ColumnParallelFlashCommLinear):
     def __init__(
@@ -111,14 +113,12 @@ class CustomQKVRearrangeColumnParallelLinear(ColumnParallelFlashCommLinear):
         self.num_heads = divide(self.total_num_heads, tp_size)
         if tp_size >= self.total_num_kv_heads:
             self.num_kv_heads = 1
-            self.num_kv_head_replicas = divide(tp_size,
-                                               self.total_num_kv_heads)
+            self.num_kv_head_replicas = divide(tp_size, self.total_num_kv_heads)
         else:
             self.num_kv_heads = divide(self.total_num_kv_heads, tp_size)
             self.num_kv_head_replicas = 1
         input_size = self.hidden_size
-        output_size = (self.num_heads +
-                       2 * self.num_kv_heads) * tp_size * self.v_channels
+        output_size = (self.num_heads + 2 * self.num_kv_heads) * tp_size * self.v_channels
         self.output_sizes = [
             self.num_heads * self.head_size * tp_size,  # q_proj
             self.num_kv_heads * self.head_size * tp_size,  # k_proj
@@ -213,14 +213,15 @@ class ParallelPanguProMoEMLP(nn.Module):
             bias=False,
             quant_config=quant_config,
             prefix=f"{prefix}.gate_up_proj")
-        self.down_proj = AscendRowParallelLinear(intermediate_size,
-                                           hidden_size,
-                                           bias=False,
-                                           tp_size=get_tp_group().world_size,
-                                           tp_rank=get_tp_group().rank_in_group,
-                                           quant_config=quant_config,
-                                           reduce_results=False,
-                                           prefix=f"{prefix}.down_proj")
+        self.down_proj = AscendRowParallelLinear(
+            intermediate_size,
+            hidden_size,
+            bias=False,
+            tp_size=get_tp_group().world_size,
+            tp_rank=get_tp_group().rank_in_group,
+            quant_config=quant_config,
+            reduce_results=False,
+            prefix=f"{prefix}.down_proj")
         if hidden_act != "silu":
             raise ValueError(f"Unsupported activation: {hidden_act}. "
                              "Only silu is supported for now.")
@@ -276,11 +277,11 @@ def Attention_forward(
             self.calc_kv_scales(query, key, value)
     # print("self.use_output_test", self.use_output)   #true
     if self.use_output:
-        output_shape = (output_shape
-                        if output_shape is not None else query.shape)
-        output = torch.empty(output_shape,
-                                dtype=query.dtype,
-                                device=query.device)
+        output_shape = (output_shape if output_shape is not None else query.shape)
+        output = torch.empty(
+            output_shape,
+            dtype=query.dtype,
+            device=query.device)
         hidden_size = output_shape[-1]
         forward_context: ForwardContext = get_forward_context()
         attn_metadata = forward_context.attn_metadata
@@ -305,19 +306,21 @@ def Attention_forward(
             if isinstance(attn_metadata, dict):
                 attn_metadata = attn_metadata[self.layer_name]
             self_kv_cache = self.kv_cache[forward_context.virtual_engine]
-            self.impl.forward(self,
-                                query,
-                                key,
-                                value,
-                                self_kv_cache,
-                                attn_metadata,
-                                output=output,
-                                # patch for pangu 72Bv2 with attention sink
-                                **(dict(sink_query=sink_query,
-                                sink_key=sink_key,
-                                sink_value=sink_value,
-                                sink_pad_params=sink_pad_params,
-                                v_head_size=v_head_size) if sink_query is not None else {}))
+            self.impl.forward(
+                self,
+                query,
+                key,
+                value,
+                self_kv_cache,
+                attn_metadata,
+                output=output,
+                # patch for pangu 72Bv2 with attention sink
+                **(dict(
+                    sink_query=sink_query,
+                    sink_key=sink_key,
+                    sink_value=sink_value,
+                    sink_pad_params=sink_pad_params,
+                    v_head_size=v_head_size) if sink_query is not None else {}))
         else:
             torch.ops.vllm.unified_attention_with_output(
                 query, key, value, output, self.layer_name)
@@ -329,8 +332,8 @@ def Attention_forward(
             if isinstance(attn_metadata, dict):
                 attn_metadata = attn_metadata[self.layer_name]
             self_kv_cache = self.kv_cache[forward_context.virtual_engine]
-            return self.impl.forward(self, query, key, value,
-                                        self_kv_cache, attn_metadata)
+            return self.impl.forward(
+                self, query, key, value, self_kv_cache, attn_metadata)
         else:
             return torch.ops.vllm.unified_attention(
                 query, key, value, self.layer_name)
@@ -417,7 +420,7 @@ class PanguProMoEV2Attention(nn.Module):
         if rope_scaling is None:
             rope_scaling = {'factor': '0'}
         rope_scaling["rope_type"] = 'pangu_pro_moe'
-        
+
         # native support for partial rope: qk[:64]
         self.rotary_emb = get_rope(
             self.head_dim,
@@ -441,10 +444,8 @@ class PanguProMoEV2Attention(nn.Module):
         )
 
         if self.param_sink_number > 0:
-            self.param_sink_query = torch.zeros((
-                    self.param_sink_number, 
-                    self.num_heads, 
-                    self.head_dim),
+            self.param_sink_query = torch.zeros(
+                (self.param_sink_number, self.num_heads, self.head_dim),
                 device=torch.npu.current_device(),
                 dtype=config.torch_dtype,
             )
@@ -454,10 +455,8 @@ class PanguProMoEV2Attention(nn.Module):
             else:
                 self.param_sink_num_heads_per_partition = self.num_kv_heads
             if self.param_sink_scalar:
-                self.param_sink_key_zero_pad = torch.zeros((
-                        self.param_sink_number, 
-                        self.param_sink_num_heads_per_partition, 
-                        self.param_sink_scalar - 1),
+                self.param_sink_key_zero_pad = torch.zeros(
+                    (self.param_sink_number, self.param_sink_num_heads_per_partition, self.param_sink_scalar - 1),
                     device=torch.npu.current_device(),
                     dtype=config.torch_dtype,
                 )
@@ -471,10 +470,8 @@ class PanguProMoEV2Attention(nn.Module):
                 setattr(self.param_sink_key, 'allreduce', True)
             else:
                 self.param_sink_key = torch.nn.Parameter(
-                    torch.empty((
-                            self.param_sink_number, 
-                            self.param_sink_num_heads_per_partition, 
-                            self.head_dim),
+                    torch.empty(
+                        (self.param_sink_number, self.param_sink_num_heads_per_partition, self.head_dim),
                         device=torch.npu.current_device(),
                         dtype=config.torch_dtype,
                     )
@@ -482,20 +479,16 @@ class PanguProMoEV2Attention(nn.Module):
                 setattr(self.param_sink_key, 'allreduce', True)
             if self.param_sink_with_value:
                 self.param_sink_value = torch.nn.Parameter(
-                    torch.empty((
-                            self.param_sink_number, 
-                            self.param_sink_num_heads_per_partition, 
-                            self.v_channels),
+                    torch.empty(
+                        (self.param_sink_number, self.param_sink_num_heads_per_partition, self.v_channels),
                         device=torch.npu.current_device(),
                         dtype=config.torch_dtype,
                     )
                 )
                 setattr(self.param_sink_value, 'allreduce', True)
             else:
-                self.param_sink_value = torch.zeros((
-                        self.param_sink_number, 
-                        self.param_sink_num_heads_per_partition, 
-                        self.v_channels),
+                self.param_sink_value = torch.zeros(
+                    (self.param_sink_number, self.param_sink_num_heads_per_partition, self.v_channels),
                     device=torch.npu.current_device(),
                     dtype=config.torch_dtype,
                 )
@@ -549,19 +542,257 @@ class PanguProMoEV2Attention(nn.Module):
         output, _ = self.o_proj(attn_output, reduce_type="RS")
         return output
 
-def DeepseekMoE_forward(self, hidden_states: torch.Tensor, residual: torch.Tensor, attn_metadata: AttentionMetadata, layer_id: int, next_attention_weights: Optional[dict]=None) -> torch.Tensor:
-        if attn_metadata is None or attn_metadata.attn_state == AscendAttentionState.PrefillNoCache:
+class PanguProMoEV2MoEBlock(DeepseekMoE):
+
+    def __init__(
+        self,
+        *args,
+        **kwargs    
+    ) -> None:
+        super().__init__(*args, **kwargs)
+    
+    def forward(self, hidden_states: torch.Tensor, residual: torch.Tensor, attn_metadata: AttentionMetadata, layer_id: int, next_attention_weights: Optional[dict]=None, is_hybrid_chunked_prefill_graph_mode=False) -> torch.Tensor:
+        if attn_metadata is None:
             is_prefill = True
-        else:
+        # when is_hybrid_chunked_prefill_graph_mode is True, enable chunkprefill
+        elif is_hybrid_chunked_prefill_graph_mode:
             is_prefill = False
-         
+        else:
+            is_prefill = attn_metadata.attn_state != AscendAttentionState.DecodeOnly
+
         if not self.is_init_gate:
             self.gate.weight.data = torch_npu.npu_format_cast(self.gate.weight.data, 2)
             self.is_init_gate = True
+
         if is_prefill:
             return self._forward_prefill_norm(hidden_states, residual, attn_metadata)
         else:
             return self._forward_decode_norm(hidden_states, residual, attn_metadata, layer_id, next_attention_weights)
+    
+
+    def _forward_decode_dispatch_combine(self, hidden_states: torch.Tensor, residual: torch.Tensor, attn_metadata: AttentionMetadata, layer_id: int, next_attention_weights: Optional[dict]=None) -> torch.Tensor:
+        # when hybrid DP>1, Prefill and Decode must take the same branch.
+        # when is prefill, must use eager mode.
+        should_use_eager_mode = attn_metadata.attn_state == AscendAttentionState.PrefillNoCache
+
+        hidden_states_float = hidden_states.float()
+        router_logits, _ = self.gate.forward(hidden_states_float)
+        # Here, we do a 2D to 3D conversion, and then convert back to 2D to trigger the fusion rule, fusing add rms and cast into AddRmsNormCast.
+        hidden_states_3d = hidden_states.unsqueeze(1)
+        hidden_states = hidden_states_3d.squeeze(1)
+
+        # when use eager mode, Unsupported tng.scope.npu_stream_switch
+        if should_use_eager_mode:
+            shared_output = self.shared_experts(hidden_states)
+        else:
+            if self.quant_symbol:
+                with tng.scope.npu_stream_switch(STREAM_SHARED_EXPERT):
+                    hidden_states = tng.scope.npu_wait_tensor(hidden_states, hidden_states_float)
+                    x_quant, x_scale = torch_npu.npu_dynamic_quant(hidden_states)
+                    hidden_states_quant = {"x_int8": x_quant, "pertoken_scale": x_scale}
+
+                with tng.scope.npu_stream_switch(STREAM_SHARED_EXPERT):
+                    x_quant = tng.scope.npu_wait_tensor(x_quant, router_logits)
+                    # shared_experts w13
+                    gate_up_share, _ = self.shared_experts.gate_up_proj.forward(hidden_states_quant)
+            else:
+                with tng.scope.npu_stream_switch(STREAM_SHARED_EXPERT):
+                    hidden_states = tng.scope.npu_wait_tensor(hidden_states, hidden_states_float)
+                    # shared_experts w13
+                    gate_up_share, _ = self.shared_experts.gate_up_proj.forward(hidden_states)
+
+            wait_gate = gate_up_share if isinstance(gate_up_share, torch.Tensor) else gate_up_share[0]
+
+            # expert weight prefetch
+            if self.w13_prefetch_size > 0:
+                torch_npu.npu_prefetch(self.experts.w13_weight, wait_gate, self.w13_prefetch_size)
+            if self.w2_prefetch_size > 0:
+                torch_npu.npu_prefetch(self.experts.w2_weight, wait_gate, self.w2_prefetch_size)
+
+        topk_weights, topk_ids, _ = FusedMoE.select_experts(
+            hidden_states,
+            router_logits,
+            self.experts.top_k,
+            self.experts.use_grouped_topk,
+            self.experts.renormalize,
+            self.experts.topk_group,
+            self.experts.num_expert_group,
+            self.experts.custom_routing_function,
+            self.experts.scoring_func,
+            self.experts.e_score_correction_bias,
+            self.routed_scaling_factor,
+            layer=self.experts)
+
+        topk_ids = self.experts.apply_expert_load_balance(topk_ids=topk_ids, best_topk_ids=None)
+
+        layer = self.experts
+        max_num_deployed_expert = self.local_expert_num * get_ep_group().world_size
+
+        act_dtype = hidden_states.dtype
+        shared_expert_rank_num = 0
+        kwargs = {
+            "x": hidden_states,
+            "expert_ids": topk_ids,
+            "expert_shard_type": 0,
+            "shared_expert_rank_num": shared_expert_rank_num,
+            "moe_expert_num": max_num_deployed_expert,
+            "global_bs": 0,
+        }
+
+        experts_tp_size = layer.tp_size
+        world_size = get_ep_group().world_size
+        global_rank = get_ep_group().rank_in_group
+        all_to_all_group_size = world_size // experts_tp_size
+
+        kwargs.update({
+            "scales": None,
+            "quant_mode": layer.quant_mode,
+            "group_ep": layer.moe_all_to_all_group_name,
+            "ep_world_size": all_to_all_group_size,
+            "ep_rank_id": global_rank // experts_tp_size,
+            "group_tp": layer.moe_rs_group_name,
+            "tp_world_size": experts_tp_size,
+            "tp_rank_id": global_rank % experts_tp_size,
+            "x_active_mask": None,
+        })
+
+        output = torch_npu.npu_moe_distribute_dispatch_v2(**kwargs)
+        expand_x, dynamic_scale, expand_idx, expert_token_nums, ep_recv_counts = output[0:5]
+
+        group_list = expert_token_nums.to(torch.int64)
+
+        # cal experts
+        weight1_3 = self.experts.w13_weight
+        weight2 = self.experts.w2_weight
+        if self.quant_symbol:
+            if self.experts.weight_num_bits == 8:
+                weight_scale1_3 = self.experts.w13_weight_scale
+                weight_scale2 = self.experts.w2_weight_scale
+            else:
+                raise NotImplementedError(f"Unsupported compress tensor type. num bits: {self.experts.weight_num_bits}")
+
+            if self.experts.quant_mode:  # 0: no quant 1: static quant 2: dynamic quant
+                pertoken_scale = dynamic_scale
+            else:
+                expand_x, pertoken_scale = torch_npu.npu_dynamic_quant(expand_x)
+
+        if not should_use_eager_mode:
+            with tng.scope.npu_stream_switch(STREAM_SHARED_EXPERT):
+                wait_gate = gate_up_share if isinstance(gate_up_share, torch.Tensor) else gate_up_share[0]
+                wait_gate = tng.scope.npu_wait_tensor(wait_gate, expand_x)
+                if not isinstance(gate_up_share, torch.Tensor):
+                    gate_up_share = (wait_gate, gate_up_share[1])
+                intermediate_hiddenstates_share = self.shared_experts.act_fn(gate_up_share, self.shared_experts.quant_symbol)
+
+        if self.quant_symbol:
+            # w8a8
+            if self.experts.weight_num_bits == 8:
+                gate_up_proj = torch_npu.npu_grouped_matmul(
+                    [expand_x],
+                    [weight1_3],
+                    bias=None,
+                    group_list=group_list,
+                    split_item=3,
+                    output_dtype=torch.int32,
+                    group_type=0,
+                    group_list_type=1)[0]
+
+                gate_up_proj, pertoken_scale = torch_npu.npu_dequant_swiglu_quant(
+                    gate_up_proj,
+                    weight_scale=weight_scale1_3,
+                    activation_scale=pertoken_scale,
+                    bias=None,
+                    quant_scale=self.in_scale_2,
+                    quant_offset=None,
+                    group_index=group_list,
+                    activate_left=True,
+                    quant_mode=1)
+
+                hidden_states_experts = torch_npu.npu_grouped_matmul(
+                    [gate_up_proj],
+                    [weight2],
+                    scale=[weight_scale2],
+                    per_token_scale=[pertoken_scale],
+                    bias=None,
+                    group_list=group_list,
+                    split_item=3,
+                    output_dtype=act_dtype,
+                    group_type=0,
+                    group_list_type=1)[0]
+            else:
+                raise NotImplementedError(f"Unsupported compress tensor type. num bits: {self.experts.weight_num_bits}")
+        else:
+            # bf16
+            gate_up_proj = torch_npu.npu_grouped_matmul(
+                [expand_x],
+                [weight1_3],
+                bias=None,
+                group_list=group_list,
+                split_item=3,
+                group_type=0,
+                group_list_type=1)[0]
+
+            gate_up_proj = torch_npu.npu_swiglu(gate_up_proj)
+
+            hidden_states_experts = torch_npu.npu_grouped_matmul(
+                [gate_up_proj],
+                [weight2],
+                bias=None,
+                group_list=group_list,
+                split_item=3,
+                output_dtype=act_dtype,
+                group_type=0,
+                group_list_type=1)[0]
+
+        # moeCombine
+        kwargs = {
+            "expand_x": hidden_states_experts,
+            "expert_ids": topk_ids,
+            "assist_info_for_combine": expand_idx,
+            "expert_scales": topk_weights.to(torch.float32),
+            "expert_shard_type": 0,
+            "shared_expert_rank_num": shared_expert_rank_num,
+            "moe_expert_num": max_num_deployed_expert,
+            "global_bs": 0,
+        }
+        tp_recv_counts = output[5]
+        stage3_kwargs = {
+            "ep_send_counts": ep_recv_counts,
+            "group_ep": layer.moe_all_to_all_group_name,
+            "ep_world_size": all_to_all_group_size,
+            "ep_rank_id": global_rank // experts_tp_size,
+            "tp_send_counts": tp_recv_counts,
+            "group_tp": layer.moe_rs_group_name,
+            "tp_world_size": experts_tp_size,
+            "tp_rank_id": global_rank % experts_tp_size,
+            "x_active_mask": None
+        }
+        kwargs.update(stage3_kwargs)
+
+        hidden_states_route = torch_npu.npu_moe_distribute_combine_v2(**kwargs)
+
+        if not should_use_eager_mode:
+            with tng.scope.npu_stream_switch(STREAM_SHARED_EXPERT):
+                if isinstance(intermediate_hiddenstates_share, dict):
+                    intermediate_hiddenstates_share['x_int8'] = tng.scope.npu_wait_tensor(intermediate_hiddenstates_share.get('x_int8'), hidden_states_experts)
+                else:
+                    intermediate_hiddenstates_share = tng.scope.npu_wait_tensor(intermediate_hiddenstates_share, hidden_states_experts)
+                shared_output, _ = self.shared_experts.down_proj.forward(intermediate_hiddenstates_share)
+
+        # prefetch weights for attention next layer
+        if model_extra_config.operator_opt_config.use_prefetch and next_attention_weights is not None:
+            attn_prefetch_size = model_extra_config.operator_opt_config.attn_prefetch * 1024 * 1024
+            attn_prefetch_flag = shared_output
+            for name, weight in next_attention_weights.items():
+                if weight is None:
+                    break
+                torch_npu.npu_prefetch(weight, attn_prefetch_flag, attn_prefetch_size)
+
+        if shared_output is not None:
+            final_hidden_states = (hidden_states_route, shared_output)
+
+        return final_hidden_states, residual
+
 
 class PanguProMoEDecoderLayer(nn.Module):
 
@@ -600,8 +831,7 @@ class PanguProMoEDecoderLayer(nn.Module):
 
         mlp_only_layers = [] if not hasattr(config, "mlp_only_layers") else config.mlp_only_layers
         if (layer_idx not in mlp_only_layers) and (config.num_experts > 0):
-            DeepseekMoE.forward = DeepseekMoE_forward
-            self.mlp = DeepseekMoE(
+            self.mlp = PanguProMoEV2MoEBlock(
                 config=config,
                 quant_config=quant_config,
                 prefix=f"{prefix}.mlp",
@@ -625,6 +855,13 @@ class PanguProMoEDecoderLayer(nn.Module):
         else:
             self.sandwich_norm = False
 
+        self.enable_torchair_graph_mode = (
+            vllm_config.npu_compilation_config.level > CompilationLevel.NO_COMPILATION and supports_dynamo())
+        self.is_pd_seperate_d = vllm_config.kv_transfer_config is not None and vllm_config.kv_transfer_config.kv_role == "kv_consumer"
+        self.is_hybrid_chunked_prefill_graph_mode = (
+            self.enable_torchair_graph_mode and not self.is_pd_seperate_d and
+            not vllm_config.additional_config.get("enable_hybrid_graph_mode", False) and
+            vllm_config.scheduler_config.enable_chunked_prefill)
 
     def forward(
         self,
@@ -643,7 +880,7 @@ class PanguProMoEDecoderLayer(nn.Module):
 
         if isinstance(attn_metadata, dict):
             attn_metadata = attn_metadata[self.layer_name]
-            
+
         is_prefill = attn_metadata is None or not attn_metadata.is_pd_seperate_d
         enable_superkernel = not is_prefill and model_extra_config.operator_opt_config.use_super_kernel
 
@@ -651,9 +888,10 @@ class PanguProMoEDecoderLayer(nn.Module):
         if residual is None:
             residual = hidden_states
             hidden_states = self.input_layernorm(hidden_states)
-        elif not enable_superkernel:
-            hidden_states, residual = self.input_layernorm(
-                hidden_states, residual, quant_symbol=self.quant_symbol)
+        else:
+            hidden_states = hidden_states + residual
+            residual = hidden_states
+            hidden_states = self.input_layernorm(hidden_states)
 
         hidden_states = self.self_attn(
             positions=positions,
@@ -664,7 +902,7 @@ class PanguProMoEDecoderLayer(nn.Module):
             kv_cache=kv_cache,
             attn_metadata=attn_metadata,
         )
-        
+
         with ConditionalTNGScope(super_kernel=enable_superkernel, scope='superkernel_decode_layer'):
             if model_extra_config.operator_opt_config.use_prefetch:
                 if self.is_moe:
@@ -673,11 +911,13 @@ class PanguProMoEDecoderLayer(nn.Module):
                     torch_npu.npu_prefetch(self.mlp.gate_up_proj.weight, hidden_states, model_extra_config.operator_opt_config.dense_mlp_prefetch * 1024 * 1024)
 
             hidden_states = self.post_attention_layernorm(hidden_states)
-            hidden_states, residual = self.pre_mlp_layernorm(hidden_states, residual)
+            hidden_states = hidden_states + residual
+            residual = hidden_states
+            hidden_states = self.pre_mlp_layernorm(hidden_states)
             
             if self.is_moe == True:
                 # omni placement do not support super kernel
-                hidden_states, residual = self.mlp(hidden_states, residual, attn_metadata, layer_id, next_attn_weights)
+                hidden_states, residual = self.mlp(hidden_states, residual, attn_metadata, layer_id, next_attn_weights, is_hybrid_chunked_prefill_graph_mode=self.is_hybrid_chunked_prefill_graph_mode)
                 if isinstance(hidden_states, (tuple, list)):
                     assert len(hidden_states) == 2
                     hidden_states = hidden_states[0] + hidden_states[1]
@@ -685,11 +925,8 @@ class PanguProMoEDecoderLayer(nn.Module):
                 hidden_states, residual = self.mlp(hidden_states, residual, attn_metadata)
 
             hidden_states = self.post_mlp_layernorm(hidden_states)
-
-            if enable_superkernel and next_input_layernorm is not None:
-                hidden_states, residual = next_input_layernorm(
-                    hidden_states, residual, quant_symbol=self.quant_symbol
-                )
+            hidden_states = hidden_states + residual
+            residual = None
 
         return hidden_states, residual
 
@@ -762,7 +999,7 @@ class PanguProMoEModel(nn.Module):
 
         sink_pad_params = None
 
-        if attn_metadata is None :
+        if attn_metadata is None:
             cos, sin = self.layers[0].self_attn.rotary_emb.get_cos_sin(positions)
         else:
             if isinstance(attn_metadata, dict):
@@ -847,7 +1084,7 @@ class PanguProMoEV2ForCausalLM(nn.Module, SupportsPP):
         self.lm_head = ParallelLMHead(self.config.vocab_size,
                                       self.config.hidden_size,
                                       quant_config=self.quant_config,
-                                      parallel_lmhead=(get_dp_group().world_size > 1))
+                                      parallel_lmhead=False)
 
         if self.config.tie_word_embeddings:
             self.lm_head.weight = self.model.embed_tokens.weight
@@ -861,10 +1098,12 @@ class PanguProMoEV2ForCausalLM(nn.Module, SupportsPP):
         self.return_hidden_states = True
 
         self.enable_torchair_graph_mode = (
-                    vllm_config.npu_compilation_config.level > CompilationLevel.NO_COMPILATION and supports_dynamo())
+            vllm_config.npu_compilation_config.level > CompilationLevel.NO_COMPILATION and supports_dynamo())
         self.is_pd_seperate_d = vllm_config.kv_transfer_config is not None and vllm_config.kv_transfer_config.kv_role == "kv_consumer"
-        self.is_hybrid_chunked_prefill_graph_mode = self.enable_torchair_graph_mode and not self.is_pd_seperate_d and \
-            not vllm_config.additional_config.get("enable_hybrid_graph_mode", False) and vllm_config.scheduler_config.enable_chunked_prefill
+        self.is_hybrid_chunked_prefill_graph_mode = (
+            self.enable_torchair_graph_mode and not self.is_pd_seperate_d and
+            not vllm_config.additional_config.get("enable_hybrid_graph_mode", False) and
+            vllm_config.scheduler_config.enable_chunked_prefill)
 
     def get_input_embeddings(self, input_ids: torch.Tensor) -> torch.Tensor:
         return self.model.get_input_embeddings(input_ids)
@@ -893,9 +1132,13 @@ class PanguProMoEV2ForCausalLM(nn.Module, SupportsPP):
         if attn_metadata is None:
             logits = self.compute_lmhead(hidden_states[-1:, ...], None)
         else:
-            # when use ChunkedPrefill, selected_indices can cause GE graph recompilation, temporarily set to None
             if self.is_hybrid_chunked_prefill_graph_mode:
-                logits = self.compute_lmhead(hidden_states, None)
+                if isinstance(attn_metadata, dict):
+                    attn_metadata = attn_metadata[next(iter(attn_metadata))]
+                if attn_metadata.attn_state == AscendAttentionState.PrefillNoCache:
+                    logits = self.compute_lmhead(hidden_states, selected_indices)
+                else:
+                    logits = self.compute_lmhead(hidden_states, None)
             else:
                 logits = self.compute_lmhead(hidden_states, selected_indices)
 
@@ -1001,9 +1244,7 @@ class PanguProMoEV2ForCausalLM(nn.Module, SupportsPP):
                     name = remapped_kv_scale_name
                     param = params_dict[name]
                     set_weight_attrs(param, {"is_2_dims": True})
-                    loaded_weight = torch.tensor_split(loaded_weight,
-                                                       tp_size,
-                                                       dim=0)[tp_rank]
+                    loaded_weight = torch.tensor_split(loaded_weight, tp_size, dim=0)[tp_rank]
                     weight_loader = getattr(param, "weight_loader", default_weight_loader)
                     weight_loader(param, loaded_weight)
 
@@ -1077,12 +1318,17 @@ class PanguProMoEV2ForCausalLM(nn.Module, SupportsPP):
                         else:
                             name = remapped_kv_scale_name
                     param = params_dict[name]
-                    if (name.endswith("kv_scale") or 
-                        name.endswith("key_antiquant_scale") or 
-                        name.endswith("value_antiquant_scale") or
-                        name.endswith("param_sink_key") or 
-                        name.endswith("param_sink_value")):
-                        set_weight_attrs(param, {"is_2_dims": True})
+                    # Parameters that need 2-dims attribute
+                    is_2_dims_suffixes = (
+                        "kv_scale",
+                        "key_antiquant_scale",
+                        "value_antiquant_scale",
+                        "param_sink_key",
+                        "param_sink_value",
+                    )
+                    if name.endswith(is_2_dims_suffixes):
+                        if not hasattr(param, "is_2_dims"):
+                            set_weight_attrs(param, {"is_2_dims": True})
 
                     if name.endswith("param_sink_key") or name.endswith("param_sink_value"):
                         weight_loader = getattr(param, "weight_loader", sharded_weight_loader(-2))

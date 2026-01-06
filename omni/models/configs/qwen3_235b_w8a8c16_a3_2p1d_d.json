@@ -2,7 +2,8 @@
     "model_parallel_config": {
         "dense_mlp_tp_size": 4,
         "o_proj_tp_size": 1,
-        "dp_size": 32
+        "dp_size": 32,
+        "eh_proj_tp_size": 16
     },
     "operator_optimization_config": {
         "enable_kv_rmsnorm_rope_cache": true,
@@ -11,7 +12,7 @@
         "best_ep": false,
         "merge_qkv": false,
         "gmm_nz": true,
-        "decode_moe_dispatch_combine": false,
+        "decode_moe_dispatch_combine": true,
         "use_super_kernel": true,
         "use_mlaprolog": false,
         "cast_w2_scale_f32": true,
