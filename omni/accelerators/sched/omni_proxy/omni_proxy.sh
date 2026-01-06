@@ -29,7 +29,6 @@ dry_run=false
 stop=false
 reload=false
 rollback=false
-keepalive_nginx=false
 
 print_help() {
     echo "Usage:"
@@ -60,7 +59,6 @@ print_help() {
     echo "  --stop                          Stop nginx"
     echo "  --reload                        Reload nginx config without restarting"
     echo "  --rollback                      Rollback nginx config if backup exists (must be used with --stop)"
-    echo "  --keepalive-nginx               Start new nginx without killing existing nginx"
     echo "  --help                          Show this help message"
     echo ""
     echo "EXAMPLE:"
@@ -192,10 +190,6 @@ while [[ $# -gt 0 ]]; do
             ;;
         --rollback)
             rollback=true
-            shift 1
-            ;;
-        --keepalive-nginx)
-            keepalive_nginx=true
             shift 1
             ;;
         --help|-h)
@@ -482,9 +476,7 @@ function do_start() {
         exit 0
     fi
 
-    if [ "$keepalive_nginx" = false ]; then
-        stop_nginx
-    fi
+    stop_nginx
     start_nginx "$nginx_conf_file"
 }
 

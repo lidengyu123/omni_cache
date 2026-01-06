@@ -20,7 +20,7 @@ bash run_tests.sh [OPTIONS]
 ### 1.1 运行全部测试
 
 ```bash
-bash run_tests.sh
+bash run_tests.sh --all
 ```
 
 * UT用例
@@ -79,25 +79,24 @@ bash run_tests.sh --unit -n 2
 
 ---
 
-## 3. 覆盖率报告与日志输出
+## 3. 覆盖率与报告输出
 
-所有测试执行完成后，生成的覆盖率与相关报告统一输出tests/reports目录：
+所有测试执行完成后，生成的覆盖率与相关报告统一输出至项目根目录：
 
 ```text
-tests/reports/coverage
+coverage_html/
 ```
-相关日志输出tests/logs目录
 
 ---
 
 ## 4. 报告类型说明
 
-`coverage` 目录下共包含 **四类报告**：
+`coverage_html` 目录下共包含 **四类报告**：
 
 ### 4.1 vLLM 覆盖率报告
 
 ```text
-vllm_report/
+coverage_html/vllm/
 ```
 
 * 覆盖范围：`infer_engines/vllm`
@@ -108,7 +107,7 @@ vllm_report/
 ### 4.2 Omni 覆盖率报告
 
 ```text
-omni_report/
+coverage_html/omni/
 ```
 
 * 覆盖范围：`omni/` 相关代码
@@ -119,12 +118,12 @@ omni_report/
 ### 4.3 Patch 差异覆盖率报告（Diff Coverage）
 
 ```text
-patch_report
+coverage_html/diff.html
 ```
 
 * 基于以下输入生成：
 
-  * 合并后的 Patch 文件（`combine.patch`）
+  * 合并后的 Patch 文件（`combined.patch`）
   * 覆盖率数据（`coverage.xml`）
 * 使用 `diff-cover` 工具生成
 * 仅关注 **Patch 引入或修改代码的覆盖情况**
@@ -135,7 +134,7 @@ patch_report
 ### 4.4 Proxy 覆盖率报告
 
 ```text
-proxy_report/
+coverage_html/proxy_report/
 ```
 
 * 展示 Proxy 相关代码的覆盖率情况
@@ -146,7 +145,7 @@ proxy_report/
 
 ```bash
 # 运行全部测试，2 并发
-bash run_tests.sh -n 2
+bash run_tests.sh --all -n 2
 
 # 仅运行单元测试
 bash run_tests.sh --unit
