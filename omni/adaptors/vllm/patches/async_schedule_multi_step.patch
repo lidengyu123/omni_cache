@@ -50,7 +50,7 @@ index 257234430..3ed7dc664 100644
 +    num_step: Optional[int] = 1
 \ No newline at end of file
 diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
-index 4c6b3eea0..de13ef0f8 100644
+index 4c6b3eea0..5d297ff1a 100644
 --- a/vllm/v1/core/sched/scheduler.py
 +++ b/vllm/v1/core/sched/scheduler.py
 @@ -21,7 +21,7 @@ from vllm.v1.core.kv_cache_manager import KVCacheBlocks, KVCacheManager
@@ -138,7 +138,7 @@ index 4c6b3eea0..de13ef0f8 100644
 -                    del new_token_ids[num_new:]  # Trim new tokens if needed.
 -                    break
 +
-+            stopped, num_new = add_token_and_check_stop(new_token_ids, request, self.max_model_len)
++            stopped, num_new = add_token_and_check_stop(new_token_ids, request, self.max_model_len - (1 + self.num_spec_tokens) * num_steps + 1 if (self.vllm_config.kv_transfer_config is not None and self.vllm_config.kv_transfer_config.kv_role == "kv_consumer") else self.max_model_len)
 +            if stopped:
 +                kv_transfer_params = self._free_request(request)
 +                del new_token_ids[num_new:]  # Trim new tokens if needed.
@@ -165,7 +165,7 @@ index 4c6b3eea0..de13ef0f8 100644
              num_accepted_tokens=num_accepted_tokens)
 
 diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
-index 740ba60fe..80b17d0d2 100644
+index 740ba60fe..75b284f03 100644
 --- a/vllm/v1/engine/core.py
 +++ b/vllm/v1/engine/core.py
 @@ -38,6 +38,7 @@ from vllm.v1.request import Request, RequestStatus
@@ -187,8 +187,8 @@ index 740ba60fe..80b17d0d2 100644
 +            self.async_schedule = additional_config.get(
 +                    "async_schedule", False)
 +
-+            if additional_config.get("multi_step", False):
-+                self.step_num = 4
++            if additional_config.get("multi_step", 1):
++                self.step_num = additional_config.get("multi_step", 1)
  
          self.scheduler: SchedulerInterface = Scheduler(
              vllm_config=vllm_config,

@@ -72,7 +72,6 @@ from omni.models.config_loader.loader import model_extra_config
 from omni.adaptors.vllm.utils import get_attr_by_names
 from omni.adaptors.vllm.compilation.compile_config import NPUCompilationConfig
 from omni.layers.attention.layer import attention_init_c8
-from omni.quantization.npu_w8a8_dynamic.npu_w8a8_dynamic import NpuW8A8DynamicConfig
 
 logger = init_logger(__name__)
 SEQ_SPLIT_LENGTH = 4096
@@ -627,7 +626,7 @@ class Qwen3MoeForCausalLM(nn.Module, SupportsPP, GraphCompileConfiguration):
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = ""):
         super().__init__()
         config = vllm_config.model_config.hf_config
-        quant_config = NpuW8A8DynamicConfig.from_config(self.config.quantization_config)
+        quant_config = vllm_config.quant_config
         compilation_config = vllm_config.npu_compilation_config
         self.config = config
         self.quant_config = quant_config
