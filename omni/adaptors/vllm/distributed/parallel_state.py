@@ -25,7 +25,8 @@ from vllm.distributed import (
     init_model_parallel_group,
     get_world_group,
     get_pp_group,
-    get_ep_group
+    get_ep_group,
+    get_tp_group
 )
 from vllm.logger import logger
 from vllm.config import get_current_vllm_config
@@ -226,6 +227,8 @@ GROUP_STREAM1_MOE = "stream1_moe" # p侧使能双micro batch为第二个流创�
 _O_PROJ_TP: Optional[GroupCoordinator] = None
 _O_PROJ_DP: Optional[GroupCoordinator] = None
 _EH_PROJ_TP: Optional[GroupCoordinator] = None
+_MLA_CP: Optional[GroupCoordinator] = None
+_TP_2_O_PROJ: Optional[GroupCoordinator] = None
 
 
 def initialize_model_parallel(
@@ -252,6 +255,11 @@ def initialize_model_parallel(
     if model_extra_config.parall_config.o_proj_tp_size > 1:
         initialize_o_proj_tp_group(backend)
         initialize_o_proj_dp_group(backend)
+
+    # if model_extra_config.parall_config.mla_cp_size > 1:
+    initialize_mla_cp_group(backend)
+    # if model_extra_config.operator_opt_config.use_dcp:
+    initialize_attn_2_o_proj_group(backend)
 
     if is_device_a2 or not model_extra_config.operator_opt_config.prefill_moe_all_to_all:
 
@@ -441,6 +449,15 @@ def initialize_o_proj_tp_group(backend) -> None:
         raise RuntimeError(f"o_proj TP Size ({o_proj_tp_size}) should be divisible by world size ({world_size})")
     backend = backend or torch.distributed.get_backend(get_world_group().device_group)
 
+    if model_extra_config.operator_opt_config.use_dcp:
+        attn_tp_size = parallel_state.get_tensor_model_parallel_world_size()
+        if attn_tp_size >= o_proj_tp_size:
+            if attn_tp_size % o_proj_tp_size != 0:
+                raise RuntimeError("attn_tp_size must be divided by o_proj_tp_size")
+            o_proj_tp_size = attn_tp_size // o_proj_tp_size
+        else:
+            raise RuntimeError("not support when attn_tp_size < o_proj_tp_size")
+
     num_local_groups: int = world_size // o_proj_tp_size
     global _O_PROJ_TP
     if _O_PROJ_TP is not None:
@@ -468,12 +485,26 @@ def initialize_o_proj_dp_group(backend) -> None:
     o_proj_tp_size = model_extra_config.parall_config.o_proj_tp_size
     backend = backend or torch.distributed.get_backend(get_world_group().device_group)
 
+    if model_extra_config.operator_opt_config.use_dcp:
+        attn_tp_size = parallel_state.get_tensor_model_parallel_world_size()
+        if attn_tp_size >= o_proj_tp_size:
+            if attn_tp_size % o_proj_tp_size != 0:
+                raise RuntimeError("attn_tp_size must be divided by o_proj_tp_size")
+            merge_size = attn_tp_size // o_proj_tp_size # merge_size
+            o_proj_tp_size = merge_size
+        else:
+            raise RuntimeError("not support when attn_tp_size < o_proj_tp_size")
+
+
     dp_size: int = world_size // o_proj_tp_size
     global _O_PROJ_DP
     if _O_PROJ_DP is not None:
         raise RuntimeError("_O_PROJ_DP must be None")
     all_ranks = torch.arange(world_size).reshape(dp_size, o_proj_tp_size)
     group_ranks = all_ranks.transpose(0, 1)
+    if model_extra_config.operator_opt_config.use_dcp:
+        group_ranks = group_ranks.reshape(-1, attn_tp_size // merge_size)
+
     group_ranks = [x.tolist() for x in group_ranks]
     # message queue broadcaster is only used in tensor model parallel group
     _O_PROJ_DP = init_model_parallel_group(
@@ -483,6 +514,45 @@ def initialize_o_proj_dp_group(backend) -> None:
         use_message_queue_broadcaster=False,
         group_name="o_proj_dp_group",
     )
+
+def initialize_attn_2_o_proj_group(backend) -> None:
+    # Get world size and rank. Ensure some consistencies.
+    if not torch.distributed.is_initialized():
+        raise RuntimeError("torch.distributed must be initialized")
+    world_size: int = torch.distributed.get_world_size()
+    o_proj_tp_size = model_extra_config.parall_config.o_proj_tp_size
+    attn_tp_size = parallel_state.get_tensor_model_parallel_world_size()
+    backend = backend or torch.distributed.get_backend(get_world_group().device_group)
+
+    o_proj_dp_size: int = world_size // o_proj_tp_size
+    global _TP_2_O_PROJ
+    if _TP_2_O_PROJ is not None:
+        raise RuntimeError("_TP_2_O_PROJ must be None")
+    # merge case
+    if attn_tp_size >= o_proj_tp_size:
+        if attn_tp_size % o_proj_tp_size != 0:
+            raise RuntimeError("attn_tp_size must be divided by o_proj_tp_size")
+        merge_size = attn_tp_size // o_proj_tp_size
+        all_ranks = torch.arange(world_size).reshape(world_size // merge_size, merge_size)
+        group_ranks = [x.tolist() for x in all_ranks]
+        # message queue broadcaster is only used in tensor model parallel group
+        _TP_2_O_PROJ = init_model_parallel_group(
+            group_ranks,
+            get_world_group().local_rank,
+            backend,
+            use_message_queue_broadcaster=False,
+            group_name="tp_2_o_proj_group",
+        )
+    # TODO split case
+    else:
+        if o_proj_tp_size % attn_tp_size != 0:
+            raise RuntimeError("o_proj_tp_size must be divided by attn_tp_size")
+        split_size = o_proj_tp_size // attn_tp_size
+
+def initialize_mla_cp_group(backend) -> None:
+    # dcp now is using tp
+    global _MLA_CP
+    _MLA_CP = get_tp_group()
 
 def initialize_eh_proj_tp_group(backend) -> None:
     # Get world size and rank. Ensure some consistencies.
@@ -649,6 +719,12 @@ def get_o_proj_dp_group() -> GroupCoordinator:
 
 def get_eh_proj_tp_group() -> GroupCoordinator:
     return _EH_PROJ_TP
+
+def get_mla_cp_group() -> GroupCoordinator:
+    return _MLA_CP
+
+def get_tp_2_o_proj_group() -> GroupCoordinator:
+    return _TP_2_O_PROJ
 
 def get_local_world_group() -> GroupCoordinator:
     return _LOCAL_WORLD
