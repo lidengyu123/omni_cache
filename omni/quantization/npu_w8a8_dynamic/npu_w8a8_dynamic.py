@@ -678,7 +678,7 @@ class NpuW8A8DynamicFusedMoEMethod(FusedMoEMethodBase):
 
         x_int8, x_scale = torch_npu.npu_dynamic_quant(x)
 
-        if is_prefill:
+        if is_prefill and get_dp_group().world_size > 1:
             assert len(x_int8.shape) == 2
             n_tokens = x_int8.shape[0]
             n_tokens_tensor = torch.Tensor([n_tokens]).int().npu()
@@ -725,7 +725,7 @@ class NpuW8A8DynamicFusedMoEMethod(FusedMoEMethodBase):
                 quant_mode=-1,
                 row_idx_type=0
         )
-        expanded_x_idx = torch.clamp(expanded_x_idx, min=0, max=expanded_x_idx.shape[0] - 1)
+
         gate_up_proj = torch_npu.npu_grouped_matmul(
             [sorted_tokens],
             [layer.w13_weight],
@@ -760,22 +760,18 @@ class NpuW8A8DynamicFusedMoEMethod(FusedMoEMethodBase):
             group_list_type=1
         )[0]
 
-        # 将不在本rank的专家的topk_weights置为0
-        valid_mask = (topk_ids >= expert_range[0]) & (topk_ids < expert_range[1])
-        topk_weights = topk_weights * valid_mask.to(topk_weights.dtype)
-
         y = torch_npu.npu_moe_finalize_routing(
-            y.float(),
+            y.unsqueeze(1).to(torch.bfloat16),
             None,
             None,
             None,
-            topk_weights.float(),  # 数据类型要求与y一致
+            topk_weights.to(torch.bfloat16),  # 数据类型要求与y一致
             expanded_x_idx,
             topk_ids,
-            drop_pad_mode=2
+            drop_pad_mode=3
         ).to(x.dtype)
 
-        if is_prefill:
+        if is_prefill and get_dp_group().world_size > 1:
             assert len(y.shape) == 2
             y_list = list(torch.split(y, n_tokens_list))
             y_output = torch.empty((n_tokens, y.shape[1]), dtype=y.dtype, device=y.device)

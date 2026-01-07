@@ -106,9 +106,6 @@ class Qwen3MultiTokenPredictorLayer(Qwen3MoeDecoderLayer):
         )
         self.enorm = RMSNorm(self.config.hidden_size, eps=self.config.rms_norm_eps)
         self.hnorm = RMSNorm(self.config.hidden_size, eps=self.config.rms_norm_eps)
-        self.eh_proj = nn.Linear(
-            2 * self.config.hidden_size, self.config.hidden_size, bias=False
-        )
         self.eh_tp_size=get_eh_proj_tp_group().world_size
         self.eh_tp_rank=get_eh_proj_tp_group().rank_in_group
         self.eh_proj= ColumnParallelFlashCommLinear(
