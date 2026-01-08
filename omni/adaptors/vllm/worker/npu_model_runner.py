@@ -502,7 +502,11 @@ class NPUModelRunner(GPUModelRunner):
         else:
             attn_state = AscendAttentionState.ChunkedPrefill
 
-        if self.is_hybrid_chunked_prefill_graph_mode and attn_state == AscendAttentionState.DecodeOnly:
+       # When hybrid chunked prefill is enabled, ensure the first forward pass uses PrefillNoCache
+        # for new requests, and convert DecodeOnly state to ChunkedPrefill for proper handling
+        if self.is_hybrid_chunked_prefill_graph_mode and len(scheduler_output.scheduled_new_reqs) > 0:
+            attn_state = AscendAttentionState.PrefillNoCache
+        elif self.is_hybrid_chunked_prefill_graph_mode and attn_state == AscendAttentionState.DecodeOnly:
             attn_state = AscendAttentionState.ChunkedPrefill
 
         self.attn_state = attn_state
@@ -583,6 +587,14 @@ class NPUModelRunner(GPUModelRunner):
         self.input_ids[:total_num_scheduled_tokens].copy_(
             self.input_ids_cpu[:total_num_scheduled_tokens], non_blocking=True)
 
+        if model_extra_config.parall_config.attn_sp_size > 1:
+            sp_size = model_extra_config.parall_config.attn_sp_size * 2
+            cu_num_tokens = np.empty_like(num_scheduled_tokens)
+            cu_num_tokens[0] = num_scheduled_tokens[0]
+            for i in range(1, num_scheduled_tokens.size):
+                prev_aligned = ((cu_num_tokens[i - 1] + sp_size - 1) // sp_size) * sp_size
+                cu_num_tokens[i] = prev_aligned + num_scheduled_tokens[i]
+
         if self.use_spec_decode:
             # Get the number of draft tokens for each request.
             # Iterate over the dictionary rather than all requests since not all
@@ -596,13 +608,6 @@ class NPUModelRunner(GPUModelRunner):
                 num_draft_tokens, cu_num_tokens)
             sample_indices = spec_decode_metadata.logits_indices
         else:
-            if model_extra_config.parall_config.attn_sp_size > 1:
-                sp_size = model_extra_config.parall_config.attn_sp_size * 2
-                cu_num_tokens = np.empty_like(num_scheduled_tokens)
-                cu_num_tokens[0] = num_scheduled_tokens[0]
-                for i in range(1, num_scheduled_tokens.size):
-                    prev_aligned = ((cu_num_tokens[i - 1] + sp_size - 1) // sp_size) * sp_size
-                    cu_num_tokens[i] = prev_aligned + num_scheduled_tokens[i]
             sample_indices = cu_num_tokens - 1
             sample_indices = torch.from_numpy(sample_indices).to(self.device, non_blocking=True)
             spec_decode_metadata = None
