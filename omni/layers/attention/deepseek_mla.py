@@ -31,12 +31,17 @@ from vllm.distributed.parallel_state import (
     get_tensor_model_parallel_rank,
     get_tp_group
 )
+from omni.adaptors.vllm.distributed import (
+    get_mla_cp_group,
+    get_tp_2_o_proj_group
+)
 from vllm.platforms import current_platform
 
 from omni.adaptors.vllm.utils import current_stream
 from omni.models.config_loader.loader import model_extra_config
 from omni.layers.rotary_embedding import get_rope
 from omni.layers.linear import (
+    AscendRowParallelLinear,
     MergedReplicatedLinear,
     RowParallelLinearWithReduceScatter,
     DP2TPRowParallelLinear,
@@ -351,6 +356,8 @@ class DeepseekMLA(nn.Module):
         # FA is fully quantized, KVCache is not quantized, and the function is not enabled.
         self.quant_symbol = quant_config is not None
         self.layer_idx = extract_layer_index(self.prefix)
+        self.dcp_world_size = get_mla_cp_group().world_size
+        self.dcp_rank = get_mla_cp_group().rank_in_group
 
         self.merge_qkv = model_extra_config.operator_opt_config.merge_qkv
         if self.q_lora_rank is not None:
@@ -420,7 +427,18 @@ class DeepseekMLA(nn.Module):
                 quant_config=None,
                 prefix=f"{prefix}.kv_b_proj")
         # O projection.
-        if model_extra_config.operator_opt_config.prefill_enable_mla_alltoall:
+        if model_extra_config.operator_opt_config.use_dcp and not model_extra_config.task_config.is_prefill_node:
+            tp_size = model_extra_config.parall_config.o_proj_tp_size
+            tp_rank = get_world_group().local_rank // tp_size
+            self.o_proj = AscendRowParallelLinear(self.num_heads * self.v_head_dim,
+                                                    hidden_size,
+                                                    tp_size=tp_size,
+                                                    tp_rank=tp_rank,
+                                                    bias=False,
+                                                    quant_config=quant_config,
+                                                    prefix=f"{prefix}.o_proj",
+                                                    reduce_results=False)
+        elif model_extra_config.operator_opt_config.prefill_enable_mla_alltoall:
             if model_extra_config.parall_config.o_proj_tp_size > 1:
                 self.o_proj = Tp2DpAndTpRowParallelLinear(self.num_heads * self.v_head_dim,
                                                           hidden_size,
@@ -522,14 +540,14 @@ class DeepseekMLA(nn.Module):
 
             expected_shape = (
                 self.kv_lora_rank,
-                self.num_heads * (self.qk_nope_head_dim + self.v_head_dim)
+                self.num_local_heads * (self.qk_nope_head_dim + self.v_head_dim)
             )
             if kv_b_proj_weight.shape != expected_shape:
                 raise RuntimeError(f"{kv_b_proj_weight.shape} != {expected_shape}")
 
             kv_b_proj_weight = kv_b_proj_weight.view(
                 self.kv_lora_rank,
-                self.num_heads,
+                self.num_local_heads,
                 self.qk_nope_head_dim + self.v_head_dim,
             )
             self.W_UK, self.W_UV = kv_b_proj_weight.split(
@@ -541,9 +559,9 @@ class DeepseekMLA(nn.Module):
             self.norm_res = {}
             self.actual_seq_lengths = {}
             for batch_size in model_extra_config.task_config.decode_gear_list:
-                self.norm_res[batch_size] = torch.zeros([batch_size * self.tp_size, self.q_lora_rank], dtype=torch.bfloat16, device=current_platform.device_type)
+                self.norm_res[batch_size] = torch.zeros([batch_size, self.q_lora_rank], dtype=torch.bfloat16, device=current_platform.device_type)
                 self.actual_seq_lengths[batch_size] = (1 + self.num_speculative_tokens) * \
-                    torch.arange(1, batch_size * self.tp_size // (1 + self.num_speculative_tokens) + 1, dtype=torch.int64, device=current_platform.device_type)
+                    torch.arange(1, batch_size // (1 + self.num_speculative_tokens) + 1, dtype=torch.int64, device=current_platform.device_type)
         if self.quant_symbol and model_extra_config.operator_opt_config.use_mlaprolog:
             if not model_extra_config.operator_opt_config.enable_dsa:
                 self.q_a_proj.weight_scale.data = self.q_a_proj.weight_scale.data.to(torch.float)
@@ -1013,7 +1031,29 @@ class DeepseekMLA(nn.Module):
 
         # if only set prefill_enable_mla_alltoall means prefill o_proj tp to dp
         # if also set o_proj_tp_size means prefill o_proj tp to dp + tp
-        if model_extra_config.operator_opt_config.prefill_enable_mla_alltoall:
+        if model_extra_config.operator_opt_config.use_dcp and not model_extra_config.task_config.is_prefill_node:
+            if attn_metadata is None:
+                if get_tensor_model_parallel_world_size() >= model_extra_config.parall_config.o_proj_tp_size:
+                    merge_size = get_tensor_model_parallel_world_size() // model_extra_config.parall_config.o_proj_tp_size
+                    dp_size = get_o_proj_dp_group().world_size
+                    attn_output = attn_output.view(-1, self.num_local_heads, self.v_head_dim)
+                    attn_output = get_o_proj_tp_group().all_gather(attn_output, dim=1)
+                    output, _ = self.o_proj.forward(
+                        attn_output.reshape(-1, merge_size * self.num_local_heads * self.v_head_dim)
+                    )
+                    output = get_tp_group().reduce_scatter(output)
+                else:
+                    raise RuntimeError("not supported when tp_size < o_proj_size")
+            else:
+                if get_tensor_model_parallel_world_size() >= model_extra_config.parall_config.o_proj_tp_size:
+                    merge_size = get_tensor_model_parallel_world_size() // model_extra_config.parall_config.o_proj_tp_size
+                    dp_size = get_o_proj_dp_group().world_size
+                    attn_output = attn_output.view(-1, self.num_local_heads, self.v_head_dim)
+                    attn_output = get_tp_2_o_proj_group().all_gather(attn_output, dim=1)
+                    output, _ = self.o_proj.forward(
+                        attn_output.reshape(-1, merge_size * self.num_local_heads * self.v_head_dim)
+                    )
+        elif model_extra_config.operator_opt_config.prefill_enable_mla_alltoall:
             if attn_metadata is not None and get_tensor_model_parallel_world_size() != model_extra_config.parall_config.o_proj_tp_size:
                 if model_extra_config.parall_config.o_proj_tp_size > 1:
                     attn_output = attn_output.view(get_o_proj_dp_group().world_size, -1, self.num_local_heads, self.v_head_dim)
@@ -1133,7 +1173,8 @@ class DeepseekMLA(nn.Module):
         kv_cache: Optional[torch.Tensor],
         attn_metadata: AttentionMetadata,
     ) -> torch.Tensor:
-        hidden_states = tensor_model_parallel_all_gather(hidden_states, dim=0)
+        if not model_extra_config.operator_opt_config.use_dcp:
+            hidden_states = tensor_model_parallel_all_gather(hidden_states, dim=0)
         nope_cache = kv_cache[0]
         rope_cache = kv_cache[1]
 
@@ -1299,9 +1340,10 @@ class DeepseekMLA(nn.Module):
         else:
             input_layout_mla = input_layout
             actual_seq_lengths_mla = self.actual_seq_lengths[bsz]
-            attn_output, _ = op_scope.npu_fused_infer_attention_score(
+            num_heads = self.num_local_heads
+            attn_output, lse = op_scope.npu_fused_infer_attention_score(
                 q_nope, k_nope, k_nope, query_rope=q_pe, key_rope=k_rope,
-                num_heads=self.num_local_heads,
+                num_heads=num_heads,
                 num_key_value_heads=1, input_layout=input_layout_mla,
                 atten_mask=attn_mask,
                 sparse_mode=sparse_mode,
@@ -1325,11 +1367,47 @@ class DeepseekMLA(nn.Module):
             .reshape(bsz, q_len, -1)
         )
         attn_output = attn_output.view(
+            -1, self.num_local_heads, self.v_head_dim)
+        
+        attn_output = attn_output.view(
             -1, self.num_local_heads * self.v_head_dim)
-        if model_extra_config.parall_config.o_proj_tp_size > 1:
-            output, _ = self.o_proj.forward(attn_output, bsz, q_len, self.num_local_heads, self.v_head_dim)
+        
+        o_proj_dp_size = get_o_proj_dp_group().world_size \
+                    if model_extra_config.parall_config.o_proj_tp_size > 1 else get_tensor_model_parallel_world_size()
+        # if only set prefill_enable_mla_alltoall means prefill o_proj tp to dp
+        # if also set o_proj_tp_size means prefill o_proj tp to dp + tp
+
+        if model_extra_config.operator_opt_config.use_dcp:
+            if attn_metadata is None:
+                if get_tensor_model_parallel_world_size() >= model_extra_config.parall_config.o_proj_tp_size:
+                    merge_size = get_tensor_model_parallel_world_size() // model_extra_config.parall_config.o_proj_tp_size
+                    dp_size = get_o_proj_dp_group().world_size
+                    attn_output = attn_output.view(-1, self.num_local_heads, self.v_head_dim)
+                    attn_output = get_o_proj_tp_group().all_gather(attn_output, dim=1)
+                    output, _ = self.o_proj.forward(
+                        attn_output.reshape(-1, merge_size * self.num_local_heads * self.v_head_dim)
+                    )
+                    output = get_o_proj_dp_group().all_reduce(output)
+                else:
+                    raise RuntimeError("TP < o_proj_tp not supported")
+            else:
+                if get_tensor_model_parallel_world_size() >= model_extra_config.parall_config.o_proj_tp_size:
+                    merge_size = get_tensor_model_parallel_world_size() // model_extra_config.parall_config.o_proj_tp_size
+                    dp_size = get_o_proj_dp_group().world_size
+                    attn_output = attn_output.view(-1, self.num_local_heads, self.v_head_dim)
+                    attn_output = get_o_proj_tp_group().all_gather(attn_output, dim=1)
+                    output, _ = self.o_proj.forward(
+                        attn_output.reshape(-1, merge_size * self.num_local_heads * self.v_head_dim)
+                    )
+                    output = get_o_proj_dp_group().all_reduce(output)
+                else:
+                    raise RuntimeError("current not support tp < o_proj_tp")
         else:
-            output, _ = self.o_proj.forward(attn_output)
+            attn_output = attn_output.view(-1, self.num_local_heads * self.v_head_dim)
+            if model_extra_config.parall_config.o_proj_tp_size > 1:
+                output, _ = self.o_proj.forward(attn_output, bsz, q_len, self.num_local_heads, self.v_head_dim)
+            else:
+                output, _ = self.o_proj.forward(attn_output)
         return output
 
     def _forward_prefill_a2(

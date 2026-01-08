@@ -120,7 +120,9 @@ class LLMDataDistConnector(KVConnectorBase_V1):
             raise RuntimeError("vllm_config.kv_transfer_config cannot be None")
 
         if vllm_config.model_config.is_deepseek_mla:
-            vllm_config.kv_transfer_config.kv_parallel_size = 1
+            kv_parallel_size = vllm_config.additional_config.get("attn_tp_size", 1)
+            vllm_config.kv_transfer_config.kv_parallel_size = kv_parallel_size
+            # vllm_config.kv_transfer_config.kv_parallel_size = 1
             logger.info("Set kv_parallel_size to 1 when use deepseek mla model.")
 
         if FLAG_ENABLE_DYNAMIC_LLMDATADIST:

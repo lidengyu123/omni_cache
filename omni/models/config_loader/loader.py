@@ -78,6 +78,7 @@ class ModelOperatorOptConfig:
     enable_kv_rmsnorm_rope_cache: bool = True
     prefill_moe_all_to_all: bool = True
     moe_multi_stream_tune: bool = False
+    use_dcp: bool = False
     best_ep: bool = False
     merge_qkv: bool = False
     two_stage_comm: bool = False

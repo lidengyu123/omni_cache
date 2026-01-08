@@ -332,10 +332,16 @@ class LLMDataDistManager:
                 for decode_device in decode_server_group.device_list:
                     d_rank = decode_device.rank_id
                     # compute p_rank with dp_size=1, and expand to dp_size>1.
-                    p_rank_start = get_p_start_rank(prefill_tp_size, 1, decode_tp_size, decode_dp_size,
-                                              decode_num, decode_id, d_rank)
+                    # p_rank_start = get_p_start_rank(prefill_tp_size, 1, decode_tp_size, decode_dp_size,
+                    #                           decode_num, decode_id, d_rank)
 
-                    pd_pairs = [(p_rank_start + dp_idx * prefill_tp_size, d_rank) for dp_idx in range(prefill_dp_size)]
+                    # pd_pairs = [(p_rank_start + dp_idx * prefill_tp_size, d_rank) for dp_idx in range(prefill_dp_size)]
+                    p_rank_start = get_p_start_rank_dcp(prefill_tp_size, 1, decode_tp_size, decode_dp_size,
+                                                decode_num, decode_id, d_rank)
+                    
+                    pd_pairs = [(p_rank_start + tp_idx + dp_idx * prefill_tp_size, d_rank)
+                                for dp_idx in range(prefill_dp_size)
+                                for tp_idx in range(prefill_tp_size // decode_tp_size)]
 
                     if self.data_dist_config.kv_producer_pp_size > 1:
                         decode_cluster_id = decode_device.cluster_id
@@ -469,6 +475,24 @@ class LLMDataDistManager:
         logger.debug(f"rank:{self.rank} build {ready_num} links successful.")
         return True
 
+def get_p_start_rank_dcp(p_tp_size, p_dp_size, d_tp_size, d_dp_size, d_node_num, cur_d_node, cur_d_rank):
+    # only support full tp in prefill
+    if p_dp_size != 1:
+        raise ValueError('p_dp_size must be 1')
+    
+    # Parameter validation
+    if p_tp_size <= 0 or d_tp_size <= 0 or d_dp_size <= 0 or d_node_num <= 0:
+        raise ValueError('p_tp_size, d_tp_size, d_dp_size, d_node_num must be positive')
+    
+    if cur_d_node < 0 or cur_d_node >= d_node_num:
+        raise ValueError('cur_d_node < 0 or cur_d_node >= d_node_num')
+    
+    if cur_d_rank < 0:
+        raise ValueError('cur_d_rank < 0')
+    
+    cur_d_tp = cur_d_rank % d_tp_size
+    stride = p_tp_size // d_tp_size
+    return cur_d_tp * stride
 
 def unzip_kv_cache_dict(kv_caches: dict[str, torch.Tensor], ):
     # Convert kv_caches dict to a list of tensors in the order of layer_index.
