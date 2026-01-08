@@ -117,6 +117,9 @@ class Qwen3MultiTokenPredictorLayer(Qwen3MoeDecoderLayer):
             quant_config=self.quant_config,
             prefix=f"{prefix}.eh_proj",
         )
+        self.logits_processor = LogitsProcessor(
+            self.config.vocab_size, logits_as_input=True
+        )
         self.layer_idx = int(prefix.split(".")[-1])
 
     def forward(
