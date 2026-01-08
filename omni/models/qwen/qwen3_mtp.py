@@ -146,10 +146,10 @@ class Qwen3MultiTokenPredictorLayer(Qwen3MoeDecoderLayer):
 
         previous = self.hnorm(previous_hidden_states)
         cat_hidden_states = torch.cat([tok_embeds, previous], dim=-1)
-        if self.eh_tp_size >1:
+        if self.eh_tp_size > 1:
             cat_hidden_states = get_eh_proj_tp_group().all_gather(cat_hidden_states, dim=0)
         hidden_states,_= self.eh_proj.forward(cat_hidden_states)
-        if self.eh_tp_size >1:
+        if self.eh_tp_size > 1:
             hidden_states = get_eh_proj_tp_group().all_to_all(hidden_states)
 
         encoded_states, residual = Qwen3MoeDecoderLayer.forward(
