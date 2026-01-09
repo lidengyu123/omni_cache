@@ -60,7 +60,7 @@ from omni.adaptors.vllm.worker.cache_engine import CacheEngine
 from omni.adaptors.vllm.utils import get_attr_by_names
 from omni.accelerators.reasoning_compression.apply import init_reasoner_compression_configs
 from omni.accelerators.reasoning_compression.config import ThinkCompressDict
-from omni.layers.moe.fused_moe.routed_experts_capturer import RoutedExpertsCapturer
+from omni.adaptors.vllm.sched.routed_experts_capturer import RoutedExpertsCapturer
 from omni.adaptors.vllm import envs
 
 import json
