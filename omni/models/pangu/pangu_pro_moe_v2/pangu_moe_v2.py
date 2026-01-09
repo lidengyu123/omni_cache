@@ -75,9 +75,7 @@ from omni.layers.rotary_embedding import get_rope
 from omni.layers.utils import ConditionalTNGScope
 from omni.layers.vocab_parallel_embedding import ParallelLMHead, VocabParallelEmbedding
 from omni.models.config_loader.loader import model_extra_config
-
-# from omni.adaptors.vllm.worker.routed_experts_capturer import RoutedExpertsCapturer
-from omni.layers.moe.fused_moe.routed_experts_capturer import RoutedExpertsCapturer
+from omni.adaptors.vllm.sched.routed_experts_capturer import RoutedExpertsCapturer
 
 
 
