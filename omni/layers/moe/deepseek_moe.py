@@ -67,7 +67,7 @@ from omni.layers.moe.fused_moe.layer import FusedMoE
 from omni.models.config_loader.loader import model_extra_config
 from omni.layers.moe.fused_moe.fused_moe import fused_experts_moe_dispatch_combine, set_fake_expand_x
 from omni.adaptors.vllm.utils import get_attr_by_names
-from omni.layers.moe.fused_moe.routed_experts_capturer import RoutedExpertsCapturer
+from omni.adaptors.vllm.sched.routed_experts_capturer import RoutedExpertsCapturer
 
 """NPU Stream Switch Names"""
 STREAM_SHARED_EXPERT = 'stream_shared_expert'

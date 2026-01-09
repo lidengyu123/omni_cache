@@ -2,7 +2,6 @@
 # Copyright (c) 2025 Huawei Technologies Co., Ltd. All Rights Reserved.
 import os
 import torch_npu
-from omni.adaptors.vllm.patches import model_patch 
 from vllm import ModelRegistry
 
 if os.getenv("PROFILING_NAMELIST", None):
