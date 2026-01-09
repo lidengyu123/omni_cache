@@ -32,7 +32,7 @@ from vllm.v1.outputs import ModelRunnerOutput
 from vllm.v1.request import Request, RequestStatus
 from vllm.v1.spec_decode.metrics import SpecDecodingStats
 from vllm.v1.structured_output import StructuredOutputManager
-from omni.layers.moe.fused_moe.routed_experts_capturer import RoutedExpertsReader
+from omni.adaptors.vllm.sched.routed_experts_capturer import RoutedExpertsReader
 from omni.adaptors.vllm import envs
 
 @dataclass
