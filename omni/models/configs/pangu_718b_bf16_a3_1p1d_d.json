@@ -20,6 +20,7 @@
         "shared_expert_down_prefetch": 0,
         "attn_prefetch": 96,
         "dense_mlp_prefetch": 40,
-        "lm_head_prefetch": 0
+        "lm_head_prefetch": 0,
+        "use_dcp": false
     }
 }

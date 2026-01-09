@@ -36,6 +36,7 @@ from omni.layers.vocab_parallel_embedding import (
     ParallelLMHead,
     VocabParallelEmbedding
 )
+from omni.layers.attention.backend.attention import AscendAttentionState
 from omni.layers.linear import ColumnParallelFlashCommLinear
 from omni.layers.moe.fused_moe.layer import FusedMoE
 from omni.models.config_loader.loader import model_extra_config
@@ -116,7 +117,7 @@ class PanguUltraMoEMultiTokenPredictorLayer(PanguUltraMoEDecoderLayer):
             selected_indices: Optional[torch.Tensor] = None,
             **kwargs,
     ) -> torch.Tensor:
-        tok_embeds = self.enorm(self.get_input_embeddings(input_ids))
+        tok_embeds = self.enorm(self.get_input_embeddings(input_ids, attn_metadata))
         if len(tok_embeds.shape) > 2:
             tok_embeds = tok_embeds.view(-1, self.config.hidden_size)
 
@@ -157,8 +158,11 @@ class PanguUltraMoEMultiTokenPredictorLayer(PanguUltraMoEDecoderLayer):
 
         return logits, hidden_states
 
-    def get_input_embeddings(self, input_ids: torch.Tensor) -> torch.Tensor:
-        return self.embed_tokens(input_ids, reduce=1)
+    def get_input_embeddings(self, input_ids: torch.Tensor, attn_metadata: AttentionMetadata) -> torch.Tensor:
+        if attn_metadata is not None and attn_metadata["model.layers.0.self_attn.attn"].attn_state == AscendAttentionState.DecodeOnly:
+            return self.embed_tokens(input_ids, reduce=0)
+        else:
+            return self.embed_tokens(input_ids, reduce=1)
 
     def compute_lmhead(
             self,
