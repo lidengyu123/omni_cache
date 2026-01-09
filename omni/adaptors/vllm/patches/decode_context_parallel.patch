@@ -1,5 +1,5 @@
 diff --git a/vllm/config.py b/vllm/config.py
-index 5c6708c7d..57e167f4b 100644
+index 5c6708c7d..fd967e043 100644
 --- a/vllm/config.py
 +++ b/vllm/config.py
 @@ -1679,7 +1679,10 @@ DistributedExecutorBackend = Literal["ray", "mp", "uni", "external_launcher"]
