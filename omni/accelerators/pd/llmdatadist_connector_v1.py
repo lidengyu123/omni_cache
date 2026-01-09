@@ -584,7 +584,7 @@ class DecodeConnectorWorker:
         self.zmq_socket_map = {}
         self.pull_times = {}
         self.dp_size = vllm_config.parallel_config.data_parallel_size
-        self.pull_cnt = 4 if model_extra_config.operator_opt_config.use_dcp else 1
+        self.pull_cnt = self.dp_size if model_extra_config.operator_opt_config.use_dcp else 1
 
         if self.async_pull_kv:
             # dp_rank = vllm_config.parallel_config.data_parallel_rank_local
@@ -720,7 +720,7 @@ class DecodeConnectorWorker:
         for req_id, meta in metadata.requests.items():
             if model_extra_config.operator_opt_config.use_dcp:
                 block_size = self.vllm_config.cache_config.block_size
-                prefill_tp = self.vll.config.parallel_config.decode_context_parallel_size * self.dp_size
+                prefill_tp = self.vllm_config.parallel_config.decode_context_parallel_size * self.dp_size
                 
                 block_total = (meta.num_tokens + block_size - 1) // block_size
                 completed_blocks = block_total // prefill_tp
@@ -741,8 +741,8 @@ class DecodeConnectorWorker:
                     continue      
                 if model_extra_config.operator_opt_config.use_dcp:
                     meta.remote_dp_rank = remote_dp_rank
-                    remaining_token = last_col_block_token[self.tp_rank * 4 + remote_dp_rank]    
-                    remain_block_ids = meta.remote_block_ids
+                    remaining_token = last_col_block_token[self.tp_rank * self.dp_size + remote_dp_rank]    
+                    remote_block_ids = meta.remote_block_ids
                     if remaining_token > 0:
                         end_block = start_block + completed_blocks + 1
                     elif remaining_token == 0:
@@ -812,7 +812,7 @@ class DecodeConnectorWorker:
                     cluster_ids = [0]
                 else:
                     cluster_ids = self.datadist_manager.get_real_remote_cluster_ids(meta)
-                if self.multi_rank_pull_kv and not FLAG_ENABLE_DYNAMIC_LLMDATADIST:
+                if self.multi_rank_pull_kv and not FLAG_ENABLE_DYNAMIC_LLMDATADIST and not model_extra_config.operator_opt_config.use_dcp:
                     # If multi_rank_pull_kv is enabled, each DP rank will pull kv from multiple P ranks
                     # and the cluster_ids are obtained from registered_link_infos
                     # If the local_block_ids is a flat list of int, we can directly use it
@@ -858,7 +858,7 @@ class DecodeConnectorWorker:
                             }
                             logger.warning(f"*********** dst cluster_id is {cluster_id}.")
                             self.queues[cluster_id].put(task)
-                elif self.multi_thread_pull_kv and not FLAG_ENABLE_DYNAMIC_LLMDATADIST:
+                elif self.multi_thread_pull_kv and not FLAG_ENABLE_DYNAMIC_LLMDATADIST and not model_extra_config.operator_opt_config.use_dcp:
                     task = {
                         'request_id': req_id,
                         'remote_request_id': meta.remote_request_id,
@@ -875,8 +875,8 @@ class DecodeConnectorWorker:
                     # Use ThreadPoolExecutor to handle the task
                     future = self.executor.submit(
                         self._read_blocks,
-                        local_block_ids=meta.local_block_ids,
-                        remote_block_ids=meta.remote_block_ids,
+                        local_block_ids=local_block_ids if model_extra_config.operator_opt_config.use_dcp else meta.local_block_ids,
+                        remote_block_ids=remote_block_ids if model_extra_config.operator_opt_config.use_dcp else meta.remote_block_ids,
                         dst_cluster_id=cluster_ids[0],
                         request_id=req_id,
                         remote_request_id=meta.remote_request_id,
@@ -948,7 +948,7 @@ class DecodeConnectorWorker:
                             headers_str = json.dumps(headers)
                             request_id = request_id + '|' + headers_str
                         self._recving_transfers.append(request_id)
-                    self.pull_times.pop(request_id)
+                    self.pull_times.pop(request_id, None)
         logger.debug(f" ***** read block, req_id:{request_id}, local_block_ids:{local_block_ids}, remote_block_ids:{remote_block_ids}")
         cost = time.time() - start
         if self.tp_rank == 0:

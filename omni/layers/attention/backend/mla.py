@@ -184,6 +184,7 @@ class AscendMLAPrefillMetadata:
     # adaptor for chunk-prefill & prefix-caching use
     seq_qlen_group: Optional[list] = None
     seq_kvlen_group: Optional[list] = None
+    has_context_group: Optional[list] = None
     chunk_seq_lens_group: Optional[list] = None
     kv_index_list: Optional[list] = None
 
@@ -501,7 +502,7 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
         return kv_index_list, max_kv_index_list, kv_allgather_restore_index_list
 
     def _build_chunk_restore_index(self, chunk_size, tokens_per_rank, chunk_kv_index, dcp_kv_cache_interleave_size):
-        dcp_size = self.runner.vllm_config.scheduler_config.decode_context_parallel_size
+        dcp_size = self.runner.vllm_config.parallel_config.decode_context_parallel_size
         rank_start_indices = torch.zeros(dcp_size, dtype=torch.long, device=chunk_kv_index.device)
         for i in range(1, dcp_size):
             rank_start_indices[i] = rank_start_indices[i - 1] + tokens_per_rank
@@ -648,6 +649,7 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                     block_table,
                     self.runner.max_num_tokens)
 
+                has_context_group = determine_has_context(seq_kvlen_group, chunksize)
                 # Prepare kv index for prefill get kv_latent from kv_cache
                 if self.runner.attn_state == AscendAttentionState.ChunkedPrefill:
                     kv_index_list = []
@@ -657,7 +659,7 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                     if model_extra_config.operator_opt_config.use_dcp:
                         if block_table is not None and block_table.numel() > 0:
                             for query_lens, seq_lens, block_tables in zip(seq_qlen_group, seq_kvlen_group, block_groups):
-                                kv_index, max_kv_index, restore_idx = self.get_context_kv_index_slices(query_lens, seq_lens, block_tables, chunksize)
+                                kv_index, max_kv_index, restore_idx = self.get_context_kv_index_slices(query_lens, seq_lens, block_tables, chunksize, self.dcp_kv_cache_interleave_size)
                                 kv_index_list.append(kv_index)
                                 max_kv_index_list.append(max_kv_index)
                                 kv_allgather_restore_index_list.append(restore_idx)
@@ -728,7 +730,7 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                 tmp_input_position = input_positions[tokens_start:]
 
             first_layer_ind = self.runner.model.model.start_layer
-            if not model_extra_config.operator_opt_config.enable_dsa:
+            if not model_extra_config.operator_opt_config.enable_dsa and not model_extra_config.operator_opt_config.use_dcp:
                 query_lens = query_lens_list[reqs_start:]
                 seq_lens = seq_lens_list
             else:
@@ -761,6 +763,7 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                 max_query_len=max_query_len,
                 seq_qlen_group=seq_qlen_group,
                 seq_kvlen_group=seq_kvlen_group,
+                has_context_group=has_context_group,
                 kv_index_list=kv_index_list,
                 sin=sin,
                 cos=cos,

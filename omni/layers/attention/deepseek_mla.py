@@ -355,8 +355,9 @@ class DeepseekMLA(nn.Module):
         # FA is fully quantized, KVCache is not quantized, and the function is not enabled.
         self.quant_symbol = quant_config is not None
         self.layer_idx = extract_layer_index(self.prefix)
-        self.dcp_world_size = get_mla_cp_group().world_size
-        self.dcp_rank = get_mla_cp_group().rank_in_group
+        if model_extra_config.operator_opt_config.use_dcp:
+            self.dcp_world_size = get_mla_cp_group().world_size
+            self.dcp_rank = get_mla_cp_group().rank_in_group
 
         self.merge_qkv = model_extra_config.operator_opt_config.merge_qkv
         if self.q_lora_rank is not None:

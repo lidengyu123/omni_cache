@@ -8,7 +8,7 @@ logger = init_logger(__name__)
 def patch_pangu():
     from typing import Optional
     from vllm.config import ModelConfig
-    from vllm.v1.kv_cache.kv_cache_manager import KVCacheManager, KVCacheBlocks
+    from vllm.v1.core.kv_cache_manager import KVCacheManager, KVCacheBlocks
     from vllm.v1.request import Request
 
     @property
