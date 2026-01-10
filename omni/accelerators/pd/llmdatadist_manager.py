@@ -335,9 +335,7 @@ class LLMDataDistManager:
                     if model_extra_config.operator_opt_config.use_dcp:
                         p_rank_start = get_p_start_rank_dcp(prefill_tp_size, 1, decode_tp_size, decode_dp_size,
                                                 decode_num, decode_id, d_rank)
-                        pd_pairs = [(p_rank_start + tp_idx + dp_idx * prefill_tp_size, d_rank)
-                                for dp_idx in range(prefill_dp_size)
-                                for tp_idx in range(prefill_tp_size // decode_tp_size)]
+                        pd_pairs = [(p_rank_start + tp_idx * decode_dp_size, d_rank) for tp_idx in range(prefill_tp_size // decode_tp_size)]
                     else:                 
                         # compute p_rank with dp_size=1, and expand to dp_size>1.
                         p_rank_start = get_p_start_rank(prefill_tp_size, 1, decode_tp_size, decode_dp_size,

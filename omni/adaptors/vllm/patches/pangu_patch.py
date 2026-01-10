@@ -450,8 +450,7 @@ def patch_pangu():
             if kv_role == "kv_producer":
                 num_tokens_need_slot = cdiv(num_tokens_need_slot, dcp_size)
             else:
-                num_tokens_need_slot = cdiv(num_tokens_need_slot, dcp_size * dp_size)
-                num_tokens_need_slot = _round_up(num_tokens_need_slot, self.block_size) * dp_size
+                num_tokens_need_slot = cdiv(num_tokens_need_slot, dcp_size)
         
         num_blocks_to_allocate = (
             self.single_type_manager.get_num_blocks_to_allocate(

@@ -73,8 +73,7 @@ def get_p_start_rank_dcp(p_tp_size, p_dp_size, d_tp_size, d_dp_size, d_node_num,
         raise ValueError('cur_d_rank < 0')
 
     cur_d_tp = cur_d_rank % d_tp_size
-    stride = p_tp_size // d_tp_size
-    return cur_d_tp * stride
+    return cur_d_tp
 
 def prepare_ranktables(prefill_group: ServerGroup, decode_group: ServerGroup, p_ranks: int, d_ranks: int):
     p_ranktables, d_ranktables = {}, {}

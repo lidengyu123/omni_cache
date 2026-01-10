@@ -725,7 +725,9 @@ class DecodeConnectorWorker:
                 block_total = (meta.num_tokens + block_size - 1) // block_size
                 completed_blocks = block_total // prefill_tp
                 remaining_blocks = block_total % prefill_tp
-            
+                if remaining_blocks ==0 and completed_blocks != 0:
+                    remaining_blocks = prefill_tp
+                    completed_blocks -=1
                 last_col_block_token = [
                     block_size if idx < remaining_blocks-1 else
                     (meta.num_tokens % block_size if idx == remaining_blocks-1 else 0)
@@ -741,7 +743,7 @@ class DecodeConnectorWorker:
                     continue      
                 if model_extra_config.operator_opt_config.use_dcp:
                     meta.remote_dp_rank = remote_dp_rank
-                    remaining_token = last_col_block_token[self.tp_rank * self.dp_size + remote_dp_rank]    
+                    remaining_token = last_col_block_token[self.tp_rank * self.vllm_config.parallel_config.decode_context_parallel_size + remote_dp_rank]    
                     remote_block_ids = meta.remote_block_ids
                     if remaining_token > 0:
                         end_block = start_block + completed_blocks + 1

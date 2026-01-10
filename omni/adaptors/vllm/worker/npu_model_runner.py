@@ -496,27 +496,24 @@ class NPUModelRunner(GPUModelRunner):
                     slot_mapping = block_numbers * block_size + block_offsets
                     block_table.slot_mapping_np[:req_indices.shape[0]] = np.where(mask, slot_mapping, -1)
                 else:
-                    merge_size = 4
-                    virtual_block_in_group_size = block_size * merge_size        # hard code prefill tp 
+                    virtual_block_in_group_size = block_size
                     virtual_block_size = virtual_block_in_group_size * get_tensor_model_parallel_world_size()
-
-                    block_table_group_indices = positions_np // virtual_block_size
+                    block_table_indices = positions_np // virtual_block_size
                     block_table_in_group_offset = (positions_np % virtual_block_size) - (get_tensor_model_parallel_rank() * virtual_block_in_group_size)
-                    block_table_in_group_indices = np.clip(block_table_in_group_offset // block_size, 0, merge_size)
-
-
+                    
+                    block_table_offset = positions_np % virtual_block_size
+                    
                     block_table_indices = (
                         req_indices * block_table.max_num_blocks_per_req +
-                        np.minimum(block_table_group_indices * merge_size + block_table_in_group_indices, block_table.max_num_blocks_per_req - 1))
-    
-                    block_numbers = block_table_cpu.flatten()[block_table_indices].numpy()
-
-                    #within this rank
-                    mask = np.logical_and(block_table_in_group_offset >= 0, block_table_in_group_offset < virtual_block_in_group_size)
+                        np.minimum(positions_np // virtual_block_size, block_table.max_num_blocks_per_req - 1))
                     
+                    block_numbers = block_table_cpu.flatten()[block_table_indices].numpy()
+                    #within this rank
+                    mask = block_table_offset // block_size % get_tensor_model_parallel_world_size() == get_tensor_model_parallel_rank()
                     block_offsets = positions_np % block_size
                     slot_mapping = block_numbers * block_size + block_offsets
-                    block_table.slot_mapping_np[:req_indices.shape[0]] = np.where(mask, slot_mapping, -1)
+                    block_table.slot_mapping_np[:req_indices.shape[0]] = np.where(mask, slot_mapping, -1)                
+
             else:
                 # NOTE(runze): since each request has at most M blocks, the offset is at most M-1
                 block_table_indices = (

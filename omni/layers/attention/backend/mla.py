@@ -1130,13 +1130,10 @@ class AscendMLAImpl(MLAAttentionImpl):
 
 def calculate_seq_lens_for_dcp(input_positions):
     block_size = 128
-    merge_size = 4
-    
-    virtual_block_in_group_size = block_size * merge_size
-    virtual_block_size = virtual_block_in_group_size * get_tensor_model_parallel_world_size()
+    virtual_block_size = block_size * get_tensor_model_parallel_world_size()
     
     block_table_group_indices = (input_positions + 1) // virtual_block_size
-    block_table_in_group_offset = ((input_positions + 1) % virtual_block_size) - (get_tensor_model_parallel_rank() * virtual_block_in_group_size)
-    block_table_in_group_offset_clamp = torch.clamp(block_table_in_group_offset, min=0, max=virtual_block_in_group_size)
+    block_table_in_group_offset = ((input_positions + 1) % virtual_block_size) - (get_tensor_model_parallel_rank() * block_size)
+    block_table_in_group_offset_clamp = torch.clamp(block_table_in_group_offset, min=0, max=block_size)
     seq_len = block_table_group_indices * virtual_block_size + block_table_in_group_offset_clamp
     return seq_len
