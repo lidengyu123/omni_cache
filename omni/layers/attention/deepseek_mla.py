@@ -1595,6 +1595,13 @@ class DeepseekMLA(nn.Module):
                 actual_seq_lengths_kv=attn_metadata.decode.seq_lens,
                 softmax_lse_flag=model_extra_config.operator_opt_config.use_dcp
             )
+            out_mask = attn_metadata.decode.batch_seq_mask[None,:, None]
+            out_mask = out_mask.expand_as(attn_output)
+            attn_output = torch.where(out_mask, 0, attn_output)
+            lse_mask = attn_metadata.decode.batch_seq_mask[:, None, None]
+            lse_mask = lse_mask.expand_as(lse)
+            lse = torch.where(lse_mask, 0, lse)
+            
             attn_output[:,attn_metadata.decode.seq_lens == 0, :] = 0
             lse[attn_metadata.decode.seq_lens == 0] = float('-inf')
         

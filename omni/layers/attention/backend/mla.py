@@ -216,6 +216,7 @@ class AscendMLADecodeMetadata:
     cos: Optional[torch.Tensor] = None
     sin: Optional[torch.Tensor] = None
     best_topk: Optional[torch.Tensor] = None
+    batch_seq_mask: Optional[torch.Tensor] = None
 
 @dataclass
 class AscendMLAMetadata:
@@ -829,6 +830,7 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                         logger.warning(f"++++++++ Time cost for one-step block_status update is {(time1-time0)*1000}ms ++++++++")
 
                 seq_lens = calculate_seq_lens_for_dcp(input_positions).to(self.runner.seq_lens.dtype)
+                batch_seq_mask = (seq_lens == 0)
                 block_table = block_table[:self._num_decodes, ...]
                 # has speculative tokens
                 if self._num_decode_tokens > self._num_decodes:
@@ -863,7 +865,8 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                 mc2_mask=self.mc2_mask,
                 cos=cos,
                 sin=sin,
-                best_topk=best_topk)
+                best_topk=best_topk,
+                batch_seq_mask=batch_seq_mask)
 
         return self.metadata_cls(  # type: ignore
             num_actual_tokens=num_actual_tokens,
@@ -1035,6 +1038,7 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
         )
 
         seq_lens = torch.ones(max_pad_size, dtype=torch.long, device=self.runner.device, pin_memory=True) * 2
+        batch_seq_mask = (seq_lens == 0)
         first_layer_ind = self.runner.model.model.start_layer
         if isinstance(self.runner.model.model.layers[first_layer_ind].self_attn, torch.nn.ModuleList):
             cos, sin = self.runner.model.model.layers[first_layer_ind].self_attn[0].rotary_emb.get_cos_sin(input_positions)
@@ -1051,7 +1055,8 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
                 mc2_mask=self.mc2_mask,
                 cos=cos,
                 sin=sin,
-                best_topk=best_topk)
+                best_topk=best_topk,
+                batch_seq_mask=batch_seq_mask)
         return self.metadata_cls(  # type: ignore
             num_actual_tokens=num_tokens,
             slot_mapping=slot_mapping,
