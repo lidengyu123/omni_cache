@@ -743,7 +743,7 @@ class DecodeConnectorWorker:
                     continue      
                 if model_extra_config.operator_opt_config.use_dcp:
                     meta.remote_dp_rank = remote_dp_rank
-                    remaining_token = last_col_block_token[self.tp_rank * self.vllm_config.parallel_config.decode_context_parallel_size + remote_dp_rank]    
+                    remaining_token = last_col_block_token[self.tp_rank + self.vllm_config.parallel_config.decode_context_parallel_size * remote_dp_rank]    
                     remote_block_ids = meta.remote_block_ids
                     if remaining_token > 0:
                         end_block = start_block + completed_blocks + 1
