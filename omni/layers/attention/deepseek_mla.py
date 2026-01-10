@@ -429,7 +429,7 @@ class DeepseekMLA(nn.Module):
         # O projection.
         if model_extra_config.operator_opt_config.use_dcp and not model_extra_config.task_config.is_prefill_node:
             tp_size = model_extra_config.parall_config.o_proj_tp_size
-            tp_rank = get_world_group().local_rank // tp_size
+            tp_rank = get_o_proj_dp_group().rank_in_group
             self.o_proj = AscendRowParallelLinear(self.num_heads * self.v_head_dim,
                                                         hidden_size,
                                                         tp_size=tp_size,

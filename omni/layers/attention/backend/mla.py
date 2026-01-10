@@ -1135,5 +1135,5 @@ def calculate_seq_lens_for_dcp(input_positions):
     block_table_group_indices = (input_positions + 1) // virtual_block_size
     block_table_in_group_offset = ((input_positions + 1) % virtual_block_size) - (get_tensor_model_parallel_rank() * block_size)
     block_table_in_group_offset_clamp = torch.clamp(block_table_in_group_offset, min=0, max=block_size)
-    seq_len = block_table_group_indices * virtual_block_size + block_table_in_group_offset_clamp
+    seq_len = block_table_group_indices * block_size + block_table_in_group_offset_clamp
     return seq_len
