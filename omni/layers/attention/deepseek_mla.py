@@ -1601,9 +1601,6 @@ class DeepseekMLA(nn.Module):
             lse_mask = attn_metadata.decode.batch_seq_mask[:, None, None]
             lse_mask = lse_mask.expand_as(lse)
             lse = torch.where(lse_mask, 0, lse)
-            
-            attn_output[:,attn_metadata.decode.seq_lens == 0, :] = 0
-            lse[attn_metadata.decode.seq_lens == 0] = float('-inf')
         
         if self.dcp_world_size > 1:
             assert lse is not None, (
