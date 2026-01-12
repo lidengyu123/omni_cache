@@ -169,7 +169,8 @@ class NPUWorker(WorkerBase):
 
     def init_device(self):
         if self.device_config.device.type == current_platform.device_type:
-            if int(os.getenv("NO_NPU_MOCK", "0")):
+            if int(os.getenv("NO_NPU_MOCK", "0")): #Mock model is used
+                logger.warning("Mock model is enabled, using CPU")
                 self.device = torch.device(f"cpu")
             else:
                 self.device = torch.device(f"{current_platform.device_type}:{self.local_rank}")

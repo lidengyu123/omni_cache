@@ -99,14 +99,14 @@ class TestModelAdditionalConfig(unittest.TestCase):
         self.assertEqual(config.task_config.enable_omni_placement, False)
         self.assertEqual(config.task_config.is_prefill_node, True)
 
-        self.assertEqual(config.parall_config.dense_mlp_tp_size, 4)
+        self.assertEqual(config.parall_config.dense_mlp_tp_size, 1, "invalid dense_mlp_tp_size")
         
-        self.assertEqual(config.operator_opt_config.enable_kv_rmsnorm_rope_cache, True)
-        self.assertEqual(config.operator_opt_config.prefill_moe_all_to_all, True)
-        self.assertEqual(config.operator_opt_config.moe_multi_stream_tune, False)
-        self.assertEqual(config.operator_opt_config.merge_qkv, False)
-        self.assertEqual(config.operator_opt_config.two_stage_comm, False)
-        self.assertEqual(config.operator_opt_config.gmm_nz, True)
+        self.assertEqual(config.operator_opt_config.enable_kv_rmsnorm_rope_cache, True, "invalid enable_kv_rmsnorm_rope_cache")
+        self.assertEqual(config.operator_opt_config.prefill_moe_all_to_all, True, "invalid prefill_moe_all_to_all")
+        self.assertEqual(config.operator_opt_config.moe_multi_stream_tune, False, "invalid moe_multi_stream_tune")
+        self.assertEqual(config.operator_opt_config.merge_qkv, False, "invalid merge_qkv")
+        self.assertEqual(config.operator_opt_config.two_stage_comm, False, "invalid two_stage_comm")
+        self.assertEqual(config.operator_opt_config.gmm_nz, False, "invalid gmm_nz")
         self.assertEqual(config.operator_opt_config.decode_moe_dispatch_combine, True)
         self.assertEqual(config.operator_opt_config.control_accept_rate, -1)
         

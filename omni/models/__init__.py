@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2025 Huawei Technologies Co., Ltd. All Rights Reserved.
 import os
-import torch_npu
+from transformers import AutoConfig
+
 from vllm import ModelRegistry
 
 if os.getenv("PROFILING_NAMELIST", None):
@@ -10,7 +11,23 @@ if os.getenv("PROFILING_NAMELIST", None):
 
 
 def register_model():
-    is_A2 = torch_npu.npu.get_device_name(0).startswith("Ascend910B")
+    # Ensure torch_npu is available when registering models.
+    try:
+        import torch_npu  # type: ignore
+    except Exception as e:
+        raise RuntimeError(
+            "torch_npu is required but could not be imported. "
+            "Please ensure the Ascend NPU runtime is installed and your Python environment "
+            "has the matching torch_npu package. For example, install the appropriate CANN/Ascend toolkit "
+            "and then 'pip install torch_npu' compatible with your PyTorch/CANN versions."
+        ) from e
+
+    # Determine platform; default to non-A2 if device probing fails
+    is_A2 = False
+    try:
+        is_A2 = torch_npu.npu.get_device_name(0).startswith("Ascend910B")
+    except Exception:
+        is_A2 = False
     ModelRegistry.register_model(
         "DeepseekV2ForCausalLM",
         "omni.models.deepseek.deepseek_v2:CustomDeepseekV2ForCausalLM")
