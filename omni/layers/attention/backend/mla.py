@@ -597,7 +597,6 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
               num_reqs: int,
               num_actual_tokens: int,
               max_query_len: int,
-              chunksize: int,
               common_prefix_len: Optional[int] = None,
               graph_pad_size: int = -1) -> AscendMLAMetadata:
         if isinstance(self.kv_cache_spec, OmniAttentionSpec):
