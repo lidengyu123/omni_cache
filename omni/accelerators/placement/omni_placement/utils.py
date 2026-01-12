@@ -12,6 +12,13 @@ from . import omni_placement
 from collections import defaultdict
 from pathlib import Path
 
+import omni.adaptors.vllm.envs as omni_envs
+if omni_envs.ENABLE_MS_MODELS:
+    from mindspore import Tensor
+    from mindspore.mint import unbind
+else:
+    from torch import Tensor, unbind
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_YAML_PATH = BASE_DIR / "config.yaml"
 DEFAULT_YAML_PATH = str(DEFAULT_YAML_PATH)
@@ -98,10 +105,10 @@ def convert_param_dict_to_list(param_dict,layer_func, layer_func_param={}):
 
         # 检查所有元素是否为张量并形状一致
         for t in tensor_list:
-            if not isinstance(t, torch.Tensor):
+            if not isinstance(t, Tensor):
                 raise TypeError("All elements in tensor_list must be torch.Tensor")
 
-        unbound_tensors = [torch.unbind(t, dim=0) for t in tensor_list]
+        unbound_tensors = [unbind(t, dim=0) for t in tensor_list]
         return [list(group) for group in zip(*unbound_tensors)]
 
 
@@ -142,13 +149,25 @@ def convert_param_to_ctype(param_list):
     if not isinstance(param_list, list):
         raise TypeError("param_list must be a list")
 
+    def get_element_size(tensor: Tensor):
+        if omni_envs.ENABLE_MS_MODELS:
+            return tensor.flatten()[-1].nbytes
+        else:
+            return tensor.element_size()
+
+    def get_tensor_dtype(tensor: Tensor):
+        if omni_envs.ENABLE_MS_MODELS:
+            return str(tensor.dtype).lower()
+        else:
+            return str(tensor.dtype)[len('torch.'):]
+
     def tensor_to_omni_tensor(tensor, tensor_name):
-        if not isinstance(tensor, torch.Tensor):
+        if not isinstance(tensor, Tensor):
             raise TypeError("All elements must be torch.Tensor")
         length = tensor.numel()
-        element_size = tensor.element_size()
+        element_size = get_element_size(tensor)
         address = tensor.data_ptr()
-        dtype = str(tensor.dtype)[len('torch.'):]
+        dtype = get_tensor_dtype(tensor)
         weight = omni_placement.Tensor(
             data_ptr=address,
             length=length,
