@@ -43,6 +43,7 @@ from vllm.config import (get_current_vllm_config, CompilationLevel)
 from omni.layers.rotary_embedding import QwenMRotaryEmbedding
 from omni.layers.attention.backend.attention_dummy_builder import DummyAttentionMetadataBuilder
 from omni.models.config_loader.loader import model_extra_config
+from itertools import accumulate
 
 # 延迟导入避免循环依赖
 BaseOmniCache = None
@@ -418,13 +419,19 @@ class AscendAttentionMetadataBuilder(DummyAttentionMetadataBuilder):
 
         is_pd_seperate_d = self.runner.vllm_config.kv_transfer_config is not None and \
                            self.runner.vllm_config.kv_transfer_config.kv_role == 'kv_consumer'
+        if os.getenv('ROLE',None)=='prefill':
+            query_lens_list=query_lens.tolist()
+            seq_lens_list=seq_lens.tolist()
+        else:
+            query_lens_list=None
+            seq_lens_list=None
 
         attn_metadata = AscendMetadata(num_actual_tokens=num_actual_tokens,
                                        block_tables=block_table,
                                        query_lens=query_lens,
-                                       query_lens_list=query_lens.tolist(),
+                                       query_lens_list=query_lens_list,
                                        seq_lens=seq_lens,
-                                       seq_lens_list=seq_lens.tolist(),
+                                       seq_lens_list=seq_lens_list,
                                        max_query_len=max_query_len,
                                        slot_mapping=slot_mapping,
                                        slot_indices=slot_indices,
@@ -1024,8 +1031,8 @@ class AscendAttentionBackendImpl(AttentionImpl):
                 block_size=block_size,
                 sparse_mode=3,
                 atten_mask=AscendAttentionBackendImpl.SHARE_MASK_TRIL_SPARSE,
-                actual_seq_qlen=attn_metadata.query_lens.cumsum(dim=0),
-                actual_seq_kvlen=attn_metadata.seq_lens,
+                actual_seq_qlen=list(accumulate(attn_metadata.query_lens_list)),
+                actual_seq_kvlen=attn_metadata.seq_lens_list,
             )[0]
 
         output = output.view_as(attn_output)
