@@ -1,5 +1,5 @@
 diff --git a/vllm/entrypoints/openai/api_server.py b/vllm/entrypoints/openai/api_server.py
-index 95fcd0cd8..b61e26796 100644
+index 95fcd0cd8..14a276445 100644
 --- a/vllm/entrypoints/openai/api_server.py
 +++ b/vllm/entrypoints/openai/api_server.py
 @@ -5,6 +5,7 @@ import atexit
@@ -27,26 +27,14 @@ index 95fcd0cd8..b61e26796 100644
  
  def build_app(args: Namespace) -> FastAPI:
      if args.disable_fastapi_docs:
-@@ -1402,6 +1413,11 @@ async def run_server(args, **uvicorn_kwargs) -> None:
+@@ -1433,6 +1444,7 @@ async def run_server(args, **uvicorn_kwargs) -> None:
+             ssl_certfile=args.ssl_certfile,
+             ssl_ca_certs=args.ssl_ca_certs,
+             ssl_cert_reqs=args.ssl_cert_reqs,
++            log_config = load_log_config(args.log_config_file)
+             **uvicorn_kwargs,
+         )
  
-     signal.signal(signal.SIGTERM, signal_handler)
- 
-+    # Load logging config for uvicorn if specified
-+    log_config = load_log_config(args.log_config_file)
-+    if log_config is not None:
-+        uvicorn_kwargs['log_config'] = log_config
-+
-     async with build_async_engine_client(args) as engine_client:
-         app = build_app(args)
- 
-@@ -1453,5 +1469,6 @@ if __name__ == "__main__":
-     parser = make_arg_parser(parser)
-     args = parser.parse_args()
-     validate_parsed_serve_args(args)
-+    log_config = load_log_config(args.log_config_file)
- 
--    uvloop.run(run_server(args))
-+    uvloop.run(run_server(args,log_config))
 diff --git a/vllm/entrypoints/openai/cli_args.py b/vllm/entrypoints/openai/cli_args.py
 index d01af5e42..0161f233a 100644
 --- a/vllm/entrypoints/openai/cli_args.py
