@@ -617,6 +617,7 @@ class AscendMLAMetadataBuilder(DummyAttentionMetadataBuilder):
         input_positions = self.runner.positions_cpu[:num_actual_tokens].to(
             device, non_blocking=True)
 
+        chunksize = math.floor(self.runner.vllm_config.scheduler_config.max_num_batched_tokens / (get_tensor_model_parallel_world_size() * self.dcp_kv_cache_interleave_size)) * (get_tensor_model_parallel_world_size() * self.dcp_kv_cache_interleave_size)
         if self.runner.omni_cache is not None:
             assert isinstance(self.runner.omni_cache, BaseOmniCache), \
                 f"Omni cache type is {type(self.runner.omni_cache)}"

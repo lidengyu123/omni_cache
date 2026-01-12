@@ -594,12 +594,10 @@ class NPUModelRunner(GPUModelRunner):
                         kv_cache_group_spec.kv_cache_spec,
                         self.attn_metadata_builders[kv_cache_group_id],
                     )
-                chunksize = math.floor(self.vllm_config.scheduler_config.max_num_batched_tokens / (get_tensor_model_parallel_world_size() * self.dcp_kv_cache_interleave_size)) * (get_tensor_model_parallel_world_size() * self.dcp_kv_cache_interleave_size)
                 attn_metadata_i = self.attn_metadata_builders[kv_cache_group_id].build(
                     num_reqs=num_reqs,
                     num_actual_tokens=total_num_scheduled_tokens,
                     max_query_len=max_num_scheduled_tokens,
-                    chunksize=chunksize,
                     common_prefix_len=None,
                     **extra_builder_kwargs,
                 )
