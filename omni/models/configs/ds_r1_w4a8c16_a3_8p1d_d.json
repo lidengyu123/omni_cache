@@ -21,6 +21,6 @@
       "expert_down_prefetch": 0,
       "attn_prefetch": 96,
       "enable_topktoppsample_op": true,
-      "enable_omni_attn_optimization": true
+      "enable_omni_attn_optimization": false
     }
   }
