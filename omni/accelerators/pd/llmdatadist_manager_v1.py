@@ -55,6 +55,7 @@ KV_CACHE_RETRY_TIMES = 1
 KV_CACHE_RETRY_WAIT_SECOND = 1
 SYNC_KV_TIMEOUT = 5000 # ms
 LINK_TIMEOUT = 5000 # ms
+MAX_RETRIES_LINK = 3
 
 RETRYABLE_CODES = [
     LLMStatusCode.LLM_REPEAT_REQUEST,
@@ -67,6 +68,9 @@ RETRYABLE_CODES = [
 ]
 
 NUM_DIE_PER_MACH = int(os.getenv("NUM_DIE_PER_MACH", "16"))
+
+P_NODE_LIST_RAW = os.getenv("P_NODE_LIST", "")
+P_NODE_LIST = [node.strip() for node in P_NODE_LIST_RAW.split(",") if node.strip()] if P_NODE_LIST_RAW else []
 
 def get_kv_producer_pp_partitions(num_hidden_layers: int, pp_size: int, num_mtp_layers: int = 0, kv_producer_pp_partitions_str: Optional[str] = None) -> list[int]:
     if kv_producer_pp_partitions_str is not None and kv_producer_pp_partitions_str != "null":
@@ -130,7 +134,11 @@ class LLMDataDistConfig:
                                                                        num_mtp_layers,
                                                                        self.kv_transfer_config.kv_connector_extra_config.get("kv_producer_pp_partitions", None))
 
-        host_ip_list = self._get_worker_ips()
+        if P_NODE_LIST and self.kv_role_tmp == "kv_producer":
+            # override the host_ip_list when P_NODE_LIST is set
+            host_ip_list = P_NODE_LIST
+        else:
+            host_ip_list = self._get_worker_ips()
         self.host_ip_list = host_ip_list
 
         timestamp_ms = round(time.monotonic() * 1_000)
@@ -310,8 +318,11 @@ class LLMDataDistManager:
             cluster.append_local_ip_info(self._get_local_ip(), 0)
             cluster.append_remote_ip_info(remote_host_ip, int(port))
             clusters.append(cluster)
-        ret, _ = self.data_dist_engine.link_clusters(clusters, timeout=LINK_TIMEOUT)
-        if ret != LLMStatusCode.LLM_SUCCESS:
+        for attempt in range(MAX_RETRIES_LINK):  # retry if the first link fails
+            ret, _ = self.data_dist_engine.link_clusters(clusters, timeout=LINK_TIMEOUT)
+            if ret == LLMStatusCode.LLM_SUCCESS:
+                break
+        else:  # all attempts failed
             raise Exception("link failed")
         # add the cluster_id to the dict
         if not self.data_dist_config.is_prefill:
@@ -333,8 +344,11 @@ class LLMDataDistManager:
             cluster.append_local_ip_info(self._get_local_ip(), 0)
             cluster.append_remote_ip_info(remote_host_ip, int(port))
             clusters.append(cluster)
-        ret, _ = self.data_dist_engine.unlink_clusters(clusters, timeout=LINK_TIMEOUT, force=True)
-        if ret != LLMStatusCode.LLM_SUCCESS:
+        for attempt in range(MAX_RETRIES_LINK):  # retry if the first unlink fails
+            ret, _ = self.data_dist_engine.unlink_clusters(clusters, timeout=LINK_TIMEOUT, force=True)
+            if ret == LLMStatusCode.LLM_SUCCESS:
+                break
+        else:  # all attempts failed
             raise Exception("unlink failed")
         # remove the cluster_id from the dict
         if not self.data_dist_config.is_prefill:
@@ -463,7 +477,7 @@ class LLMDataDistManager:
         
         p_rank_start = get_p_start_rank(prefill_tp_size, 1, decode_tp_size, self.dp_size,
                                         decode_num, decode_id, d_rank)
-        p_rank_list = [p_rank_start + dp_idx * prefill_tp_size for dp_idx in range(self.prefill_dp_size)]
+        p_rank_list = [p_rank_start + prefill_dp_rank * prefill_tp_size]
         cluster_id_list = []
         for p_rank in p_rank_list:
             ip_port = ip_ports[p_rank // NUM_DIE_PER_MACH]

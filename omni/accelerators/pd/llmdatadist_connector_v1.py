@@ -323,7 +323,8 @@ class PrefillConnectorWorker:
                 manager_cls = OmniBiGroupDataDistManager
                 logger.warning(f"PrefillingConnector is using Omni datadist manager for KV transfer.")
         if FLAG_ENABLE_DYNAMIC_LLMDATADIST:
-            self.datadist_manager = manager_cls(vllm_config, self.host_ip, LLMDATADIST_BASE_PORT)
+            local_host_port = LLMDATADIST_BASE_PORT
+            self.datadist_manager = manager_cls(vllm_config, self.host_ip, local_host_port)
         else:
             self.datadist_manager = manager_cls(vllm_config)
 
@@ -559,7 +560,8 @@ class DecodeConnectorWorker:
                 manager_cls = OmniBiGroupDataDistManager
                 logger.warning(f"DecodeConnector is using Omni datadist manager for KV transfer.")
         if FLAG_ENABLE_DYNAMIC_LLMDATADIST:
-            self.datadist_manager = manager_cls(vllm_config, host_ip, 0)
+            local_host_port = LLMDATADIST_BASE_PORT
+            self.datadist_manager = manager_cls(vllm_config, host_ip, local_host_port)
         else:
             self.datadist_manager = manager_cls(vllm_config)
 
