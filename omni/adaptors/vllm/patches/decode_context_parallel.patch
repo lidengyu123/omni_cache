@@ -1,8 +1,8 @@
 diff --git a/vllm/config.py b/vllm/config.py
-index 5c6708c7d..fd967e043 100644
+index 506cf9268..adc15a370 100644
 --- a/vllm/config.py
 +++ b/vllm/config.py
-@@ -1679,7 +1679,10 @@ DistributedExecutorBackend = Literal["ray", "mp", "uni", "external_launcher"]
+@@ -1680,7 +1680,10 @@ DistributedExecutorBackend = Literal["ray", "mp", "uni", "external_launcher"]
  @dataclass
  class ParallelConfig:
      """Configuration for the distributed execution."""
@@ -62,10 +62,10 @@ index e9648cc31..c9ab80a40 100644
                  max_model_len_str, max_concurrency)
  
 diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
-index 7038a87cd..6daacc89a 100644
+index 870f132ad..4f5ff40c9 100644
 --- a/vllm/v1/core/sched/scheduler.py
 +++ b/vllm/v1/core/sched/scheduler.py
-@@ -330,7 +330,10 @@ class Scheduler(SchedulerInterface):
+@@ -342,7 +342,10 @@ class Scheduler(SchedulerInterface):
                      request,
                      num_new_tokens,
                      num_draft_tokens=num_draft_tokens,
@@ -77,7 +77,7 @@ index 7038a87cd..6daacc89a 100644
                  if new_blocks is None:
                      # The request cannot be scheduled.
                      # Preempt the lowest-priority request.
-@@ -554,6 +557,9 @@ class Scheduler(SchedulerInterface):
+@@ -566,6 +569,9 @@ class Scheduler(SchedulerInterface):
                      num_new_local_computed_tokens,
                      new_computed_blocks,
                      num_lookahead_tokens=self.num_lookahead_tokens,
@@ -88,16 +88,17 @@ index 7038a87cd..6daacc89a 100644
                  )
                  if new_blocks is None:
 diff --git a/vllm/v1/kv_cache_interface.py b/vllm/v1/kv_cache_interface.py
-index 2747fc7fa..3931379b3 100644
+index 2747fc7fa..96fa0f82c 100644
 --- a/vllm/v1/kv_cache_interface.py
 +++ b/vllm/v1/kv_cache_interface.py
-@@ -101,7 +101,8 @@ class FullAttentionSpec(AttentionSpec):
+@@ -101,7 +101,9 @@ class FullAttentionSpec(AttentionSpec):
  
      def max_memory_usage_bytes(self, vllm_config: VllmConfig) -> int:
          max_model_len = vllm_config.model_config.max_model_len
 -        return cdiv(max_model_len, self.block_size) * self.page_size_bytes
 +        max_model_len_slice = cdiv(max_model_len, vllm_config.parallel_config.decode_context_parallel_size)
 +        return cdiv(max_model_len_slice, self.block_size) * self.page_size_bytes
++
  
      @classmethod
      def merge(cls, specs: list[Self]) -> Self:
