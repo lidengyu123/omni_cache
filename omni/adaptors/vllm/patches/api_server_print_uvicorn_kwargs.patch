@@ -31,7 +31,7 @@ index 95fcd0cd8..14a276445 100644
              ssl_certfile=args.ssl_certfile,
              ssl_ca_certs=args.ssl_ca_certs,
              ssl_cert_reqs=args.ssl_cert_reqs,
-+            log_config = load_log_config(args.log_config_file)
++            log_config=load_log_config(args.log_config_file)
              **uvicorn_kwargs,
          )
  
