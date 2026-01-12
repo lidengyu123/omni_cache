@@ -29,6 +29,7 @@ import sys
 import socket
 import json
 import shutil
+import math
 from process_logging_config import set_env_logger_file
 
 # Get the terminal width
@@ -76,6 +77,46 @@ def replace_logger_file(config_json, logger_file_path):
                 handler_config["filename"] = logger_file_path
             set_file_handler = True
     return config_json, set_file_handler
+
+def padded_num(num, padding_num):
+    return math.ceil(num / padding_num) * padding_num
+
+def calculate_mc2_hccl_buffsize(max_num_seqs, hidden_size, topk, n_routed_experts, ep_worldsize):
+    # HCCL_BUFFSIZE is too SMALL, maxBs = 48, h = 7168, epWorldSize = 32, localMoeExpertNum = 8, sharedExpertNum = 0, tokenNeedSizeDispatch = 14848, tokenNeedSizeCombine = 14336, k = 8, NEEDED_HCCL_BUFFSIZE(((maxBs * tokenNeedSizeDispatch * ep_worldsize * localMoeExpertNum) + (maxBs * tokenNeedSizeCombine * (k + sharedExpertNum))) * 2)
+    max_bs = 2 * max_num_seqs
+    hidden_size = 16 / 8 * hidden_size
+    token_need_size_dispatch = padded_num(padded_num(hidden_size, 32) + 44, 512)
+    token_need_size_combine = padded_num(hidden_size, 512)
+    # 表示共享专家卡数量，当前版本不支持，仅支持传入0
+    shared_expert_num = 0
+    local_moe_expert_num = n_routed_experts / (ep_worldsize - shared_expert_num)
+    hccl_buffsize = ((max_bs * token_need_size_dispatch * ep_worldsize * local_moe_expert_num) + (max_bs * token_need_size_combine * (topk + shared_expert_num))) * 2
+    hccl_buffsize = math.ceil(hccl_buffsize / 1024 / 1024)
+    return padded_num(hccl_buffsize, 25)
+
+def calculate_mc2_buffer_size(model_path: str, total_dp_size, extra_args):
+    config_path = model_path + "/config.json"
+    if not os.path.isfile(config_path):
+        raise RuntimeError(f"{config_path} does not exist.")
+
+    with open(config_path, "r") as f:
+        config_json = json.load(f)
+    pattern = r'--max-num-seqs\s+(\d+)'
+    match = re.search(pattern, extra_args)
+    if match:
+        max_num_seqs = int(match.group(1))
+    else:
+        raise RuntimeError("Failed to find max-num-seqs param")
+
+    topk = config_json.get("num_experts_per_tok", -1)
+    n_routed_experts = config_json.get("n_routed_experts", -1)
+    hidden_size = config_json.get("hidden_size", -1)
+    if topk == -1 or n_routed_experts == -1 or hidden_size == -1:
+        return 200
+
+    ep_worldsize = total_dp_size
+    mc2_hccl_buffsize = calculate_mc2_hccl_buffsize(max_num_seqs, hidden_size, topk, n_routed_experts, ep_worldsize)
+    return mc2_hccl_buffsize
 
 def start_single_node_api_servers(
     num_servers,
@@ -141,6 +182,14 @@ def start_single_node_api_servers(
         env["VLLM_DP_RANK_LOCAL"] = str(rank + server_offset // tp)
         env["VLLM_DP_MASTER_IP"] = master_ip
         env["VLLM_DP_MASTER_PORT"] = str(master_port)
+        hccl_buffsize = os.getenv("HCCL_BUFFSIZE", "")
+        if hccl_buffsize == "":
+            kv_transfer_config_json = json.loads(kv_transfer_config)
+            kv_role = kv_transfer_config_json.get("kv_role", "")
+            if kv_role == "kv_consumer":
+                hccl_buffsize = calculate_mc2_buffer_size(model_path, total_dp_size, extra_args)
+                env["HCCL_BUFFSIZE"] = str(hccl_buffsize)
+                print(f"HCCL_BUFFSIZE update to {hccl_buffsize}")
 
         # Find an available port
         try:
