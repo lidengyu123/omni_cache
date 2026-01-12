@@ -1,5 +1,5 @@
 diff --git a/vllm/entrypoints/openai/api_server.py b/vllm/entrypoints/openai/api_server.py
-index 95fcd0cd8..14a276445 100644
+index 95fcd0cd8..4b6a3937d 100644
 --- a/vllm/entrypoints/openai/api_server.py
 +++ b/vllm/entrypoints/openai/api_server.py
 @@ -5,6 +5,7 @@ import atexit
@@ -27,14 +27,18 @@ index 95fcd0cd8..14a276445 100644
  
  def build_app(args: Namespace) -> FastAPI:
      if args.disable_fastapi_docs:
-@@ -1433,6 +1444,7 @@ async def run_server(args, **uvicorn_kwargs) -> None:
-             ssl_certfile=args.ssl_certfile,
-             ssl_ca_certs=args.ssl_ca_certs,
-             ssl_cert_reqs=args.ssl_cert_reqs,
-+            log_config=load_log_config(args.log_config_file)
-             **uvicorn_kwargs,
-         )
- 
+@@ -1417,7 +1428,10 @@ async def run_server(args, **uvicorn_kwargs) -> None:
+         logger.info("Starting vLLM API server on http%s://%s:%d",
+                     "s" if is_ssl else "", _listen_addr(sock_addr[0]),
+                     sock_addr[1])
+-
++        # Load logging config for uvicorn if specified
++        log_config = load_log_config(args.log_config_file)
++        if log_config is not None:
++            uvicorn_kwargs['log_config'] = log_config
+         shutdown_task = await serve_http(
+             app,
+             sock=sock,
 diff --git a/vllm/entrypoints/openai/cli_args.py b/vllm/entrypoints/openai/cli_args.py
 index d01af5e42..0161f233a 100644
 --- a/vllm/entrypoints/openai/cli_args.py
