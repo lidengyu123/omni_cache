@@ -336,12 +336,14 @@ targets:
       with trace_file.open("a") as f:
           f.write(f"time={time.time()} tag=EngineCore pid={os.getpid()}\n")
 
-  - module: "omni.adaptors.vllm.worker.npu_worker:NPUWorker"
-    function_name: __init__
+  - module: "omni_npu.v1.worker.npu_worker:NPUWorker"
+    function_name: init_device
     exit_operation: |
       import os, time, pathlib
+      import torch
       trace_file = pathlib.Path("/tmp/process/proc_trace.txt")
       trace_file.parent.mkdir(parents=True, exist_ok=True)
       local_rank = getattr(self, 'local_rank', -1)
+      rank = torch.distributed.get_rank()
       with trace_file.open("a") as f:
-          f.write(f"time={time.time()} tag=Worker pid={os.getpid()} local_rank={local_rank}\n")
+          f.write(f"time={time.time()} tag=Worker pid={os.getpid()} local_rank={local_rank} rank={rank}\n")

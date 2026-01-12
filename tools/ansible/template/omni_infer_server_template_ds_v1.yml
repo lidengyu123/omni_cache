@@ -46,6 +46,7 @@
     # DECODE_TENSOR_PARALLEL_SIZE: "16"  # Decode 走TP16
 
   vars:
+    # proc_bind_enabled: true
     docker_run_cmd: |
       docker run -it --shm-size=500g \
         -e LOG_PATH=$LOG_PATH \
@@ -74,6 +75,11 @@
 
     docker_exec_cmd: |
       docker exec \
+
+    proc_bind_cmd: |
+      {% if proc_bind_enabled is defined and proc_bind_enabled %}
+      export PROC_BIND_ENABLE=1
+      {% endif %}
 
     run_vllm_server_prefill_cmd: |
       #!/bin/bash
@@ -122,6 +128,7 @@
         PREFILL_TENSOR_PARALLEL_SIZE=$(( PREFILL_TENSOR_PARALLEL_SIZE * node_count ))
       fi
 
+      {{ proc_bind_cmd }}
       cd /workspace/omniinfer/tools/scripts
       bash /workspace/omniinfer/tools/scripts/pd_run.sh \
         --local-decode-server-ip-list "$SERVER_IP_LIST" \
@@ -193,6 +200,7 @@
       
       # python /workspace/omniinfer/tools/scripts/process_nz_config.py /usr/local/Ascend/ascend-toolkit/latest/opp/built-in/op_impl/ai_core/tbe/config/ascend910_93/aic-ascend910_93-ops-info.json
 
+      {{ proc_bind_cmd }}
       cd /workspace/omniinfer/tools/scripts
       bash /workspace/omniinfer/tools/scripts/pd_run.sh \
         --local-decode-server-ip-list "$SERVER_IP_LIST" \

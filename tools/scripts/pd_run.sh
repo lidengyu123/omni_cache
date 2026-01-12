@@ -315,9 +315,30 @@ export USING_LCCL_COM=0
 export OMNI_USE_DSV3=1
 export VLLM_ENABLE_MC2
 
-# Turn on these two variables to enable proc_bind
-# export CPU_AFFINITY_CONF=2
-# export PROFILING_NAMELIST=/workspace/omniinfer/omni/tools/profiler/proc_bind/proc_marker_namelist.yml
+if [[ "$PROC_BIND_ENABLE" == "1" ]]; then
+      OMNIINFER_ROOT="/workspace/omniinfer"
+      export PYTHONPATH=${OMNIINFER_ROOT}/tools:$PYTHONPATH
+
+      # Enable trace patches.
+      if [[ "$OMNI_NPU_VLLM_PATCHES_ALL" != "1" ]]; then
+        TGT_TRACE_PATCHES="ProfilerDynamicPatch,RequestStatusPatch,OpenAIServingChatTokenLoggerPatch"
+        IFS=',' read -ra PATCHES <<< "${OMNI_NPU_VLLM_PATCHES},${TGT_TRACE_PATCHES}"
+        declare -A patch_map
+        for p in "${PATCHES[@]}"; do
+          if [ -z "$p" ]; then
+            continue
+          fi
+          patch_map["$p"]=1
+        done
+        OMNI_PATCHES_JOINED=""
+        for key in "${!patch_map[@]}"; do
+          OMNI_PATCHES_JOINED="${OMNI_PATCHES_JOINED},${key}"
+        done
+        export OMNI_NPU_VLLM_PATCHES="${OMNI_PATCHES_JOINED:1}"
+      fi
+
+      export PROFILING_NAMELIST="/workspace/omniinfer/tools/omni_trace/only_bind_omnilogger_namelist.yml"
+fi
 
 if [ -n "$HCCL_OP_EXPANSION_MODE" ]; then
     export HCCL_OP_EXPANSION_MODE

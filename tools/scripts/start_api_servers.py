@@ -162,6 +162,32 @@ def start_single_node_api_servers(
                 "--data-parallel-size", str(total_dp_size), # one engine core for one dp
                 "--data-parallel-rank", str(rank + server_offset // tp),
             ])
+
+        if os.getenv('PROC_BIND_ENABLE', '0') == '1':
+            # CPU_AFFINITY_CONF=2 mean fine-grained core binding strategy.
+            tgt_affinity_conf_str = "2"
+            if os.getenv('ROLE', 'prefill') == 'decode':
+                # For DP cases, each dp use ASCEND_RT_VISIBLE_DEVICES to divide
+                # multiple groups, and logical card numbers starting from 0 for
+                # each group. In this case, setting CPU_AFFINITY_CONF=2 would
+                # cause multiple devices to compete for the same cpu cores,
+                # leading to performance degradation.
+                # Therefore, we divide the cpu rangs to avoid this issue.
+                # Currently, this solution only applies to the A3, improvements
+                # are needed for A2 and others machine with device affinity.
+                import psutil
+                cpu_num = psutil.cpu_count()
+                use_device_num = num_servers * tp
+                cpu_block = cpu_num // use_device_num
+                cpu_ranges = [[i * cpu_block, (i + 1) * cpu_block - 1]
+                              for i in range(use_device_num)]
+                local_offset = rank * tp
+                tgt_affinity_conf_str = ",".join(["2"] + [
+                    f"npu{i}:{cpu_ranges[local_offset+i][0]}-{cpu_ranges[local_offset+i][1]}"
+                    for i in range(tp)
+                ])
+            env["CPU_AFFINITY_CONF"] = tgt_affinity_conf_str
+
         if enable_mtp:
             cmd.extend(["--speculative_config", '{"method": "mtp", "num_speculative_tokens": ' + str(num_speculative_tokens) + '}'])
         if kv_transfer_config:
