@@ -1494,7 +1494,7 @@ class DeepseekMLA(nn.Module):
             sparse_mode = 0
 
         # concatenate and all gather along head dimension (B, N, L + P)  
-        if self.dcp_world_size > 1:
+        if model_extra_config.operator_opt_config.use_dcp and self.dcp_world_size > 1:
             decode_q = (q_nope, q_pe)
             decode_q = torch.cat(decode_q, dim=-1)
             decode_q = get_mla_cp_group().all_gather(decode_q, dim=1)
@@ -1595,14 +1595,15 @@ class DeepseekMLA(nn.Module):
                 actual_seq_lengths_kv=attn_metadata.decode.seq_lens,
                 softmax_lse_flag=model_extra_config.operator_opt_config.use_dcp
             )
-            out_mask = attn_metadata.decode.batch_seq_mask[None,:, None]
-            out_mask = out_mask.expand_as(attn_output)
-            attn_output = torch.where(out_mask, 0, attn_output)
-            lse_mask = attn_metadata.decode.batch_seq_mask[:, None, None]
-            lse_mask = lse_mask.expand_as(lse)
-            lse = torch.where(lse_mask, 0, lse)
+            if model_extra_config.operator_opt_config.use_dcp:
+                out_mask = attn_metadata.decode.batch_seq_mask[None,:, None]
+                out_mask = out_mask.expand_as(attn_output)
+                attn_output = torch.where(out_mask, 0, attn_output)
+                lse_mask = attn_metadata.decode.batch_seq_mask[:, None, None]
+                lse_mask = lse_mask.expand_as(lse)
+                lse = torch.where(lse_mask, 0, lse)
         
-        if self.dcp_world_size > 1:
+        if model_extra_config.operator_opt_config.use_dcp and self.dcp_world_size > 1:
             assert lse is not None, (
                 "For a mla backend want to enable"
                 "DCP, it is mandatory that the corresponding decode attn"
