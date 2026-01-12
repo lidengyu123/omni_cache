@@ -27,6 +27,12 @@ def register():
     )
 
     KVConnectorFactory.register_connector(
+        "MooncakeTEConnector",
+        "omni.accelerators.pd.mooncake_te_connector",
+        "MooncakeTEConnector"
+    )
+
+    KVConnectorFactory.register_connector(
         "CcConnector",
         "omni.accelerators.pd.cc_connector",
         "CcConnector"
