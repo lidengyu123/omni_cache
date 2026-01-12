@@ -30,7 +30,7 @@ nohup mooncacke_master -rpc_address={机器ip} --rpc_port=51051 -metrics_port=52
 {
     "metadata_server": "etcd://{{ ETCD_IP }}:{{ ETCD_PORT}}",
     "local_hostname": "{{ HOST_IP }}",
-    "protocol": "tcp",
+    "protocol": "ascend",
     "tansfer_timeout": 60,
     "global_segment_size": 17179869184,
     "master_server_address": "{{ MOONCAKE_MASTER_IP}}:{{ MOONCAKE_MASTER_PORT }}"
@@ -43,7 +43,7 @@ nohup mooncacke_master -rpc_address={机器ip} --rpc_port=51051 -metrics_port=52
 
 ```
 # 256 Tokens per KV Chunk
-chunk_size: 256
+chunk_size: 128
 # Enable CPU memory backend
 local_cpu: false # default
 # 5GB of Pinned CPU memory
@@ -80,6 +80,11 @@ export LMCACHE_CONFIG_FILE=lmcache_mooncake_config.yaml
 D节点增加配置
 ```
 --kv-transfer-config '{"kv_connector":"LMCacheConnectorV1", "kv_role":"kv_consumer"}'
+```
+注：
+1. 如果开启图模式，需要添加环境变量
+```
+export HCCL_INTRA_ROCE_ENABLE=1
 ```
 
 ## ansible部署

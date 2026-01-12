@@ -141,13 +141,55 @@ index 6eca4ea..e5f700c 100644
  
              # NOTE (ApostaC): This is only for the current implementation:
 diff --git a/lmcache/v1/lookup_client/mooncake_lookup_client.py b/lmcache/v1/lookup_client/mooncake_lookup_client.py
-index 8607dd7..4393f9d 100644
+index 8607dd7..9cc1a6f 100644
 --- a/lmcache/v1/lookup_client/mooncake_lookup_client.py
 +++ b/lmcache/v1/lookup_client/mooncake_lookup_client.py
-@@ -67,6 +67,10 @@ class MooncakeLookupClient(LookupClientInterface):
+@@ -13,6 +13,7 @@
+ # limitations under the License.
+
+ # Standard
++import os
+ from typing import TYPE_CHECKING
+
+ # Third Party
+@@ -23,6 +24,7 @@ from lmcache.logging import init_logger
+ from lmcache.utils import CacheEngineKey
+ from lmcache.v1.config import LMCacheEngineConfig
+ from lmcache.v1.lookup_client.abstract_client import LookupClientInterface
++from lmcache.v1.storage_backend.connector.mooncakestore_connector import MooncakeStoreConfig
+
+ if TYPE_CHECKING:
+     # Third Party
+@@ -43,13 +45,23 @@ class MooncakeLookupClient(LookupClientInterface):
+         # Third Party
+         from mooncake.store import MooncakeDistributedStore
+
++        config_file_path = os.getenv("MOONCAKE_CONFIG_PATH")
++        if config_file_path is not None:
++            self.config = MooncakeStoreConfig.from_file(config_file_path)
++        else:
++            logger.warning("MOONCAKE_CONFIG_PATH not be provided")
++            self.config = MooncakeStoreConfig(
++                local_hostname="127.0.0.1"
++            )
++        logger.info("Mooncake Configuration loaded. config: %s", self.config)
++        local_hostname = self.config.local_hostname
+         self.store = MooncakeDistributedStore()
+         self.store.setup(
+-            "localhost",
++            local_hostname,
+             "P2PHANDSHAKE",
+             0,
+             16 * 1024 * 1024,
+-            "tcp",
++            "ascend",
+             "",
+             master_addr,
+         )
+@@ -67,6 +79,10 @@ class MooncakeLookupClient(LookupClientInterface):
          # First Party
          from lmcache.v1.token_database import ChunkedTokenDatabase, SegmentTokenDatabase
- 
+
 +        if metadata.use_mla:
 +            metadata.world_size = 1
 +            metadata.worker_id = 0

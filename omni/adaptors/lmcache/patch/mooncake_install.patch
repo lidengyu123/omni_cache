@@ -1,19 +1,38 @@
-diff --git a/mooncake-store/tests/e2e/chaosctl.cpp b/mooncake-store/tests/e2e/chaosctl.cpp
-index 4c47c62..f61c5fb 100644
---- a/mooncake-store/tests/e2e/chaosctl.cpp
-+++ b/mooncake-store/tests/e2e/chaosctl.cpp
-@@ -4,6 +4,7 @@
- #include <fstream>
- #include <map>
- #include <memory>
-+#include <unistd.h>
- 
- #include "e2e_utils.h"
- #include "process_handler.h"
-@@ -256,4 +257,4 @@ int main(int argc, char* argv[]) {
-     generate_testing_report(master_num, client_num, FLAGS_out_dir);
- 
-     return 0;
--}
+diff --git a/mooncake-store/CMakeLists.txt b/mooncake-store/CMakeLists.txt
+index 5b2db99..0ff853f 100644
+--- a/mooncake-store/CMakeLists.txt
++++ b/mooncake-store/CMakeLists.txt
+@@ -22,6 +22,5 @@ include_directories(
+ add_subdirectory(src)
+
+ if (BUILD_UNIT_TESTS)
+-    add_subdirectory(tests)
+     add_subdirectory(benchmarks)
+ endif()
 \ No newline at end of file
-+}
+diff --git a/mooncake-store/src/master_client.cpp b/mooncake-store/src/master_client.cpp
+index 5c058f7..202716c 100644
+--- a/mooncake-store/src/master_client.cpp
++++ b/mooncake-store/src/master_client.cpp
+@@ -14,7 +14,7 @@
+ #include "types.h"
+ #include "utils/scoped_vlog_timer.h"
+
+-#include <source_location>
++// #include <source_location>
+
+ namespace mooncake {
+
+@@ -209,9 +209,9 @@ ErrorCode MasterClient::Connect(const std::string& master_addr) {
+     ScopedVLogTimer timer(1, "MasterClient::Connect");
+     timer.LogRequest("master_addr=", master_addr);
+
+-    auto location = std::source_location::current();
+-    auto name = location.function_name();
+-    LOG(INFO) << "Connecting to master at " << master_addr << " from " << name;
++    // auto location = std::source_location::current();
++    // auto name = location.function_name();
++    LOG(INFO) << "Connecting to master at " << master_addr;
+
+     MutexLocker lock(&connect_mutex_);
+     if (client_addr_param_ != master_addr) {

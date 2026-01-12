@@ -16,7 +16,7 @@ git clone https://github.com/kvcache-ai/Mooncake.git
 cd ${MOONCAKE_PATH}
 git reset --hard
 git clean -fd
-git checkout v0.3.5
+git checkout v0.3.6.post1
 git apply --whitespace=nowarn $PATCH_ROOT/mooncake_install.patch
 git apply --whitespace=nowarn $PATCH_ROOT/bug_segment_port.patch
 
@@ -57,7 +57,7 @@ git config --global http.sslVerify false
 git clone https://github.com/alibaba/yalantinglibs.git
 
 cd yalantinglibs
-git checkout 0.5.1
+git checkout 0.5.5
 mkdir -p build
 cd build
 
@@ -143,7 +143,7 @@ if [ ! -d "${MOONCAKE_PATH}/build" ]; then
 fi
 cd ${MOONCAKE_PATH}/build
 
-cmake -DCMAKE_POLICY_VERSION_MINIMUM=4.0 -DUSE_ETCD=ON -DSTORE_USE_ETCD=ON -DBUILD_UNIT_TESTS=OFF -DBUILD_EXAMPLES=OFF ..
+cmake -DUSE_ASCEND_DIRECT=ON -DCMAKE_POLICY_VERSION_MINIMUM=4.0 -DUSE_ETCD=ON -DSTORE_USE_ETCD=ON -DBUILD_UNIT_TESTS=OFF -DBUILD_EXAMPLES=OFF ..
 make -j"$((($(nproc) - 2)))"
 
 make install
