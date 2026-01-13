@@ -60,6 +60,8 @@ from omni.adaptors.vllm.worker.cache_engine import CacheEngine
 from omni.adaptors.vllm.utils import get_attr_by_names
 from omni.accelerators.reasoning_compression.apply import init_reasoner_compression_configs
 from omni.accelerators.reasoning_compression.config import ThinkCompressDict
+from omni.adaptors.vllm.sched.routed_experts_capturer import RoutedExpertsCapturer
+from omni.adaptors.vllm import envs
 
 import json
 profiling_is_set = os.getenv("PROFILING_NAMELIST", None) is not None
@@ -266,6 +268,8 @@ class NPUModelRunner(GPUModelRunner):
         self.finished_sending = set()
         self.finished_recving = set()
         self.loading_kv_failure = set()
+
+        self.routed_experts_capturer = RoutedExpertsCapturer.create() if envs.EXPORT_MOE_EXPERTS == '1' else None
 
     def _init_graph_options(self):
         from vllm.utils import supports_dynamo
@@ -489,6 +493,8 @@ class NPUModelRunner(GPUModelRunner):
                 block_numbers * block_size,
                 block_offsets,
                 out=block_table.slot_mapping_np[:total_num_scheduled_tokens])
+            if self.routed_experts_capturer:
+                self.slot_mapping = block_table.slot_mapping_np[:total_num_scheduled_tokens]
 
         # check and set attention state
         can_decode = self.vllm_config.kv_transfer_config is None or self.vllm_config.kv_transfer_config.kv_role == "kv_consumer"
@@ -502,7 +508,11 @@ class NPUModelRunner(GPUModelRunner):
         else:
             attn_state = AscendAttentionState.ChunkedPrefill
 
-        if self.is_hybrid_chunked_prefill_graph_mode and attn_state == AscendAttentionState.DecodeOnly:
+       # When hybrid chunked prefill is enabled, ensure the first forward pass uses PrefillNoCache
+        # for new requests, and convert DecodeOnly state to ChunkedPrefill for proper handling
+        if self.is_hybrid_chunked_prefill_graph_mode and len(scheduler_output.scheduled_new_reqs) > 0:
+            attn_state = AscendAttentionState.PrefillNoCache
+        elif self.is_hybrid_chunked_prefill_graph_mode and attn_state == AscendAttentionState.DecodeOnly:
             attn_state = AscendAttentionState.ChunkedPrefill
 
         self.attn_state = attn_state
@@ -583,6 +593,14 @@ class NPUModelRunner(GPUModelRunner):
         self.input_ids[:total_num_scheduled_tokens].copy_(
             self.input_ids_cpu[:total_num_scheduled_tokens], non_blocking=True)
 
+        if model_extra_config.parall_config.attn_sp_size > 1:
+            sp_size = model_extra_config.parall_config.attn_sp_size * 2
+            cu_num_tokens = np.empty_like(num_scheduled_tokens)
+            cu_num_tokens[0] = num_scheduled_tokens[0]
+            for i in range(1, num_scheduled_tokens.size):
+                prev_aligned = ((cu_num_tokens[i - 1] + sp_size - 1) // sp_size) * sp_size
+                cu_num_tokens[i] = prev_aligned + num_scheduled_tokens[i]
+
         if self.use_spec_decode:
             # Get the number of draft tokens for each request.
             # Iterate over the dictionary rather than all requests since not all
@@ -596,13 +614,6 @@ class NPUModelRunner(GPUModelRunner):
                 num_draft_tokens, cu_num_tokens)
             sample_indices = spec_decode_metadata.logits_indices
         else:
-            if model_extra_config.parall_config.attn_sp_size > 1:
-                sp_size = model_extra_config.parall_config.attn_sp_size * 2
-                cu_num_tokens = np.empty_like(num_scheduled_tokens)
-                cu_num_tokens[0] = num_scheduled_tokens[0]
-                for i in range(1, num_scheduled_tokens.size):
-                    prev_aligned = ((cu_num_tokens[i - 1] + sp_size - 1) // sp_size) * sp_size
-                    cu_num_tokens[i] = prev_aligned + num_scheduled_tokens[i]
             sample_indices = cu_num_tokens - 1
             sample_indices = torch.from_numpy(sample_indices).to(self.device, non_blocking=True)
             spec_decode_metadata = None
@@ -1061,6 +1072,10 @@ class NPUModelRunner(GPUModelRunner):
         scheduler_output: "SchedulerOutput",
         intermediate_tensors: Optional[IntermediateTensors] = None,
     ) -> Union[ModelRunnerOutput, IntermediateTensors]:
+
+        if self.routed_experts_capturer is not None:
+            self.routed_experts_capturer.clear_buffer()
+
         start_0 = time.time()
 
         if self.save_token_ids:
@@ -1098,7 +1113,7 @@ class NPUModelRunner(GPUModelRunner):
         for self.curr_step in range(self.total_step):
             start_1 = time.time()
             if not scheduler_output.total_num_scheduled_tokens:
-                if get_dp_group().world_size > 1 and (not self.enable_sleep_mode):
+                if get_dp_group().world_size > 1:
                    self._dummy_run(1)
                 else:
                     time.sleep(0.001) # release GIL
@@ -1312,6 +1327,14 @@ class NPUModelRunner(GPUModelRunner):
                     logprobs=hidden_states.cpu(),
                     selected_token_ranks=positions[:hidden_states.shape[0]].cpu()
                 )
+        
+        if self.routed_experts_capturer is not None:
+            self.routed_experts_capturer.save_captured_experts(
+                slot_mapping=self.slot_mapping,
+                len_req_ids=len(self.input_batch.req_ids),
+                max_num_seqs=(self.scheduler_config.max_num_seqs), 
+                enable_torchair_graph_mode = self.enable_torchair_graph_mode
+            )
     
         # Support thinking compression by updating the current sampled token ids and length status
         if ThinkCompressDict.reasoner_early_think_stopping_enabled == 1:
@@ -1626,6 +1649,22 @@ class NPUModelRunner(GPUModelRunner):
                                                                                            self.enable_torchair_graph_mode)
                 else:
                     raise ValueError("Unknown KV cache spec type.")
+        
+        if self.routed_experts_capturer is not None:
+            self.routed_experts_capturer.init_buffer(
+                max_num_batched_tokens=self.scheduler_config.max_num_batched_tokens,
+                num_blocks = num_blocks,
+                num_cache_groups = len(kv_cache_config.kv_cache_groups),
+                block_size = self.cache_config.block_size,
+                num_hidden_layers = self.vllm_config.model_config.hf_config.num_hidden_layers,
+                mlp_only_layers = self.vllm_config.model_config.hf_config.mlp_only_layers,
+                num_experts_per_tok = self.vllm_config.model_config.hf_config.num_experts_per_tok,
+                instance_id=self.vllm_config.instance_id,
+                enable_init_shared_memory=(get_tensor_model_parallel_rank()==0)
+            )
+            logger.info(
+                "Initializing routed experts capturer, enable_return_routed_experts",
+            )
 
         if preemption_mode and preemption_mode == "swap":
             self.cache_engine = CacheEngine(self.attn_backends, self.kv_cache_config, gpu_cache=kv_caches, cpu_cache=cpu_caches)
